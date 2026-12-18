@@ -1,0 +1,46 @@
+{
+  "autoMemoryEnabled": false,
+  "autoCompactWindow": 400000,
+  "enabledPlugins": {
+    "pr-review-toolkit@claude-plugins-official": true
+  },
+  "permissions": {
+    "deny": [
+      "Agent(pr-review-toolkit:code-reviewer)",
+      "Agent(pr-review-toolkit:code-simplifier)",
+      "Agent(pr-review-toolkit:comment-analyzer)",
+      "Agent(pr-review-toolkit:type-design-analyzer)",
+      "Agent(mother)",
+      "Agent(planner)",
+      "Agent(a-worker)",
+      "Agent(b-evaluator)"
+    ]
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/context.js", "prompt"], "timeout": 10 }] },
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.js", "prompt"], "timeout": 10 }] }
+    ],
+    "PostToolBatch": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/context.js", "batch"], "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/context.js", "stop"], "timeout": 10 }] },
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/handoff.js"], "timeout": 10 }] }
+    ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/context.js", "precompact"], "timeout": 10 }] }
+    ],
+    "SessionStart": [
+      { "matcher": "startup|compact|clear", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/context.js", "sessionstart"], "timeout": 10 }] }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Edit|Write|NotebookEdit|Agent|Task",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.js"], "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

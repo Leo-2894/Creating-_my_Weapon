@@ -1,0 +1,11 @@
+# 로컬 Claude Code 설정, 역할 표식, 마더 작업 기록·판정 파일·승인 기록, worktree
+/.claude/settings.local.json
+/.claude/session-role
+/.claude/session-state/
+/.claude/worktrees/
+
+# 로컬 환경 값(키·인증 정보)
+.env
+.env.*
+*.env
+!.env.example
