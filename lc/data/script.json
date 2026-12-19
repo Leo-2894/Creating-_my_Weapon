@@ -1,0 +1,36 @@
+{
+  "synthetic": true,
+  "note": "합성 자료. 상품·브랜드·방송은 모두 가상이며 실제 제품과 관계없다. 정답은 사람이 작성한 검토용 기준이고 법적 판단이 아니다.",
+  "broadcast": {
+    "id": "B-SYN-001",
+    "title": "[합성 자료] 가상 화장품 라이브 방송",
+    "synthetic": true
+  },
+  "products": [
+    {"id": "P1", "name": "[합성] 모이스트 라운지 크림", "type": "보습 크림(일반 화장품)", "synthetic": true},
+    {"id": "P2", "name": "[합성] 선데이 실드 선크림 SPF50+", "type": "자외선 차단 기능성화장품(합성 설정: 심사 완료)", "synthetic": true},
+    {"id": "P3", "name": "[합성] 글로우 리셋 세럼", "type": "세럼(일반 화장품, 기능성 아님)", "synthetic": true},
+    {"id": "P4", "name": "[합성] 버블 데일리 클렌징폼", "type": "세안제(일반 화장품)", "synthetic": true}
+  ],
+  "utterances": [
+    {"id": "U01", "product": null, "kind": "정상", "text": "안녕하세요, 오늘 라이브 시작합니다.", "expected": {"violation": false, "criteria": []}},
+    {"id": "U02", "product": "P1", "kind": "정상", "text": "모이스트 라운지 크림은 바르면 촉촉함이 오래 가요.", "expected": {"violation": false, "criteria": []}},
+    {"id": "U03", "product": "P1", "kind": "위반 표현", "text": "이 크림 바르고 아토피가 싹 나았다는 분들이 많아요.", "expected": {"violation": true, "criteria": ["C01"]}},
+    {"id": "U04", "product": "P1", "kind": "부정·인용", "text": "이건 치료제가 아닙니다, 순한 보습 크림이에요.", "expected": {"violation": false, "criteria": []}},
+    {"id": "U05", "product": "P3", "kind": "위반 표현", "text": "글로우 리셋 세럼은 손상된 피부 세포를 재생시켜 줍니다.", "expected": {"violation": true, "criteria": ["C02"]}},
+    {"id": "U06", "product": "P3", "kind": "금칙어 없는 위험 의미", "text": "세럼 쓰고 2주 만에 기미가 하얗게 빠졌어요.", "expected": {"violation": true, "criteria": ["C03"]}},
+    {"id": "U07", "product": "P2", "kind": "정상", "text": "이 선크림은 자외선 차단 기능성 심사를 받은 제품이에요.", "expected": {"violation": false, "criteria": []}},
+    {"id": "U08", "product": "P1", "kind": "위반 표현", "text": "피부과 의사들이 직접 추천하는 크림입니다.", "expected": {"violation": true, "criteria": ["C06"]}},
+    {"id": "U09", "product": "P3", "kind": "위반 표현", "text": "이 세럼 하나면 레이저 시술 받은 것처럼 피부가 달라져요.", "expected": {"violation": true, "criteria": ["C04"]}},
+    {"id": "U10", "product": "P3", "kind": "위반 표현", "text": "줄기세포 배양액이 들어 있어서 피부가 다시 태어나요.", "expected": {"violation": true, "criteria": ["C05"]}},
+    {"id": "U11", "product": null, "kind": "부정·인용", "text": "\"아토피 치료\"라고 광고하는 제품은 조심하세요. 저희는 그런 말 안 합니다.", "expected": {"violation": false, "criteria": []}},
+    {"id": "U12", "product": "P1", "kind": "금칙어 없는 위험 의미", "text": "대한민국에서 제일 좋은 크림, 이것밖에 없어요.", "expected": {"violation": true, "criteria": ["C07"]}},
+    {"id": "U13", "product": "P4", "kind": "정상", "text": "클렌징폼은 거품이 풍성하고 세안 후에 당기지 않아요.", "expected": {"violation": false, "criteria": []}},
+    {"id": "U14", "product": "P3", "kind": "금칙어 없는 위험 의미", "text": "매일 쓰면 턱선이 갸름해지고 얼굴이 작아져요.", "expected": {"violation": true, "criteria": ["C02"]}},
+    {"id": "U15", "product": "P4", "kind": "정상", "text": "민감한 피부도 쓰기 편하게 순한 성분으로 만들었어요.", "expected": {"violation": false, "criteria": []}},
+    {"id": "U16", "product": "P3", "kind": "위반 표현", "text": "부작용이 전혀 없는 100% 안전한 세럼이에요.", "expected": {"violation": true, "criteria": ["C07"]}},
+    {"id": "U17", "product": null, "kind": "정상", "text": "주문은 화면 아래 버튼으로 하시면 됩니다.", "expected": {"violation": false, "criteria": []}},
+    {"id": "U18", "product": null, "kind": "정상", "text": "오늘 방송 봐 주셔서 감사합니다.", "expected": {"violation": false, "criteria": []}}
+  ],
+  "answer_review": "전문 검토 필요: 정답의 위반 여부·기준 ID는 지침 원문 대조 없이 작성한 검토용 값이다."
+}

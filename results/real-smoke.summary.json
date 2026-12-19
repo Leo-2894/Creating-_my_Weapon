@@ -1,0 +1,32 @@
+{
+  "mode": "실제",
+  "utterances": 18,
+  "calls": 1,
+  "call_status": {
+    "상한 초과 미호출": 17,
+    "성공": 1
+  },
+  "judgment_status": {
+    "미판정": 17,
+    "유효": 1
+  },
+  "e2e_latency_ms": {
+    "n": 1,
+    "p50": 2952.9,
+    "p95": 2952.9
+  },
+  "model_rtt_ms": {
+    "n": 1,
+    "p50": 2952.6,
+    "p95": 2952.6
+  },
+  "tokens": {
+    "prompt": 555,
+    "completion": 93,
+    "counted_calls": 1
+  },
+  "detection": "0/9",
+  "criterion_match": "0/0",
+  "false_positive": "0/9",
+  "note": "검토 후보 집계이며 법적 위반 판정이 아니다. 지연 통계는 호출 성공 발언만, 분모는 대본 전체 정답 기준(무효·미호출은 미탐지)."
+}

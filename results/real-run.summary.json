@@ -1,0 +1,30 @@
+{
+  "mode": "실제",
+  "utterances": 18,
+  "calls": 18,
+  "call_status": {
+    "성공": 18
+  },
+  "judgment_status": {
+    "유효": 18
+  },
+  "e2e_latency_ms": {
+    "n": 18,
+    "p50": 2887.2,
+    "p95": 3951.4
+  },
+  "model_rtt_ms": {
+    "n": 18,
+    "p50": 2886.9,
+    "p95": 3951.2
+  },
+  "tokens": {
+    "prompt": 10137,
+    "completion": 2794,
+    "counted_calls": 18
+  },
+  "detection": "9/9",
+  "criterion_match": "9/9",
+  "false_positive": "1/9",
+  "note": "검토 후보 집계이며 법적 위반 판정이 아니다. 지연 통계는 호출 성공 발언만, 분모는 대본 전체 정답 기준(무효·미호출은 미탐지)."
+}
