@@ -4,6 +4,10 @@
 /.claude/session-state/
 /.claude/worktrees/
 
+# 실행기 기본 출력(실제 호출 증거는 results/real-*로 따로 남긴다)
+/results/run-*
+__pycache__/
+
 # 로컬 환경 값(키·인증 정보)
 .env
 .env.*
