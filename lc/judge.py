@@ -32,6 +32,8 @@ def validate(text, utterance_id, valid_ids):
             return None, f"필수 필드 누락·형식 오류: {key}"
     if data["utterance_id"] != utterance_id:
         return None, "발언 ID 불일치"
+    if not all(isinstance(c, str) for c in data["criterion_ids"]):
+        return None, "기준 ID 형식 오류: 문자열 아님"
     bad = [c for c in data["criterion_ids"] if c not in valid_ids]
     if bad:
         return None, f"목록에 없는 기준 ID: {bad}"

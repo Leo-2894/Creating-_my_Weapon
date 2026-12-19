@@ -63,6 +63,15 @@ class InvalidResponses(unittest.TestCase):  # AC-2
         self.assert_invalid(reply(utterance_id="U01"))
         self.assert_invalid(reply(violation_candidate=True, criterion_ids=[]))
 
+    def test_non_string_criterion_ids_continue(self):
+        for ids in ([["C01"]], [{"id": "C01"}], [1]):
+            us = [dict(U, id="U91"), dict(U, id="U92")]
+            fake = Fake(lambda u, ids=ids: reply(utterance_id=u["id"], criterion_ids=ids if u["id"] == "U91" else ["C01"]))
+            rows, _, log = run(fake, us)
+            self.assertEqual([r["judgment_status"] for r in rows], [INVALID, VALID])
+            self.assertNotIn("U91 \"", log)  # 무효 발언에는 위반 로그 없음
+            self.assertIn("[위반 후보] U92", log)  # 다음 발언은 이어서 판정
+
     def test_valid_logs_candidate(self):
         rows, _, log = run(Fake(reply()))
         self.assertEqual(rows[0]["judgment_status"], VALID)
