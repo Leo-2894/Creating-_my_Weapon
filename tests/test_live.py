@@ -13,9 +13,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from lc import context, live
+from lc import context, judge, live
 from lc.bench import SyncExecutor
-from lc.model_client import OK, CallResult
+from lc.model_client import OK, TIMEOUT, CallResult
 
 SR = live.SR
 
@@ -150,6 +150,106 @@ class ContextCalls(Base):  # AC-4
         self.assertFalse(any(e["type"] == "state" for e in s.events))
 
 
+SYN = [{"id": "X1", "name": "합성1", "summary": "합성", "rule_words": ["가나 다", "라마"]},
+       {"id": "X2", "name": "합성2", "summary": "합성", "rule_words": ["바사"]}]
+
+
+class FakeJudge:
+    """판정 응답을 정해 둔 모의 호출부. kind: cand(후보)·pass·broken·timeout·slow."""
+
+    label = "시험"
+
+    def __init__(self, kind):
+        self.kind, self.calls = kind, 0
+
+    def complete(self, prompt, u):
+        self.calls += 1
+        if self.kind == "timeout":
+            return CallResult(TIMEOUT, rtt_ms=5000.0, detail="5s 초과")
+        if self.kind == "broken":
+            return CallResult(OK, "{깨진", 10.0)
+        cand = self.kind in ("cand", "slow")
+        text = json.dumps({"utterance_id": u["id"], "violation_candidate": cand, "criterion_ids": ["X1"] if cand else [],
+                           "explanation": "합성"})
+        return CallResult(OK, text, 6000.0 if self.kind == "slow" else 10.0, 50, 10)
+
+
+class RuleWarnings(Base):  # AC-2
+    def test_rule_hits_ids_and_words(self):
+        self.assertEqual(judge.rule_hits("가나다 그리고 라 마", SYN), [("X1", "가나 다"), ("X1", "라마")])
+        self.assertEqual(judge.rule_hits("바사아", SYN), [("X2", "바사")])
+        self.assertEqual(judge.rule_hits("아무것도 없음", SYN), [])
+
+    def test_partial_is_not_checked(self):
+        eng = live.MockLiveEngine()
+        eng.transcribe = lambda t0, t1: [(t0, t1, "가나다")]
+        s = live.Session(eng, context.MockContextClient(), self.out, self.priv, ctx_out=io.StringIO(), criteria=SYN, max_buffer=10.0)
+        feed_all(s, tone_pcm([(1.5, 1)]))
+        for _ in range(50):
+            if any(e["type"] == "partial" and e["text"] for e in s.events):
+                break
+            time.sleep(0.02)
+        self.assertTrue(any(e["type"] == "partial" and e["text"] for e in s.events))
+        self.assertFalse(any(e["type"] == "warn" for e in s.events))  # 확정 전 자막은 검사하지 않는다
+        s.end()
+        warns = [e for e in s.events if e["type"] == "warn"]
+        self.assertEqual([(w["kind"], w["criteria"]) for w in warns], [(live.RULE, ["X1"])])
+        s.finish()
+
+
+class AiWarnings(Base):  # AC-3
+    def run_ai(self, kind, on=True, bursts=4, **kw):
+        eng = live.MockLiveEngine()
+        eng.transcribe = lambda t0, t1: [(s, e, "가나다") for s, e in eng.vad(t0, t1)]
+        fake = FakeJudge(kind)
+        s = live.Session(eng, context.MockContextClient(), self.out, self.priv, ctx_out=io.StringIO(), criteria=SYN,
+                         judge_client=fake, **kw)
+        s.warner.on = on
+        feed_all(s, tone_pcm([(1.5, 1), (1, 0)] * bursts))
+        s.end()
+        return s, fake, s.finish()
+
+    def kinds(self, s):
+        return [w["kind"] for w in s.warner.warns if w["kind"] != live.RULE]
+
+    def test_off_means_zero_calls(self):
+        s, fake, summary = self.run_ai("cand", on=False)
+        self.assertEqual((fake.calls, summary["warnings"]["ai_calls"]), (0, 0))
+        self.assertEqual(summary["warnings"]["rule"]["count"], 4)  # 규칙 경고는 계속한다
+
+    def test_candidate_gives_ai_warning(self):
+        s, fake, summary = self.run_ai("cand")
+        self.assertEqual(self.kinds(s), [live.AI] * 4)
+        self.assertEqual(summary["warnings"]["tokens"], {"prompt": 200, "completion": 40})
+
+    def test_failures_become_gap_without_retry(self):
+        for kind, detail in (("timeout", "5s 초과"), ("broken", "깨진 JSON"), ("slow", "시간 제한 초과")):
+            s, fake, summary = self.run_ai(kind)
+            self.assertEqual(fake.calls, 4, kind)  # 줄 4개, 재시도 없음
+            self.assertEqual(self.kinds(s), [live.AI_GAP] * 4, kind)
+            self.assertEqual(summary["warnings"]["ai_gap"]["reasons"], {detail: 4}, kind)
+
+    def test_cap_stops_calls(self):
+        s, fake, summary = self.run_ai("pass", ai_max_calls=2)
+        self.assertEqual(fake.calls, 2)
+        self.assertEqual(self.kinds(s), [live.AI_CAP] * 2)  # 통과 2줄은 경고 없음, 남은 2줄은 상한 초과
+        self.assertEqual(summary["warnings"]["ai_cap_lines"], 2)
+
+    def test_warning_latency_from_played_end(self):
+        s, fake, _ = self.run_ai("cand", bursts=1)
+        w = s.warner.warns[-1]
+        self.assertAlmostEqual(s.warner.shown(w["id"], w["line_end"] + 0.7), 0.7, places=6)
+
+    def test_csv_has_ids_not_text(self):
+        s, fake, _ = self.run_ai("cand")
+        for name in (f"live-warnings-{s.run_id}.csv", f"live-ai-{s.run_id}.csv"):
+            text = (self.out / name).read_text(encoding="utf-8-sig")
+            self.assertIn("X1", text)
+            self.assertNotIn("가나", text)
+            self.assertNotIn("합성", text)  # AI 설명도 CSV에 없다
+        self.assertIn("합성", (self.priv / s.run_id / "judgments.jsonl").read_text(encoding="utf-8"))
+
+
 class Server(Base):  # AC-1·AC-3 연결 인터페이스
     def setUp(self):
         super().setUp()
@@ -201,7 +301,7 @@ class Server(Base):  # AC-1·AC-3 연결 인터페이스
         self.assertAlmostEqual(lat, (3.5 - line["end"]) * 1000, delta=1)
         summary = json.loads(self.req("/api/finish", {"sid": sid})[2])
         self.assertEqual(summary["lines"], 1)
-        self.assertEqual(len(list(self.out.glob("live-*.csv"))), 2)  # 자막 줄 CSV + 방송 상태 CSV
+        self.assertEqual(len(list(self.out.glob("live-*.csv"))), 4)  # 자막 줄·방송 상태·경고·AI 판정 CSV
 
     def test_bad_requests(self):
         sid = json.loads(self.req("/api/start", {})[2])["sid"]
