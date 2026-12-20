@@ -1,0 +1,48 @@
+{
+  "mode": "실제",
+  "stt": {
+    "device": "cuda/float16",
+    "model": "large-v3-turbo",
+    "fallback": "없음",
+    "segment_s": 600.0,
+    "utterances": 12,
+    "confirmed_utterances": 12,
+    "missed": 0,
+    "hallucination_suspect": 0,
+    "latency_ms": {
+      "n": 12,
+      "p50": 1231.1,
+      "p95": 10819.6,
+      "note": "말 끝 → 확정 자막, 누락은 inf로 포함"
+    },
+    "rtf": 0.041,
+    "max_buffer_s": 10.0,
+    "gpu_mem_peak_mib": 5311,
+    "gpu_mem_baseline_mib": 4983
+  },
+  "context": {
+    "ticks": 60,
+    "calls": 0,
+    "call_status": {
+      "상한 초과 미호출": 59,
+      "자막 없음 미호출": 1
+    },
+    "state_status": {
+      "미호출": 60
+    },
+    "update_latency_ms": {
+      "n": 0,
+      "p50": null,
+      "p95": null,
+      "note": "자막 창 끝 → 상태 출력, 호출 성공만"
+    },
+    "tokens": "확인 불가",
+    "per_hour_estimate": {
+      "calls": 0.0,
+      "prompt_tokens": "확인 불가",
+      "completion_tokens": "확인 불가"
+    },
+    "cost": "확인 불가"
+  },
+  "note": "측정 구간 1회 실행 기준 추정. 정확도는 재지 않았다. 원문은 private 경로에만 있다."
+}

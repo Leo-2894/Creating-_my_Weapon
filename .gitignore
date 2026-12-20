@@ -6,7 +6,18 @@
 
 # 실행기 기본 출력(실제 호출 증거는 results/real-*로 따로 남긴다)
 /results/run-*
+/results/stt-*
+/results/context-*
+/results/summary-*
 __pycache__/
+/.venv/
+
+# 녹음·모델·자막 원문(LC-06~LC-09: 저장소·GitHub에 올리지 않는다)
+*.mp3
+*.wav
+*.m4a
+/models/
+/private/
 
 # 로컬 환경 값(키·인증 정보)
 .env
