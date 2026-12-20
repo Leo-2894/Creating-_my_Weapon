@@ -47,9 +47,10 @@ class Accuracy(unittest.TestCase):  # AC-3
         self.assertIsNone(compare.cer("", "가"))
 
     def test_word_recall_hand_computed(self):
-        hits, total = compare.word_recall(["로즈마리", "황토", "없는단어", "로즈 마리"],
-                                          "로즈마리 황토 로즈마리", "로즈마리 황도")
-        self.assertEqual((hits, total), (1, 3))  # 로즈마리 min(2,1)=1, 황토 min(1,0)=0, 없는단어 0회
+        # 합성 값만 쓴다(실제 단어 목록·자막과 무관). "가나 다"는 띄어 쓴 "가나다" 중복이라 한 번만 센다
+        hits, total = compare.word_recall(["가나다", "라마", "바사아", "가나 다"],
+                                          "가나다 라마 가나다", "가나다 라바")
+        self.assertEqual((hits, total), (1, 3))  # 가나다 min(2,1)=1, 라마 min(1,0)=0, 바사아 0회
 
     def test_missing_reference_is_unknown_and_run_completes(self):
         rows, summary, _, _ = run_main("--ref", "없는/정답.txt", "--words", "없는/단어.txt")
