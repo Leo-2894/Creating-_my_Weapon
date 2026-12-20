@@ -98,7 +98,7 @@ def pct(values, p):
     return "누락 포함 산출 불가(inf)" if v == float("inf") else round(v * 1000, 1)
 
 
-def summarize(mode, engine, duration, utterances, stt_rows, ghosts, busy, gpu_peak, ctx, price_in=None, price_out=None):
+def summarize(mode, engine, duration, utterances, stt_rows, ghosts, busy, gpu_peak, ctx, price_in=None, price_out=None, max_buffer=30.0):
     lat = [r["latency_s"] for r in stt_rows]
     ok = [r for r in ctx.rows if r["call_status"] == OK]
     upd = [r["update_latency_ms"] / 1000 for r in ok]
@@ -120,7 +120,7 @@ def summarize(mode, engine, duration, utterances, stt_rows, ghosts, busy, gpu_pe
             "missed": sum(r["status"] == stt.MISSED for r in stt_rows),
             "hallucination_suspect": len(ghosts),
             "latency_ms": {"n": len(lat), "p50": pct(lat, 50), "p95": pct(lat, 95), "note": "말 끝 → 확정 자막, 누락은 inf로 포함"},
-            "rtf": round(busy / duration, 3) if duration else None,
+            "rtf": round(busy / duration, 3) if duration else None, "max_buffer_s": max_buffer,
             "gpu_mem_peak_mib": gpu_peak if gpu_peak is not None else UNKNOWN,
         },
         "context": {
@@ -154,6 +154,7 @@ def main(argv=None):
     ap.add_argument("--device", default="cuda", help="cuda 또는 cpu. cuda 실패 시 cpu/--cpu-model로 대체")
     ap.add_argument("--compute-type", default="float16")
     ap.add_argument("--cpu-model", default="small")
+    ap.add_argument("--max-buffer", type=float, default=30.0, help="무음으로 닫히지 않아도 강제로 받아쓰기할 버퍼 길이(초)")
     ap.add_argument("--period", type=float, default=10.0, help="문맥 파악 주기(초)")
     ap.add_argument("--window", type=float, default=60.0, help="문맥 파악 자막 창(초)")
     ap.add_argument("--max-calls", type=int, default=60, help="문맥 파악 호출 상한")
@@ -191,7 +192,7 @@ def main(argv=None):
     with (priv / "states.jsonl").open("w", encoding="utf-8") as pf:
         ctx = ContextLoop(client, subs, clock, args.period, args.window, args.max_calls, executor, pf)
         with stt.GpuMemPeak() if args.mode == "real" else _NoGpu() as gpu:
-            busy = stt.stream(engine, duration, clock, subs, on_tick=ctx.tick)
+            busy = stt.stream(engine, duration, clock, subs, max_buffer=args.max_buffer, on_tick=ctx.tick)
             ctx.finish()
     (priv / "subtitles.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in subs), encoding="utf-8")
 
@@ -209,7 +210,7 @@ def main(argv=None):
     write_csv(out / f"stt-{run_id}.csv", STT_FIELDS, rows)
     write_csv(out / f"context-{run_id}.csv", CTX_FIELDS, ctx.rows)
     summary = summarize(engine.label, engine, duration, utterances, stt_rows, ghosts, busy,
-                        gpu.peak, ctx, args.price_in, args.price_out)
+                        gpu.peak, ctx, args.price_in, args.price_out, args.max_buffer)
     if args.mode == "real":
         summary["stt"]["gpu_mem_baseline_mib"] = gpu.baseline if gpu.baseline is not None else UNKNOWN
     (out / f"summary-{run_id}.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
