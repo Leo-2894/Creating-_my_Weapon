@@ -98,8 +98,12 @@ class WhisperEngine:
         self._vad, self._VadOptions = get_speech_timestamps, VadOptions
         self.set_min_silence(0.5)
         self.hotwords = None
-        audio = decode_audio(path, sampling_rate=SR)
-        self.audio = audio[int(start * SR): int((start + duration) * SR)]
+        if path is None:  # 시연 페이지(LC-13): 브라우저가 보낸 소리를 append()로 쌓는다
+            import numpy
+            self._np, self.audio = numpy, numpy.zeros(SR, numpy.float32)  # 예열용 1초 무음, _load 뒤 비운다
+        else:
+            audio = decode_audio(path, sampling_rate=SR)
+            self.audio = audio[int(start * SR): int((start + duration) * SR)]
         self.duration = len(self.audio) / SR
         self.fallback = ""
         try:
@@ -110,6 +114,16 @@ class WhisperEngine:
             self.fallback = f"{device} 실패({type(e).__name__}: {str(e)[:160]}) → cpu/{cpu_model}"
             print(f"[경고] GPU 실행 실패, CPU 대체: {self.fallback}", file=sys.stderr)
             self._load(WhisperModel, cpu_model, "cpu", "int8")
+        if path is None:
+            self.reset()
+
+    def reset(self):
+        self.audio = self._np.zeros(0, self._np.float32)
+
+    def append(self, pcm):
+        """16kHz 단일 채널 16비트 PCM 바이트를 뒤에 붙인다."""
+        x = self._np.frombuffer(pcm, "<i2").astype(self._np.float32) / 32768.0
+        self.audio = self._np.concatenate([self.audio, x])
 
     def _load(self, WhisperModel, model, device, compute_type):
         self.model = WhisperModel(model, device=device, compute_type=compute_type)

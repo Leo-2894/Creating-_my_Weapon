@@ -10,6 +10,7 @@
 /results/context-*
 /results/summary-*
 /results/compare-*
+/results/live-*
 __pycache__/
 /.venv/
 

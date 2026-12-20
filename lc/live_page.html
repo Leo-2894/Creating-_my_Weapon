@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>실시간 자막 시연</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; display: grid; grid-template-columns: 1fr 300px; gap: 16px; }
+  #subs { border: 1px solid #ccc; height: 70vh; overflow-y: auto; padding: 8px; }
+  .line { font-weight: bold; margin: 4px 0; }
+  .lat { font-weight: normal; color: #06c; margin-left: 8px; font-size: 90%; }
+  #partial { color: #999; font-style: italic; min-height: 1.4em; }
+  aside div { margin: 4px 0; }
+  button { font-size: 110%; margin: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <label>음성 파일 <input type="file" id="file" accept="audio/*"></label>
+    <button id="gen" type="button">시험 음성 만들기</button>
+    <span id="src">파일 없음</span>
+  </div>
+  <div>
+    <button id="play" type="button" aria-label="재생" disabled>▶</button>
+    <button id="pause" type="button" aria-label="일시정지" disabled>⏸</button>
+    <button id="stop" type="button" aria-label="정지" disabled>⏹</button>
+    <button id="restart" type="button" aria-label="처음부터" disabled>⏮</button>
+    <span id="pos">0.0초</span> <span id="status">대기</span>
+  </div>
+  <div id="subs" aria-live="polite"><div id="partial"></div></div>
+  <audio id="audio"></audio>
+</main>
+<aside>
+  <h2>집계</h2>
+  <div id="info"></div>
+  <div>확정 줄: <b id="lines">0</b> (지연 표시 <span id="shown">0</span>)</div>
+  <div>지연 p50: <b id="p50">-</b> ms</div>
+  <div>지연 p95: <b id="p95">-</b> ms</div>
+  <div>받은 음성: <span id="audio_s">0</span>초</div>
+  <div>처리 속도(실시간 대비): <span id="rtf">-</span></div>
+  <div>GPU 메모리 최대: <span id="gpu">-</span> MiB</div>
+  <h2>방송 상태</h2>
+  <label><input type="checkbox" id="ctx"> 켜기(주기마다 Ollama 호출)</label>
+  <div>호출: <span id="calls">0</span> / <span id="cmax">-</span></div>
+  <div id="clast"></div>
+  <div id="state"></div>
+  <h2>종료 요약</h2>
+  <pre id="summary"></pre>
+</aside>
+<script>
+const $ = id => document.getElementById(id);
+const audio = $("audio");
+let ctx = null, proc = null, sid = null, since = 0, poll = null, playing = false;
+let acc = [], accN = 0, sendQ = Promise.resolve();
+
+function setButtons() {
+  const has = !!audio.src;
+  $("play").disabled = !has || playing;
+  $("pause").disabled = !playing;
+  $("stop").disabled = !sid;
+  $("restart").disabled = !has;
+}
+
+function useSource(url, name) {
+  if (sid) stopAll();
+  audio.src = url; $("src").textContent = name; setButtons();
+}
+
+$("file").onchange = e => { const f = e.target.files[0]; if (f) useSource(URL.createObjectURL(f), "파일 선택됨"); };
+
+// 시험 음성: 2초 소리 + 1초 무음을 반복하는 20초 WAV(16kHz)를 브라우저에서 만든다
+$("gen").onclick = () => {
+  const sr = 16000, n = sr * 20, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr, on = (t % 3) >= 1;
+    v.setInt16(44 + i * 2, on ? Math.sin(2 * Math.PI * 440 * t) * 9000 : 0, true);
+  }
+  useSource(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })), "시험 음성(20초)");
+};
+
+async function api(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  return r.json();
+}
+
+function ensureCtx() {
+  if (ctx) return;
+  ctx = new AudioContext({ sampleRate: 16000 });
+  const src = ctx.createMediaElementSource(audio);
+  proc = ctx.createScriptProcessor(4096, 1, 1);
+  src.connect(ctx.destination);
+  src.connect(proc);
+  proc.connect(ctx.destination);  // 출력은 무음. 연결해야 onaudioprocess가 돈다
+  proc.onaudioprocess = e => {
+    if (!playing || !sid) return;
+    const x = e.inputBuffer.getChannelData(0);
+    acc.push(new Float32Array(x)); accN += x.length;
+    if (accN >= 8000) flush();  // 약 0.5초
+  };
+}
+
+// 재생 시계 = AudioContext 시각. 일시정지 때 ctx.suspend()로 멈추므로 일시정지는 지연에 들어가지 않는다
+function flush() {
+  if (!accN || !sid) return;
+  const pcm = new Int16Array(accN); let o = 0;
+  for (const a of acc) for (let i = 0; i < a.length; i++) pcm[o++] = Math.max(-1, Math.min(1, a[i])) * 32767;
+  acc = []; accN = 0;
+  const url = `/api/chunk?sid=${sid}&clock=${ctx.currentTime}`;
+  sendQ = sendQ.then(() => fetch(url, { method: "POST", body: pcm.buffer })).catch(() => {});  // 순서대로 보낸다
+}
+
+// 조회를 한 줄로 세운다: 정지 때의 마지막 조회와 주기 조회가 같은 이벤트를 두 번 그리지 않게
+let pollP = Promise.resolve();
+function pollOnce() { pollP = pollP.then(pollNow).catch(() => {}); return pollP; }
+
+async function pollNow() {
+  if (!sid) return;
+  const r = await fetch(`/api/events?sid=${sid}&since=${since}`);
+  if (!r.ok) return;
+  const d = await r.json();
+  for (const ev of d.events) { since = ev.seq + 1; await handle(ev); }
+  showStats(d.stats);
+}
+
+async function handle(ev) {
+  if (ev.type === "partial") { $("partial").textContent = ev.text; }
+  else if (ev.type === "line") {
+    const div = document.createElement("div"); div.className = "line"; div.textContent = ev.text;
+    const lat = document.createElement("span"); lat.className = "lat"; div.appendChild(lat);
+    $("subs").insertBefore(div, $("partial"));
+    $("subs").scrollTop = $("subs").scrollHeight;
+    const r = await api("/api/shown", { sid, id: ev.id, clock: ctx.currentTime });  // 줄을 그린 직후의 재생 시계
+    lat.textContent = r.latency_ms == null ? "지연 확인 불가" : `말 끝 → 표시 ${r.latency_ms} ms`;
+  } else if (ev.type === "state") {
+    const s = ev.state;
+    $("state").textContent = `t=${ev.tick_s}s 상품: ${s.current_product ?? "-"} / ${s.summary} / 가격 ${s.price ?? "-"} 용량 ${s.volume ?? "-"} 구성 ${s.bundle ?? "-"}`;
+  }
+}
+
+function showStats(s) {
+  $("lines").textContent = s.lines; $("shown").textContent = s.shown;
+  $("p50").textContent = s.p50_ms ?? "-"; $("p95").textContent = s.p95_ms ?? "-";
+  $("audio_s").textContent = s.audio_s; $("rtf").textContent = s.rtf ?? "-";
+  $("gpu").textContent = s.gpu_mem_peak_mib ?? "확인 불가";
+  $("calls").textContent = s.context_calls; $("cmax").textContent = s.context_max;
+  const c = s.context_last;
+  $("clast").textContent = c ? `최근 t=${c.tick_s}s ${c.call_status} / ${c.state_status} / ${c.update_latency_ms ?? "-"} ms / 토큰 ${c.prompt_tokens}+${c.completion_tokens}` : "";
+}
+
+async function start() {
+  const r = await api("/api/start", { context: $("ctx").checked });
+  sid = r.sid; since = 0;
+  $("info").textContent = `${r.mode} / ${r.device} / ${r.model} / 버퍼 ${r.settings.max_buffer_s}s 무음 ${r.settings.min_silence_s}s 힌트 ${r.settings.hint}`;
+  document.querySelectorAll(".line").forEach(x => x.remove()); $("partial").textContent = ""; $("summary").textContent = "";
+  poll = setInterval(pollOnce, 200);
+}
+
+async function stopAll() {
+  if (!sid) return;
+  playing = false; audio.pause(); flush();
+  await sendQ;
+  await api("/api/end", { sid });
+  await pollOnce();  // 마지막 확정 줄을 그리고 지연을 기록한 뒤 끝낸다
+  clearInterval(poll);
+  const summary = await api("/api/finish", { sid });
+  $("summary").textContent = JSON.stringify(summary, null, 1);
+  sid = null; $("status").textContent = "정지(CSV·요약 저장됨)"; setButtons();
+}
+
+$("play").onclick = async () => {
+  ensureCtx();
+  if (!sid) await start();
+  await ctx.resume(); await audio.play(); playing = true;
+  $("status").textContent = "재생 중"; setButtons();
+};
+$("pause").onclick = async () => {
+  playing = false; audio.pause(); flush(); await ctx.suspend();
+  $("status").textContent = "일시정지"; setButtons();
+};
+$("stop").onclick = async () => { await stopAll(); audio.currentTime = 0; };
+$("restart").onclick = async () => { await stopAll(); audio.currentTime = 0; $("play").onclick(); };
+audio.onended = async () => { await stopAll(); };
+audio.ontimeupdate = () => { $("pos").textContent = audio.currentTime.toFixed(1) + "초"; };
+$("ctx").onchange = () => { if (sid) api("/api/context", { sid, on: $("ctx").checked }); };
+</script>
+</body>
+</html>
