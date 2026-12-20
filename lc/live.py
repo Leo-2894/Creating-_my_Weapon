@@ -29,7 +29,7 @@ from .runner import UNKNOWN, load
 HOST = "127.0.0.1"
 SR = stt.SR
 PAGE = Path(__file__).with_name("live_page.html")
-RULE, AI, AI_GAP, AI_CAP, AI_PASS = "규칙", "AI", "AI 공백", "상한 초과", "AI 통과"
+RULE, AI, AI_GAP, AI_CAP, AI_PASS, AI_STOP = "규칙", "AI", "AI 공백", "상한 초과", "AI 통과", "정지 취소"
 WARN_FIELDS = ["mode", "warn_id", "kind", "line_id", "line_end_s", "criterion_ids", "shown_clock_s", "latency_ms"]
 AI_FIELDS = ["mode", "line_id", "line_end_s", "status", "call_status", "detail", "queued_at_s", "done_at_s", "queue_wait_ms",
              "judge_rtt_ms", "criterion_ids", "prompt_tokens", "completion_tokens"]
@@ -107,7 +107,7 @@ class Warner:
         self.s, self.criteria, self.client = session, criteria, client
         self.on, self.max_calls, self.time_limit = on, max_calls, time_limit
         self.executor = executor or SyncExecutor()
-        self.warns, self.ai_rows, self.calls, self.pending = [], [], 0, 0
+        self.warns, self.ai_rows, self.calls, self.pending, self.stopping = [], [], 0, 0, False
         self.lock = threading.Lock()
 
     def _warn(self, kind, line, ids, **extra):
@@ -128,12 +128,19 @@ class Warner:
             row.update(status=AI_CAP, call_status="", detail=f"상한 {self.max_calls}")
             self._warn(AI_CAP, line, [])
             return
-        self.calls += 1
         with self.lock:
+            self.calls += 1
             self.pending += 1
         self.executor.submit(self._judge, line, row)
 
     def _judge(self, line, row):
+        if self.stopping:  # 정지 뒤 아직 시작 못 한 판정은 보내지 않고 취소 상태로 화면·CSV에 남긴다
+            row.update(status=AI_STOP, call_status="", detail="정지 전 미시작")
+            with self.lock:
+                self.calls -= 1
+                self.pending -= 1
+            self._warn(AI_STOP, line, [])
+            return
         start = self.s.received
         call, status, data, reason = judge.judge({"id": f"L{line['id']}", "text": line["text"]}, self.client, self.criteria)
         late = call.rtt_ms is not None and call.rtt_ms > self.time_limit * 1000
@@ -148,7 +155,7 @@ class Warner:
             self._warn(AI_GAP, line, [], reason=row["detail"] or call.status)
         elif data["violation_candidate"]:
             row["status"] = AI
-            self._warn(AI, line, ids)
+            self._warn(AI, line, ids, explanation=data["explanation"])  # 설명은 화면 이벤트와 private 파일에만
             self.s._private(judgments={"line_id": line["id"], "criterion_ids": ids, "explanation": data["explanation"]})
         else:
             row["status"] = AI_PASS
@@ -170,10 +177,16 @@ class Warner:
         return {"ai_on": self.on, "ai_calls": self.calls, "ai_max": self.max_calls, "ai_pending": self.pending,
                 "rule_warns": count(RULE), "rule_p50_ms": pct(rule, 50), "rule_p95_ms": pct(rule, 95),
                 "ai_warns": count(AI), "ai_p50_ms": pct(ai, 50), "ai_p95_ms": pct(ai, 95),
-                "ai_gaps": count(AI_GAP), "ai_caps": count(AI_CAP)}
+                "rule_shown": len(rule), "ai_shown": len(ai),
+                "ai_gaps": count(AI_GAP), "ai_caps": count(AI_CAP), "ai_stops": count(AI_STOP)}
+
+    def drain(self):
+        """정지: 시작 못 한 판정은 취소하고, 처리 중인 판정(최대 시간 제한)이 끝날 때까지 기다린다."""
+        self.stopping = True
+        self.executor.shutdown(wait=True)
 
     def finish(self):
-        self.executor.shutdown(wait=True)
+        self.drain()
 
 
 class Session:
@@ -293,6 +306,7 @@ class Session:
             self.ended = True
             self.cond.notify_all()
         self._worker.join()
+        self.warner.drain()  # 끝난 판정의 경고가 /api/end 응답 전에 이벤트로 나와야 페이지의 마지막 조회가 그린다
 
     def stats(self):
         lat = [x["latency_s"] for x in self.lines if x.get("latency_s") is not None]
@@ -363,15 +377,15 @@ class Session:
         per_min = lambda n: round(n / (self.received / 60), 2) if self.received else None
         rtt = [r["judge_rtt_ms"] / 1000 for r in w.ai_rows if isinstance(r.get("judge_rtt_ms"), float)]
         toks = [r for r in w.ai_rows if isinstance(r["prompt_tokens"], int) and isinstance(r["completion_tokens"], int)]
-        status = {k: sum(r.get("status") == k for r in w.ai_rows) for k in (AI, AI_PASS, AI_GAP, AI_CAP)}
+        status = {k: sum(r.get("status") == k for r in w.ai_rows) for k in (AI, AI_PASS, AI_GAP, AI_CAP, AI_STOP)}
         return {"rule": {"count": s["rule_warns"], "per_min": per_min(s["rule_warns"]),
-                         "latency_ms": {"p50": s["rule_p50_ms"], "p95": s["rule_p95_ms"]}},
+                         "latency_ms": {"p50": s["rule_p50_ms"], "p95": s["rule_p95_ms"], "n": s["rule_shown"]}},
                 "ai": {"count": s["ai_warns"], "per_min": per_min(s["ai_warns"]),
-                       "latency_ms": {"p50": s["ai_p50_ms"], "p95": s["ai_p95_ms"]}},
+                       "latency_ms": {"p50": s["ai_p50_ms"], "p95": s["ai_p95_ms"], "n": s["ai_shown"]}},
                 "ai_gap": {"count": s["ai_gaps"], "per_min": per_min(s["ai_gaps"]),
                            "reasons": {d: sum(r.get("detail") == d for r in w.ai_rows if r.get("status") == AI_GAP)
                                        for d in sorted({r.get("detail") for r in w.ai_rows if r.get("status") == AI_GAP})}},
-                "ai_cap_lines": s["ai_caps"], "ai_calls": w.calls, "ai_max_calls": w.max_calls, "ai_time_limit_s": w.time_limit,
+                "ai_cap_lines": s["ai_caps"], "ai_stop_lines": s["ai_stops"], "ai_calls": w.calls, "ai_max_calls": w.max_calls, "ai_time_limit_s": w.time_limit,
                 "ai_status": status, "judge_rtt_ms": {"n": len(rtt), "p50": pct(rtt, 50), "p95": pct(rtt, 95)},
                 "tokens": {"prompt": sum(r["prompt_tokens"] for r in toks),
                            "completion": sum(r["completion_tokens"] for r in toks)} if toks else UNKNOWN,
@@ -482,8 +496,8 @@ def make_handler(app, port_check=True):
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             try:
                 if u.path == "/api/chunk":
+                    pcm = self._body(MAX_CHUNK_BYTES)  # 본문을 먼저 읽는다: 모르는 재생이면 안 읽은 채 404를 보내 연결이 끊겼다(10053)
                     s = app.get(q.get("sid", ""))
-                    pcm = self._body(MAX_CHUNK_BYTES)
                     return self._send(200, {"ok": s.feed(pcm, float(q["clock"])), "received_s": round(s.received, 3)})
                 body = json.loads(self._body(65536) or b"{}")
                 if u.path == "/api/start":

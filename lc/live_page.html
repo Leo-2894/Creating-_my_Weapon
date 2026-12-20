@@ -45,7 +45,7 @@
   <label><input type="checkbox" id="ai"> AI 판정 켜기(확정 줄마다 Ollama 호출)</label>
   <div>규칙 경고: <b id="rule_n">0</b> / 지연 p50 <span id="rule_p50">-</span> · p95 <span id="rule_p95">-</span> ms</div>
   <div>AI 경고: <b id="ai_n">0</b> / 지연 p50 <span id="ai_p50">-</span> · p95 <span id="ai_p95">-</span> ms</div>
-  <div>AI 공백: <span id="gap_n">0</span> / 상한 초과 줄: <span id="cap_n">0</span></div>
+  <div>AI 공백: <span id="gap_n">0</span> / 상한 초과 줄: <span id="cap_n">0</span> / 정지 취소 줄: <span id="stop_n">0</span></div>
   <div>AI 호출: <span id="ai_calls">0</span> / <span id="ai_max">-</span>, 판정 대기 <span id="ai_pending">0</span>줄</div>
   <div id="warns" aria-live="polite"></div>
   <h2>방송 상태</h2>
@@ -145,10 +145,10 @@ async function handle(ev) {
     const r = await api("/api/shown", { sid, id: ev.id, clock: ctx.currentTime });  // 줄을 그린 직후의 재생 시계
     lat.textContent = r.latency_ms == null ? "지연 확인 불가" : `말 끝 → 표시 ${r.latency_ms} ms`;
   } else if (ev.type === "warn") {
-    const cls = { "규칙": "w-rule", "AI": "w-ai", "AI 공백": "w-gap", "상한 초과": "w-cap" }[ev.kind];
+    const cls = { "규칙": "w-rule", "AI": "w-ai", "AI 공백": "w-gap", "상한 초과": "w-cap", "정지 취소": "w-cap" }[ev.kind];
     const div = document.createElement("div"); div.className = cls;
     div.textContent = `[${ev.kind}] 줄 ${ev.line_id}` + (ev.criteria.length ? ` ${ev.criteria.join(",")}` : "")
-      + (ev.words ? ` (${ev.words.join(", ")})` : "") + (ev.reason ? ` (${ev.reason})` : "");
+      + (ev.words ? ` (${ev.words.join(", ")})` : "") + (ev.reason ? ` (${ev.reason})` : "") + (ev.explanation ? ` : ${ev.explanation}` : "");
     $("warns").prepend(div);
     if (ev.kind === "규칙" || ev.kind === "AI") {
       const r = await api("/api/shown", { sid, warn: ev.wid, clock: ctx.currentTime });  // 경고를 그린 직후의 재생 시계
@@ -167,7 +167,7 @@ function showStats(s) {
   $("gpu").textContent = s.gpu_mem_peak_mib ?? "확인 불가";
   $("rule_n").textContent = s.rule_warns; $("rule_p50").textContent = s.rule_p50_ms ?? "-"; $("rule_p95").textContent = s.rule_p95_ms ?? "-";
   $("ai_n").textContent = s.ai_warns; $("ai_p50").textContent = s.ai_p50_ms ?? "-"; $("ai_p95").textContent = s.ai_p95_ms ?? "-";
-  $("gap_n").textContent = s.ai_gaps; $("cap_n").textContent = s.ai_caps;
+  $("gap_n").textContent = s.ai_gaps; $("cap_n").textContent = s.ai_caps; $("stop_n").textContent = s.ai_stops;
   $("ai_calls").textContent = s.ai_calls; $("ai_max").textContent = s.ai_max; $("ai_pending").textContent = s.ai_pending;
   $("calls").textContent = s.context_calls; $("cmax").textContent = s.context_max;
   const c = s.context_last;
@@ -186,7 +186,8 @@ async function stopAll() {
   if (!sid) return;
   playing = false; audio.pause(); flush();
   await sendQ;
-  await api("/api/end", { sid });
+  $("status").textContent = "정지 중(처리 중인 판정 마무리)";
+  await api("/api/end", { sid });  // 서버가 처리 중인 판정을 끝내고 답한다. 시작 못 한 판정은 '정지 취소'로 온다
   await pollOnce();  // 마지막 확정 줄을 그리고 지연을 기록한 뒤 끝낸다
   clearInterval(poll);
   const summary = await api("/api/finish", { sid });

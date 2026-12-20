@@ -249,6 +249,50 @@ class AiWarnings(Base):  # AC-3
             self.assertNotIn("합성", text)  # AI 설명도 CSV에 없다
         self.assertIn("합성", (self.priv / s.run_id / "judgments.jsonl").read_text(encoding="utf-8"))
 
+    def test_ai_warn_event_carries_explanation(self):  # R1-1: 설명은 화면 이벤트에 있고 CSV에는 없다(위 시험)
+        s, fake, _ = self.run_ai("cand")
+        ev = [e for e in s.events if e["type"] == "warn" and e["kind"] == live.AI]
+        self.assertEqual([e.get("explanation") for e in ev], ["합성"] * 4)
+        self.assertNotIn("explanation", s.warner.warns[0])
+
+
+class StopWithBacklog(Base):  # R1-2: 판정이 밀린 채 정지
+    def test_in_flight_drawn_queued_cancelled(self):
+        from concurrent.futures import ThreadPoolExecutor
+        gate, fake = threading.Event(), FakeJudge("cand")
+        slow = fake.complete
+        fake.complete = lambda p, u: (gate.wait(10), slow(p, u))[1]  # 첫 판정을 정지 뒤까지 붙잡는다
+        eng = live.MockLiveEngine()
+        eng.transcribe = lambda t0, t1: [(s, e, "가나다") for s, e in eng.vad(t0, t1)]
+        s = live.Session(eng, context.MockContextClient(), self.out, self.priv, ctx_out=io.StringIO(), criteria=SYN,
+                         judge_client=fake, ai_executor=ThreadPoolExecutor(1))
+        s.warner.on = True
+        feed_all(s, tone_pcm([(1.5, 1), (1, 0)] * 4))
+        ender = threading.Thread(target=s.end)
+        ender.start()
+        while not s.warner.stopping:  # 정지가 시작된 뒤에 처리 중이던 판정이 끝난다
+            time.sleep(0.01)
+        gate.set()
+        ender.join(10)
+        self.assertFalse(ender.is_alive())
+        n = len(s.lines)
+        self.assertEqual(n, 4)
+        ai = [e for e in s.events if e["type"] == "warn" and e["kind"] == live.AI]
+        stop = [e for e in s.events if e["type"] == "warn" and e["kind"] == live.AI_STOP]
+        self.assertEqual((len(ai), len(stop), fake.calls, s.warner.pending), (1, n - 1, 1, 0))  # end() 응답 전에 모두 이벤트로 나왔다
+        for e in ai:  # 페이지의 마지막 조회처럼 그린 뒤 시각을 보낸다
+            s.warner.shown(e["wid"], s.lines[-1]["end"] + 1.0)
+        summary = s.finish()["warnings"]
+        self.assertEqual((summary["ai"]["count"], summary["ai"]["latency_ms"]["n"]), (1, 1))
+        self.assertIsNotNone(summary["ai"]["latency_ms"]["p50"])
+        self.assertEqual((summary["ai_stop_lines"], summary["ai_calls"]), (n - 1, 1))
+        with (self.out / f"live-warnings-{s.run_id}.csv").open(encoding="utf-8-sig") as f:
+            rows = [r for r in csv.DictReader(f) if r["kind"] in (live.AI, live.AI_STOP)]
+        self.assertEqual(sum(r["kind"] == live.AI and r["latency_ms"] != "" for r in rows), 1)
+        self.assertEqual(sum(r["kind"] == live.AI_STOP for r in rows), n - 1)
+        with (self.out / f"live-ai-{s.run_id}.csv").open(encoding="utf-8-sig") as f:
+            self.assertEqual(sorted(r["status"] for r in csv.DictReader(f)), sorted([live.AI] + [live.AI_STOP] * (n - 1)))
+
 
 class Server(Base):  # AC-1·AC-3 연결 인터페이스
     def setUp(self):
