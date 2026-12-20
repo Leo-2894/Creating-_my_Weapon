@@ -35,3 +35,56 @@ python -m unittest discover -s tests               # 자동 테스트(모델 호
 - 지연은 로컬 PC에서 Ollama Cloud까지 왕복을 포함한 값이며 네트워크·서버 상태에 따라 달라진다. p95는 nearest-rank 방식이라 표본 18건에서는 최댓값이다.
 - 정답과 기준 목록은 지침 원문(첨부 PDF, 시행규칙 별표 5) 대조 없이 작성했다. 전문 검토가 필요하다.
 - 무효 응답(깨진 JSON, 필수 필드 누락, 목록에 없는 기준 ID)은 `판정 무효`로 기록하고 위반 로그를 띄우지 않는다.
+
+# 방송 녹음 STT·문맥 파악 속도·비용 측정 (LC-06~LC-09)
+
+저장소 밖에 둔 실제 방송 녹음의 측정 구간(기본 앞 10분)을 실제 시간 속도로 로컬 Whisper에 흘려 넣어 발화별 말 끝 → 확정 자막 지연을 재고, 10초마다 최근 60초 자막으로 방송 상태(현재 상품, 진행 요약, 최근 언급된 가격·용량·구성)를 받아 갱신 지연·토큰을 잰다. 범위는 [제품 명세](docs/product/spec.md) 버전 2다. 정확도는 재지 않는다.
+
+## 설치 (Windows, NVIDIA GPU)
+
+확인한 환경: Windows 11, Python 3.14.7, RTX 5070 Laptop(8GB), NVIDIA 드라이버 621.24.
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install faster-whisper nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10" "av<17"
+```
+
+- `av<17`: faster-whisper 1.2.1은 PyAV 19의 `av.open()`과 맞지 않는다(`unexpected keyword argument 'metadata_errors'`). 16.x로 고정한다.
+- CUDA 라이브러리는 pip 패키지(`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`)로 받는다. 측정기가 실행 때 그 DLL 폴더를 찾아 등록한다. CUDA Toolkit을 따로 설치하지 않는다.
+- Whisper 모델(`large-v3-turbo`, 약 1.6GB)은 첫 실제 실행 때 Hugging Face에서 사용자 캐시(`~/.cache/huggingface`)로 내려받는다. 저장소에 들어오지 않는다.
+- 모의 모드와 자동 테스트는 표준 라이브러리만 쓰므로 가상환경 없이 기본 Python으로도 돈다.
+
+## 실행
+
+```bash
+python -m lc.bench --mode mock                                  # 모의: STT·모델 모두 모의, 60초 합성 흐름, 기다림 없음
+.venv/Scripts/python -m lc.bench --mode real --audio <mp3 경로>  # 실제: 앞 10분, 실제 시간 속도(약 10분 걸림)
+python -m unittest discover -s tests
+```
+
+주요 인자: `--start`·`--duration`(측정 구간, 초), `--stt-model`(기본 `large-v3-turbo`), `--device`(기본 `cuda`, 실패하면 `cpu`·`--cpu-model`(기본 `small`)로 대체하고 결과에 표시), `--period`(기본 10초), `--window`(기본 60초), `--max-calls`(문맥 파악 호출 상한, 기본 60), `--timeout`, `--price-in`·`--price-out`(100만 토큰당 단가, 없으면 금액 `확인 불가`), `--out`(기본 `results`), `--private-dir`(기본 `~/.lc-private`).
+
+## 출력과 원문 보관
+
+- `results/stt-<실행>.csv`: 발화별 말 시작·끝, 확정 시각, 지연, 상태(확정/누락), 글자 수. 무음 구간에서 나온 자막은 `지어낸 문장 의심` 행.
+- `results/context-<실행>.csv`: 주기별 창, 자막 수·글자 수, 갱신 지연, 호출 상태, 판정(유효/무효/호출 실패/미호출), 토큰.
+- `results/summary-<실행>.json`: STT(장치·모델·대체 여부, 발화 수, 확정·누락·지어낸 문장 의심 수, 지연 p50/p95, 실시간 대비 처리 속도, 최대 GPU 메모리)와 문맥 파악(호출 수, 갱신 지연 p50/p95, 토큰, 1시간당 호출·토큰 추정, 금액).
+- 자막·방송 상태 원문은 `--private-dir/<실행>/subtitles.jsonl`, `states.jsonl`에만 쓴다(저장소 밖). CSV·요약에는 원문이 없다. `results/stt-*`·`context-*`·`summary-*`, 음성 파일(`*.mp3` 등), `.venv/`, `private/`, `models/`는 git에서 제외된다.
+
+## 측정 방식
+
+1. 측정 구간 전체에 Silero VAD(faster-whisper 내장, 무음 0.5초 기준)를 먼저 돌려 발화와 말 끝 시각(녹음 기준)을 기록한다.
+2. 같은 음성을 0.5초씩 실제 시간 속도로 흘려 넣는다. 발화가 0.5초 무음으로 닫히면 그 구간을 받아쓰기해 확정 자막으로 낸다(버퍼 30초면 강제로 받아쓰기). 받아쓰기가 밀리면 밀린 만큼 지연에 들어간다.
+3. 발화별 지연 = 그 발화와 겹친 확정 자막이 나온 시각 − 말 끝 시각. 겹친 자막이 없으면 `누락`이고 지연을 무한대로 두어 p95에 포함한다(누락이 5%를 넘으면 p95는 `누락 포함 산출 불가`).
+4. 문맥 파악은 별도 스레드에서 한 번에 하나만 호출한다. 앞 호출이 끝나지 않았거나 창에 자막이 없으면 호출하지 않고 그 사유를 기록한다. 갱신 지연 = 상태 출력 시각 − 창 끝 시각.
+5. 실시간 대비 처리 속도 = 받아쓰기 계산 시간 합 ÷ 음성 길이. GPU 메모리는 `nvidia-smi`의 GPU 전체 사용량 최댓값이며 측정 전 값(`gpu_mem_baseline_mib`)을 함께 적는다.
+
+## 외부 전송·과금
+
+실제 모드에서 Ollama Cloud(ollama.com)로 나가는 것은 최근 자막 텍스트뿐이다. 음성은 나가지 않는다(STT는 로컬). 호출 전 모델명과 상한을 출력하고, 재시도하지 않는다. Ollama Cloud의 과금 방식은 확인하지 않았으므로 토큰 수로 기록한다.
+
+## 제한
+
+- 측정은 녹음 파일을 실시간처럼 흘려 넣은 것이다. 실제 마이크·송출 입력의 버퍼링·네트워크 지연은 들어 있지 않다.
+- 말 끝 시각은 VAD 추정값이다. 무음 판정 대기(0.5초)가 지연에 포함된다.
+- 모의 모드의 지연·처리 속도는 흉내 낸 값이다. 실제 측정은 실제 모드 결과만 쓴다.
