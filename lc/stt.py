@@ -53,13 +53,27 @@ class MockEngine:
         self.clock, self.duration, self.cost = clock, duration, cost
         self.speech = list(speech) if speech is not None else [(s, s + 3.0) for s in range(2, int(duration) - 4, 6)]
         self.ghosts, self.drop = list(ghosts), set(drop)
+        self.hotwords = None
+
+    def set_min_silence(self, sec):
+        pass
+
+    def words(self, t0, t1):
+        """오프라인 받아쓰기(단어 시각). 발화마다 두 문장: 앞 문장은 발화 가운데에서 끝난다."""
+        out = []
+        for s, e in self.speech:
+            if s >= t0 and e <= t1:
+                m = (s + e) / 2
+                out += [(s, m - 0.2, "[모의]"), (m - 0.2, m, "앞문장."), (m, e - 0.2, "[모의]"), (e - 0.2, e, "뒷문장.")]
+        return out
 
     def vad(self, t0, t1):
         return [(max(s, t0), min(e, t1)) for s, e in self.speech if e > t0 and s < t1]
 
     def transcribe(self, t0, t1):
         self.clock.advance(self.cost * (t1 - t0))  # 받아쓰기 계산 시간 흉내
-        segs = [(s, e, "[모의] 자막") for s, e in self.speech if s >= t0 and e <= t1 and (s, e) not in self.drop]
+        # 강제 받아쓰기로 잘린 발화는 잘린 부분만 받아 적는다
+        segs = [(max(s, t0), min(e, t1), "[모의] 자막") for s, e in self.speech if e > t0 and s < t1 and (s, e) not in self.drop]
         segs += [(s, e, "[모의] 지어낸 자막") for s, e in self.ghosts if s >= t0 and e <= t1]
         return sorted(segs)
 
@@ -81,7 +95,9 @@ class WhisperEngine:
         from faster_whisper import WhisperModel, decode_audio
         from faster_whisper.vad import VadOptions, get_speech_timestamps
 
-        self._vad, self._opts = get_speech_timestamps, VadOptions(min_silence_duration_ms=500)
+        self._vad, self._VadOptions = get_speech_timestamps, VadOptions
+        self.set_min_silence(0.5)
+        self.hotwords = None
         audio = decode_audio(path, sampling_rate=SR)
         self.audio = audio[int(start * SR): int((start + duration) * SR)]
         self.duration = len(self.audio) / SR
@@ -100,14 +116,35 @@ class WhisperEngine:
         self.device, self.model_name = f"{device}/{compute_type}", model
         list(self.model.transcribe(self.audio[:SR], language="ko")[0])  # 첫 호출에서 CUDA 라이브러리 오류를 미리 드러낸다
 
+    def set_min_silence(self, sec):
+        self._opts = self._VadOptions(min_silence_duration_ms=int(sec * 1000))
+
+    def words(self, t0, t1):
+        """오프라인 받아쓰기(단어 시각 포함, beam 5). 문장 기준 시각과 정답 자막 초안에 쓴다."""
+        segs, _ = self.model.transcribe(self.audio[int(t0 * SR): int(t1 * SR)], language="ko", word_timestamps=True)
+        return [(t0 + w.start, t0 + w.end, w.word) for seg in segs for w in (seg.words or [])]
+
     def vad(self, t0, t1):
         ts = self._vad(self.audio[int(t0 * SR): int(t1 * SR)], self._opts)
         return [(t0 + d["start"] / SR, t0 + d["end"] / SR) for d in ts]
 
     def transcribe(self, t0, t1):
         segs, _ = self.model.transcribe(self.audio[int(t0 * SR): int(t1 * SR)], language="ko",
-                                        beam_size=1, condition_on_previous_text=False)
+                                        beam_size=1, condition_on_previous_text=False, hotwords=self.hotwords)
         return [(t0 + s.start, t0 + s.end, s.text.strip()) for s in segs]
+
+
+def sentences_from_words(words, enders=".?!。"):
+    """단어 [(start, end, word)]를 문장 끝 문장부호에서 끊어 [(start, end, text)]로 만든다. 끝에 부호가 없는 꼬리도 한 문장이다."""
+    out, cur = [], []
+    for w in words:
+        cur.append(w)
+        if w[2].strip().endswith(tuple(enders)):
+            out.append((cur[0][0], cur[-1][1], "".join(x[2] for x in cur).strip()))
+            cur = []
+    if cur:
+        out.append((cur[0][0], cur[-1][1], "".join(x[2] for x in cur).strip()))
+    return out
 
 
 def stream(engine, duration, clock, subs, chunk=0.5, min_silence=0.5, max_buffer=30.0, on_tick=None):
