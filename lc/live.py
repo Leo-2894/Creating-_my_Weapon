@@ -1,0 +1,437 @@
+"""로컬 시연 페이지(LC-13~LC-16): 브라우저가 재생 중인 소리를 받아 실시간 자막·지연을 보여 준다.
+
+    python -m lc.live --mode mock
+    .venv/Scripts/python -m lc.live --mode real
+
+서버는 127.0.0.1에만 연다. 표준 라이브러리 HTTP만 쓴다: 브라우저가 0.5초 PCM 조각을 순서대로 POST하고,
+자막·집계는 0.2초마다 GET으로 가져간다. 음성·파일은 메모리에만 두고 디스크에 쓰지 않는다.
+자막·방송 상태 원문은 화면과 --private-dir(저장소 밖)에만, CSV·요약에는 시간·수치만 쓴다.
+"""
+import argparse
+import array
+import datetime as dt
+import json
+import math
+import secrets
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import context, stt
+from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
+from .model_client import OK, OllamaClient
+from .runner import UNKNOWN
+
+HOST = "127.0.0.1"
+SR = stt.SR
+PAGE = Path(__file__).with_name("live_page.html")
+LINE_FIELDS = ["mode", "idx", "start_s", "end_s", "chars", "confirmed_at_s", "played_end_clock_s", "shown_clock_s", "latency_ms"]
+MAX_CHUNK_BYTES = 2 * SR * 10  # 10초 분량. 0.5초 조각이 기본이다
+
+
+def played_at(marks, pos):
+    """음성 위치 pos(초)를 브라우저가 재생한 재생 시계 값. marks: [(지금까지 보낸 음성 길이, 그 끝을 재생한 재생 시계)].
+    재생 시계는 일시정지 동안 멈추므로(브라우저 AudioContext를 멈춘다) 일시정지는 지연에 들어가지 않는다."""
+    for end, clock in marks:
+        if end >= pos - 1e-9:
+            return clock - (end - pos)
+    return None
+
+
+def line_latency(marks, pos, shown_clock):
+    """말 끝(재생 시각) → 화면 표시(재생 시계) 지연(초). 모르는 위치면 None."""
+    p = played_at(marks, pos)
+    return None if p is None else shown_clock - p
+
+
+class MockLiveEngine:
+    """모의 STT(Whisper 없음): 0.1초 단위 소리 크기로 말 구간을 찾고 정해진 자막을 돌려준다."""
+
+    label, device, model_name, fallback = "모의", "모의", "모의", ""
+
+    def __init__(self, threshold=500):
+        self.threshold, self.hotwords = threshold, None
+        self.reset()
+
+    def reset(self):
+        self.pcm = array.array("h")
+
+    def append(self, pcm):
+        self.pcm.frombytes(pcm[: len(pcm) // 2 * 2])
+
+    def set_min_silence(self, sec):
+        pass
+
+    def vad(self, t0, t1):
+        f = SR // 10
+        out, cur = [], None
+        for i in range(int(t0 * 10), int(t1 * 10)):
+            seg = self.pcm[i * f:(i + 1) * f]
+            loud = len(seg) == f and math.sqrt(sum(x * x for x in seg) / f) > self.threshold
+            if loud and cur is None:
+                cur = i / 10
+            elif not loud and cur is not None:
+                out.append((cur, i / 10))
+                cur = None
+        if cur is not None:
+            out.append((cur, int(t1 * 10) / 10))
+        return out
+
+    def transcribe(self, t0, t1):
+        return [(s, e, f"[모의] 자막 {s:.1f}~{e:.1f}초") for s, e in self.vad(t0, t1)]
+
+
+class Session:
+    """재생 1회. feed()로 소리를 받고 작업 스레드가 확정 전·확정 자막을 만든다. 이벤트는 events에 쌓인다."""
+
+    def __init__(self, engine, client, out_dir, private_dir, max_buffer=2.0, min_silence=0.3, partial_interval=1.0,
+                 period=10.0, window=60.0, max_calls=30, executor=None, gpu=None, ctx_out=None):
+        self.engine, self.out_dir = engine, Path(out_dir)
+        self.max_buffer, self.min_silence, self.partial_interval = max_buffer, min_silence, partial_interval
+        self.id = secrets.token_hex(8)
+        self.run_id = f"{'real' if engine.label == '실제' else 'mock'}-{dt.datetime.now():%Y%m%d-%H%M%S}"
+        self.priv = Path(private_dir) / self.run_id
+        self.priv.mkdir(parents=True, exist_ok=True)
+        self._subs_f = (self.priv / "subtitles.jsonl").open("w", encoding="utf-8")
+        self._states_f = (self.priv / "states.jsonl").open("w", encoding="utf-8")
+        engine.reset()
+        engine.set_min_silence(min_silence)
+        self.cond = threading.Condition()
+        self.received, self.marks, self.events, self.lines = 0.0, [], [], []
+        self.busy, self.ended, self.finished, self.ctx_on = 0.0, False, False, False
+        self.gpu = gpu
+        self.ctx = ContextLoop(client, self.lines, self, period, window, max_calls, executor or SyncExecutor(),
+                               _StateTap(self), ctx_out)
+        self._worker = threading.Thread(target=self._run, daemon=True)
+        self._worker.start()
+
+    def now(self):  # 문맥 파악의 시계: 지금까지 받은 음성 길이(일시정지 동안 멈춘다)
+        return self.received
+
+    def feed(self, pcm, play_clock):
+        with self.cond:
+            if self.ended:
+                return False
+            self.engine.append(pcm)
+            self.received += len(pcm) // 2 / SR
+            self.marks.append((self.received, play_clock))
+            self.cond.notify_all()
+        return True
+
+    def _emit(self, **ev):
+        ev["seq"] = len(self.events)
+        self.events.append(ev)
+
+    def _timed(self, fn, *a):
+        c0 = time.perf_counter()
+        r = fn(*a)
+        self.busy += time.perf_counter() - c0
+        return r
+
+    def _run(self):
+        committed = done = last_partial = 0.0
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: self.ended or self.received >= done + 0.5, timeout=0.5)
+                t, final = self.received, self.ended
+            if t <= done and not final:
+                continue
+            done = t
+            speech = self._timed(self.engine.vad, committed, t)
+            closed = [e for s, e in speech if e <= t - self.min_silence]
+            cut = t if final else closed[-1] if closed else t if t - committed >= self.max_buffer else None
+            if cut is not None and cut > committed:
+                segs = self._timed(self.engine.transcribe, committed, cut)
+                for s, e, x in segs:
+                    s, e = max(s, committed), min(e, cut)  # Whisper 시각이 받아쓴 구간 밖으로 나가면 잘라 재생 시각을 찾게 한다
+                    if x:
+                        line = {"id": len(self.lines) + 1, "start": s, "end": e, "text": x, "confirmed_at": t}
+                        self.lines.append(line)
+                        self._subs_f.write(json.dumps(line, ensure_ascii=False) + "\n")
+                        self._emit(type="line", id=line["id"], start=round(s, 3), end=round(e, 3), text=x)
+                committed = cut
+                self._emit(type="partial", text="")
+            elif not speech:
+                committed = max(committed, t - self.min_silence)  # 무음만 쌓이면 버린다
+            backlog = self.received - t
+            if (not final and t - last_partial >= self.partial_interval and t - committed > 0.3
+                    and backlog < self.partial_interval):  # 밀려 있으면 확정 전 자막은 건너뛴다
+                last_partial = t
+                text = " ".join(x for _, _, x in self._timed(self.engine.transcribe, committed, t) if x)
+                self._emit(type="partial", text=text)
+            if self.ctx_on:
+                self.ctx.tick(t)
+            if final:
+                self._emit(type="ended")
+                return
+
+    def set_context(self, on):
+        with self.cond:
+            if on and not self.ctx_on:
+                self.ctx.next = self.received + self.ctx.period  # 켠 시각부터 주기를 센다(밀린 주기를 몰아 부르지 않는다)
+            self.ctx_on = on
+
+    def shown(self, line_id, shown_clock):
+        if not 1 <= line_id <= len(self.lines):
+            raise IndexError("줄 번호")
+        line = self.lines[line_id - 1]
+        if "latency_s" not in line:
+            line["shown_clock"] = shown_clock
+            line["played_end_clock"] = played_at(self.marks, line["end"])
+            line["latency_s"] = line_latency(self.marks, line["end"], shown_clock)
+        return line["latency_s"]
+
+    def end(self):
+        """더 받을 소리가 없다. 남은 음성을 확정하고 작업 스레드가 끝날 때까지 기다린다."""
+        with self.cond:
+            self.ended = True
+            self.cond.notify_all()
+        self._worker.join()
+
+    def stats(self):
+        lat = [x["latency_s"] for x in self.lines if x.get("latency_s") is not None]
+        done = [r for r in self.ctx.rows if "output_at_s" in r]
+        return {"lines": len(self.lines), "shown": len(lat), "p50_ms": pct(lat, 50), "p95_ms": pct(lat, 95),
+                "audio_s": round(self.received, 1), "rtf": round(self.busy / self.received, 3) if self.received else None,
+                "gpu_mem_peak_mib": getattr(self.gpu, "peak", None), "context_on": self.ctx_on,
+                "context_calls": self.ctx.calls, "context_max": self.ctx.max_calls,
+                "context_last": {k: done[-1].get(k) for k in ("tick_s", "call_status", "state_status", "update_latency_ms",
+                                                              "prompt_tokens", "completion_tokens")} if done else None}
+
+    def finish(self):
+        """CSV·요약(시간·수치만)을 쓰고 요약을 돌려준다."""
+        if not self.ended:
+            self.end()
+        if self.finished:
+            return self.summary
+        self.finished = True
+        self.ctx.finish()
+        self._subs_f.close()
+        self._states_f.close()
+        mode = self.engine.label
+        rows = [{"mode": mode, "idx": x["id"], "start_s": round(x["start"], 3), "end_s": round(x["end"], 3),
+                 "chars": len(x["text"]), "confirmed_at_s": round(x["confirmed_at"], 3),
+                 "played_end_clock_s": "" if x.get("played_end_clock") is None else round(x["played_end_clock"], 3),
+                 "shown_clock_s": "" if "shown_clock" not in x else round(x["shown_clock"], 3),
+                 "latency_ms": "" if x.get("latency_s") is None else round(x["latency_s"] * 1000, 1)} for x in self.lines]
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        write_csv(self.out_dir / f"live-{self.run_id}.csv", LINE_FIELDS, rows)
+        write_csv(self.out_dir / f"live-context-{self.run_id}.csv", CTX_FIELDS, self.ctx.rows)
+        s = self.stats()
+        ok = [r for r in self.ctx.rows if r.get("call_status") == OK]
+        upd = [r["update_latency_ms"] / 1000 for r in ok]
+        toks = [r for r in ok if isinstance(r["prompt_tokens"], int) and isinstance(r["completion_tokens"], int)]
+        self.summary = {
+            "mode": mode, "device": self.engine.device, "model": self.engine.model_name,
+            "fallback": self.engine.fallback or "없음",
+            "settings": {"max_buffer_s": self.max_buffer, "min_silence_s": self.min_silence,
+                         "partial_interval_s": self.partial_interval, "hint": "켬" if self.engine.hotwords else "끔"},
+            "audio_s": s["audio_s"], "lines": s["lines"], "lines_shown": s["shown"],
+            "latency_ms": {"p50": s["p50_ms"], "p95": s["p95_ms"], "n": s["shown"],
+                           "note": "재생 시각 기준 말 끝 → 브라우저 화면 표시, 일시정지 제외"},
+            "rtf": s["rtf"], "gpu_mem_peak_mib": s["gpu_mem_peak_mib"] if s["gpu_mem_peak_mib"] is not None else UNKNOWN,
+            "gpu_mem_baseline_mib": getattr(self.gpu, "baseline", None) or UNKNOWN,
+            "context": {"ticks": len(self.ctx.rows), "calls": self.ctx.calls, "max_calls": self.ctx.max_calls,
+                        "valid": sum(r.get("state_status") == context.VALID for r in self.ctx.rows),
+                        "invalid": sum(r.get("state_status") == context.INVALID for r in self.ctx.rows),
+                        "update_latency_ms": {"n": len(upd), "p50": pct(upd, 50), "p95": pct(upd, 95)},
+                        "tokens": {"prompt": sum(r["prompt_tokens"] for r in toks),
+                                   "completion": sum(r["completion_tokens"] for r in toks)} if toks else UNKNOWN},
+            "note": "재생 1회 기준. 원문은 private 경로에만 있다.",
+        }
+        (self.out_dir / f"live-summary-{self.run_id}.json").write_text(
+            json.dumps(self.summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        return self.summary
+
+
+class _StateTap:
+    """ContextLoop가 원문 파일에 쓰는 유효 상태를 화면 이벤트로도 낸다."""
+
+    def __init__(self, session):
+        self.s = session
+
+    def write(self, line):
+        self.s._states_f.write(line)
+        d = json.loads(line)
+        self.s._emit(type="state", tick_s=d["tick_s"], state=d["state"])
+
+
+class App:
+    """서버 상태: 엔진·모델 호출부는 한 번 만들고, 재생마다 Session을 새로 만든다(한 번에 하나)."""
+
+    def __init__(self, engine, client, executor_factory, out_dir, private_dir, gpu_factory=None, ctx_out=None, **opts):
+        self.engine, self.client, self.executor_factory = engine, client, executor_factory
+        self.out_dir, self.private_dir, self.gpu_factory, self.ctx_out, self.opts = out_dir, private_dir, gpu_factory, ctx_out, opts
+        self.session, self.lock = None, threading.Lock()
+
+    def start(self, context_on=False):
+        with self.lock:
+            if self.session and not self.session.finished:
+                self._close(self.session)
+            gpu = self.gpu_factory() if self.gpu_factory else None
+            if gpu:
+                gpu.__enter__()
+            self.session = Session(self.engine, self.client, self.out_dir, self.private_dir,
+                                   executor=self.executor_factory(), gpu=gpu, ctx_out=self.ctx_out, **self.opts)
+            self.session.set_context(context_on)
+            return self.session
+
+    def _close(self, s):
+        s.end()
+        summary = s.finish()
+        if s.gpu:
+            s.gpu.__exit__(None, None, None)
+            summary["gpu_mem_peak_mib"] = s.gpu.peak if s.gpu.peak is not None else UNKNOWN
+            (s.out_dir / f"live-summary-{s.run_id}.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        return summary
+
+    def get(self, sid):
+        s = self.session
+        if not s or s.id != sid:
+            raise KeyError(sid)
+        return s
+
+
+def make_handler(app, port_check=True):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):  # 요청 로그는 남기지 않는다
+            pass
+
+        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            # 외부 주소를 못 불러오게 막는다(AC-3)
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                             "connect-src 'self'; media-src blob:; img-src 'none'; form-action 'none'; base-uri 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _host_ok(self):  # 다른 이름으로 들어온 요청(DNS 재바인딩)을 거절한다
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+            return host in ("127.0.0.1", "localhost")
+
+        def _body(self, limit):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n < 0 or n > limit:
+                raise ValueError("본문 크기 초과")
+            return self.rfile.read(n)
+
+        def do_GET(self):
+            if not self._host_ok():
+                return self._send(403, {"error": "host"})
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            if u.path == "/":
+                return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            if u.path == "/api/events":
+                try:
+                    s = app.get(q.get("sid", ""))
+                    since = int(q.get("since", 0))
+                except (KeyError, ValueError):
+                    return self._send(404, {"error": "session"})
+                return self._send(200, {"events": s.events[since:], "stats": s.stats()})
+            self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            if not self._host_ok():
+                return self._send(403, {"error": "host"})
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            try:
+                if u.path == "/api/chunk":
+                    s = app.get(q.get("sid", ""))
+                    pcm = self._body(MAX_CHUNK_BYTES)
+                    return self._send(200, {"ok": s.feed(pcm, float(q["clock"])), "received_s": round(s.received, 3)})
+                body = json.loads(self._body(65536) or b"{}")
+                if u.path == "/api/start":
+                    s = app.start(bool(body.get("context")))
+                    return self._send(200, {"sid": s.id, "mode": app.engine.label, "device": app.engine.device,
+                                            "model": app.engine.model_name, "settings": {
+                                                "max_buffer_s": s.max_buffer, "min_silence_s": s.min_silence,
+                                                "partial_interval_s": s.partial_interval, "hint": "켬" if app.engine.hotwords else "끔",
+                                                "period_s": s.ctx.period, "max_calls": s.ctx.max_calls}})
+                s = app.get(body.get("sid", ""))
+                if u.path == "/api/shown":
+                    lat = s.shown(int(body["id"]), float(body["clock"]))
+                    return self._send(200, {"latency_ms": None if lat is None else round(lat * 1000, 1)})
+                if u.path == "/api/context":
+                    s.set_context(bool(body.get("on")))
+                    return self._send(200, {"on": s.ctx_on})
+                if u.path == "/api/end":
+                    s.end()
+                    return self._send(200, {"ok": True})
+                if u.path == "/api/finish":
+                    with app.lock:
+                        return self._send(200, app._close(s))
+            except KeyError:
+                return self._send(404, {"error": "session"})
+            except (ValueError, TypeError, IndexError) as e:
+                return self._send(400, {"error": str(e)[:100]})
+            self._send(404, {"error": "not found"})
+
+    return Handler
+
+
+def serve(app, port):
+    return ThreadingHTTPServer((HOST, port), make_handler(app))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="로컬 시연 페이지: 재생 중인 소리를 실시간 자막으로")
+    ap.add_argument("--mode", choices=["mock", "real"], default="mock")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--max-buffer", type=float, default=2.0, help="강제 받아쓰기 버퍼(초). PR #6 결과 기본 2")
+    ap.add_argument("--min-silence", type=float, default=0.3, help="발화를 닫는 무음 길이(초). PR #6 결과 기본 0.3")
+    ap.add_argument("--partial-interval", type=float, default=1.0, help="확정 전 자막 갱신 간격(초)")
+    ap.add_argument("--words", help="단어 힌트 목록 파일(한 줄에 한 단어, 저장소 밖). 주면 힌트 켬")
+    ap.add_argument("--period", type=float, default=10.0, help="방송 상태 주기(초)")
+    ap.add_argument("--window", type=float, default=60.0, help="방송 상태 자막 창(초)")
+    ap.add_argument("--max-calls", type=int, default=30, help="재생 1회당 방송 상태 호출 상한")
+    ap.add_argument("--timeout", type=float, default=60.0)
+    ap.add_argument("--model", default="gpt-oss:120b-cloud")
+    ap.add_argument("--stt-model", default="large-v3-turbo")
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--compute-type", default="float16")
+    ap.add_argument("--cpu-model", default="small")
+    ap.add_argument("--out", default="results")
+    ap.add_argument("--private-dir", default=str(Path.home() / ".lc-private" / "live"), help="자막·방송 상태 원문 폴더(저장소 밖)")
+    args = ap.parse_args(argv)
+
+    if args.mode == "real":
+        engine = stt.WhisperEngine(None, 0, 0, args.stt_model, args.device, args.compute_type, args.cpu_model)
+        client, executor_factory, gpu_factory = OllamaClient(args.model, timeout=args.timeout), lambda: ThreadPoolExecutor(1), stt.GpuMemPeak
+        print(f"STT: {engine.device} / {engine.model_name}" + (f" (대체: {engine.fallback})" if engine.fallback else ""))
+        print(f"방송 상태(기본 꺼짐): {args.model} (Ollama Cloud, 켜면 자막 텍스트가 외부로 전송됨, 음성은 전송 안 됨) "
+              f"/ 재생 1회 상한 {args.max_calls} / 재시도 없음")
+    else:
+        engine, client, executor_factory, gpu_factory = MockLiveEngine(), context.MockContextClient(), SyncExecutor, None
+        print("STT: 모의(소리 크기로 말 구간을 찾고 정해진 자막) / 방송 상태: 모의 응답(외부 호출 없음)")
+    if args.words:
+        words = [w.strip() for w in Path(args.words).read_text(encoding="utf-8-sig").splitlines() if w.strip() and not w.startswith("#")]
+        engine.hotwords = " ".join(words) or None
+    app = App(engine, client, executor_factory, args.out, args.private_dir, gpu_factory,
+              max_buffer=args.max_buffer, min_silence=args.min_silence, partial_interval=args.partial_interval,
+              period=args.period, window=args.window, max_calls=args.max_calls)
+    httpd = serve(app, args.port)
+    print(f"버퍼 {args.max_buffer}s / 무음 {args.min_silence}s / 확정 전 갱신 {args.partial_interval}s / "
+          f"단어 힌트 {'켬' if engine.hotwords else '끔'}")
+    print(f"브라우저에서 열기: http://{HOST}:{httpd.server_address[1]}/  (끝내려면 Ctrl+C)", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if app.session and not app.session.finished:
+            app._close(app.session)
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

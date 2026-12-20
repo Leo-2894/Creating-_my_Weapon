@@ -1,0 +1,41 @@
+{
+  "mode": "실제",
+  "device": "cuda/float16",
+  "model": "large-v3-turbo",
+  "fallback": "없음",
+  "settings": {
+    "max_buffer_s": 2.0,
+    "min_silence_s": 0.3,
+    "partial_interval_s": 1.0,
+    "hint": "끔"
+  },
+  "audio_s": 180.0,
+  "lines": 95,
+  "lines_shown": 95,
+  "latency_ms": {
+    "p50": 400.0,
+    "p95": 1352.0,
+    "n": 95,
+    "note": "재생 시각 기준 말 끝 → 브라우저 화면 표시, 일시정지 제외"
+  },
+  "rtf": 0.34,
+  "gpu_mem_peak_mib": 4858,
+  "gpu_mem_baseline_mib": 4663,
+  "context": {
+    "ticks": 5,
+    "calls": 5,
+    "max_calls": 30,
+    "valid": 5,
+    "invalid": 0,
+    "update_latency_ms": {
+      "n": 5,
+      "p50": 3760.0,
+      "p95": 4032.0
+    },
+    "tokens": {
+      "prompt": 2471,
+      "completion": 813
+    }
+  },
+  "note": "재생 1회 기준. 원문은 private 경로에만 있다."
+}
