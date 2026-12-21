@@ -29,7 +29,14 @@ NUMBERS = re.compile(rf"\d[\d.~+\-_:/{SINO}]*(?:{UNIT}|[^\s.,?!])?|(?:(?:{TENS})
 COUNTS = re.compile(rf"(?<![가-힣])(\d[\d.,~+\-_:/{SINO}]*|(?!(?:오이|사이|구이|이사|만일|일이|천사)(?![{SINO}]))[{SINO}](?:\s?[{SINO}])+|"
                     rf"[삼사오육륙칠팔구십백천만](?=\s)|(?:{TENS})?(?:{ONES}|두어|서너|너댓|대여섯|예닐곱)+(?=\s|{UNIT})|(?:{TENS}|스무)(?=\s))\s*([가-힣a-zA-Z%]*)")
 ENDING = re.compile(r"(?<=.)(?:은|는|이|가|을|를|의|에|도|만|로|으로|와|과|씩|들|까지|부터|정도|짜리|이?[에예]요|입니다|이?고요)+$")
-ONE_NUMBER = re.compile(rf"^(?:{ONES}|[{SINO}])")
+# 바뀐 글자에 있으면 수가 바뀐 것으로 보는 글자. 말끝의 '이·만·한·세·네·구·오'(크림이, 순한, 하세요, 좋네요, 문구, '주세오')는 뺀다
+DIGITS = re.compile(rf"\d|다섯|여섯|일곱|여덟|아홉|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔|두어|서너|너댓|대여섯|예닐곱|[두석넉열몇]|(?<![일동기전후위])반|"
+                    rf"[{SINO.translate(dict.fromkeys(map(ord, '이만구오')))}]|(?<![가-힣])[구오]|[구오](?!$|[\s.,?!])|(?<![가-힣])이|이(?!$|[\s.,?!에예고나라랑든며면었였야던죠지네는가])|만(?!$|[\s.,?!은을이들큼의에도])|"
+                    r"(?<![가-힣])한|한(?!$|[\s.,?!테])|세(?![요오]|\s*$)|네(?![요오]|\s*$)")
+JOINED = re.compile(rf"(?:(?:{TENS})(?:{ONES})?|스무|한두|두세|세네|[{SINO}][십백천만][{SINO}]*|[십백천만][{SINO}]+|(?<!모)두|두어|서너|너댓|대여섯|예닐곱|다섯|여섯|일곱|여덟|아홉|[석넉열몇삼육칠팔십])\s+$")  # 앞말에 붙은 수: '하루두 알'
+# 수로 시작하지만 수가 아닌 흔한 말. 이 말의 한 글자가 비슷한 소리로 틀린 것은 고치게 둔다. 여기 없는 말은 버려질 뿐이다
+NOT_DIGITS = re.compile(r"(?<![가-힣])(?:세럼|세안|세포|네일|두피|두께|한국(?!자)|사용|사람|사이|사진|사실|이런|이거|이건|이게|이걸|이것|이제|이번|이미(?!리)|이벤트|"
+                        r"오늘|오래|오후|오전|오이|오일|구성|구매|일상|일반|일단|영양|영상|공식|만들|만족|천연|천천|반응|반드시|반복)")
 
 # ② 부정하는 말 ----------------------------------------------------------------
 NEGATIONS = re.compile(r"않|없|아니|아닌|아닙|아닐|아녜|못|말고|말아|마세요|마시|마십|지\s?마|금지|프리(?!미엄)|제외|"
@@ -54,6 +61,32 @@ def _same_noun(a, b):
     return len(a) == len(b) >= 2 and all(_sound_gap(x, y) <= 0.6 for x, y in zip(a, b))
 
 
+def _digits_changed(text, new):
+    """바뀐 글자에 수를 나타내는 글자가 있거나, 붙여 쓴 수 뒤의 말('두알 → 두정')이 바뀌었는가. 헷갈리면 바뀐 것으로 본다."""
+    text, new = (re.sub(r"(?<=\d),(?=\d{3})", "", s) for s in (text, new))
+    digits = [[m.span() for m in DIGITS.finditer(s)] for s in (text, new)]
+    plain = [[m.span() for m in NOT_DIGITS.finditer(s)] for s in (text, new)]
+    for op, i1, i2, j1, j2 in SequenceMatcher(None, text, new, autojunk=False).get_opcodes():
+        x, y = text[i1:i2], new[j1:j2]
+        if op == "equal" or not (x + y).strip():  # 띄어쓰기만 바뀐 것은 _spaced로 이미 봤다
+            continue
+        hit = [any(a < q and b > p for a, b in d) for d, p, q in ((digits[0], i1, i2), (digits[1], j1, j2))]
+        near = len(x) == len(y) and all(_sound_gap(p, q) <= 1 for p, q in zip(x, y))
+        if near and not all(hit) and any(a <= p and q <= b for w, p, q in ((plain[0], i1, i2), (plain[1], j1, j2)) for a, b in w):
+            continue
+        if any(hit) or all(re.search(f"[한두세네석넉{SINO}]", s) for s in (x, y)):
+            return True
+        rest = []
+        for s, d, w, p in ((text, digits[0], plain[0], i1), (new, digits[1], plain[1], j1)):
+            start = s.rfind(" ", 0, p) + 1
+            m = JOINED.search(s[:start])
+            ends = [b for a, b in d if start <= a and b <= p and not any(u <= a and b <= v for u, v in w)]
+            rest.append(re.match(r"[가-힣a-zA-Z%]*", s[ends[-1]:]).group() if ends else re.match(r"[가-힣a-zA-Z%]*", s[start:]).group() if m else None)
+        if None not in rest and not _same_noun(*rest):
+            return True
+    return False
+
+
 def _numbers_changed(text, new):
     a, b = _spaced(text), _spaced(new)
     if a == b:
@@ -64,9 +97,7 @@ def _numbers_changed(text, new):
     old, now = COUNTS.findall(text), COUNTS.findall(new)
     if [_spaced(n).rstrip(".,") for n, _ in old] != [_spaced(n).rstrip(".,") for n, _ in now] or any(not _same_noun(x, y) for (_, x), (_, y) in zip(old, now)):
         return True
-    x, y = text.split(), new.split()  # '두스틱 → 세스틱'처럼 붙여 쓴 수: 앞의 수만 다르고 나머지가 같은 단어
-    masked = [[ONE_NUMBER.sub("#", w) for w in words] for words in (x, y)]
-    return any(x[i:i + n] != y[j:j + n] for i, j, n in SequenceMatcher(None, *masked, autojunk=False).get_matching_blocks())
+    return _digits_changed(text, new)
 
 
 def unsafe(text, new, criteria, by_words=False, base=None):
