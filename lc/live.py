@@ -493,7 +493,7 @@ class App:
     def __init__(self, engine, client, executor_factory, out_dir, private_dir, gpu_factory=None, ctx_out=None,
                  ai_executor_factory=None, make_client=None, model_list=None, default_model=None, classifier=None, **opts):
         """make_client(용도 "judge"·"context", 모델 줄)을 주면 재생마다 고른 모델로 호출부를 만든다. 안 주면 client와 judge_client를 쓴다."""
-        self.make_client, self.classifier = make_client, classifier
+        self.make_client, self.classifier, self.using = make_client, classifier, {}  # using: 지금 재생이 쓰는 모델(용도별)
         self.models = model_list or models.read()
         self.default_model = models.pick(self.models, default_model or self.models[0]["model"])["model"]
         self.ai_executor_factory = ai_executor_factory or executor_factory
@@ -521,6 +521,7 @@ class App:
                                    executor=self.executor_factory(), ai_executor=self.ai_executor_factory(), gpu=gpu,
                                    ctx_out=self.ctx_out, classifier=self.classifier if classifier_on else None, threshold=threshold,
                                    model_names={k: f"모의({m['model']})" if self.engine.label == "모의" else m["model"] for k, m in picked.items()}, edits=edits, **opts)
+            self.using = {k: m["model"] for k, m in picked.items()}
             self.session.set_context(context_on)
             self.session.warner.on = ai_on
             return self.session
@@ -616,7 +617,7 @@ def make_handler(app, port_check=True):
                     s = app.start(bool(body.get("context")), bool(body.get("ai")), body.get("judge_model"), body.get("context_model"),
                                   bool(body.get("classifier")), body.get("threshold", 0.5), body.get("edit"))
                     return self._send(200, {"sid": s.id, "mode": app.engine.label, "device": app.engine.device,
-                                            "model": app.engine.model_name, "settings": {
+                                            "model": app.engine.model_name, "using": app.using, "settings": {
                                                 "max_buffer_s": s.max_buffer, "min_silence_s": s.min_silence,
                                                 "partial_interval_s": s.partial_interval, "hint": "켬" if app.engine.hotwords else "끔",
                                                 "period_s": s.ctx.period, "max_calls": s.ctx.max_calls,

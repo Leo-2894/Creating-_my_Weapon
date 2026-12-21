@@ -228,12 +228,32 @@ async function handle(ev) {
   }
 }
 
+// 모델 안내: 재생 중에는 고른 모델이 아니라 지금 쓰는 모델을 알린다. using은 재생 중이 아니면 null이다
+let models = [], using = null;
+function modelNote(models, selected, using) {
+  const find = id => models.find(m => m.model === id);
+  if (!using) return [find(selected).notice];
+  const now = `지금 재생: ${find(using).text}. ${find(using).notice}`;
+  return using === selected ? [now] : [now, `다음 재생부터: ${find(selected).text}`];
+}
+function showNotes() {
+  if (!models.length) return;
+  for (const use of ["judge", "context"]) {
+    $("n_" + use).replaceChildren(...modelNote(models, $("m_" + use).value, using?.[use]).map(t => {
+      const d = document.createElement("div"); d.textContent = t; return d;
+    }));
+  }
+}
+
 async function start(edit) {
-  const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked, judge_model: $("m_judge").value || null,
-    context_model: $("m_context").value || null, classifier: $("cls").checked, threshold: $("cls_at").valueAsNumber, edit });
-  if (r.error) throw new Error(r.error);
-  sid = lastSid = r.sid; since = 0;
-  $("info").textContent = r.view;
+  using = { judge: $("m_judge").value, context: $("m_context").value }; showNotes();  // 답을 기다리는 동안 선택을 바꿔도 보낸 값을 알린다
+  try {
+    const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked, judge_model: using.judge || null,
+      context_model: using.context || null, classifier: $("cls").checked, threshold: $("cls_at").valueAsNumber, edit });
+    if (r.error) throw new Error(r.error);
+    sid = lastSid = r.sid; since = 0; using = r.using; showNotes();
+    $("info").textContent = r.view;
+  } catch (e) { using = null; showNotes(); throw e; }
   document.querySelectorAll(".line").forEach(x => x.remove()); $("warns").textContent = ""; $("partial").textContent = ""; $("summary").textContent = ""; $("export_msg").textContent = "";
   poll = setInterval(pollOnce, 200);
 }
@@ -253,7 +273,7 @@ async function stopNow() {
   clearInterval(poll);
   const summary = await api("/api/finish", { sid });
   $("summary").replaceChildren(...summary.view.map(x => { const li = document.createElement("li"); li.textContent = x; return li; }));
-  sid = null; $("status").textContent = "정지(결과 파일 저장됨)"; setButtons();
+  sid = using = null; showNotes(); $("status").textContent = "정지(결과 파일 저장됨)"; setButtons();
 }
 
 // 정지 뒤에도 다음 재생 전까지는 방금 재생(lastSid)을 추출한다. 저장 위치는 서버가 정한다
@@ -281,10 +301,12 @@ $("play").onclick = async () => {
 
 (async () => {  // 모델 목록과 편집 범위는 서버가 정한다
   const c = await (await fetch("/api/config")).json();
+  models = c.models;
   for (const use of ["judge", "context"]) {
-    const sel = $("m_" + use), note = () => { $("n_" + use).textContent = c.models.find(m => m.model === sel.value).notice; };
-    sel.replaceChildren(...c.models.map(m => new Option(m.text, m.model))); sel.value = c.default; sel.onchange = note; note();
+    const sel = $("m_" + use);
+    sel.replaceChildren(...models.map(m => new Option(m.text, m.model))); sel.value = c.default; sel.onchange = showNotes;
   }
+  showNotes();
   for (const [k, [low, high]] of Object.entries(c.limits)) { $("e_" + k).min = low; $("e_" + k).max = high; $("e_" + k).title = `${low}~${high}`; }
 })();
 $("pause").onclick = async () => {

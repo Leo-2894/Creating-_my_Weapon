@@ -3,6 +3,7 @@ import contextlib
 import csv
 import io
 import json
+import re
 import shutil
 import subprocess
 import threading
@@ -113,6 +114,13 @@ class ModelServer(Server):  # 나-1, 나-2의 기록. Server의 기존 시험도
         self.made.clear()
         self.play()  # 고르지 않으면 기본 모델
         self.assertEqual(self.made, [("context", "a:cloud"), ("judge", "a:cloud")])
+
+    def test_start_tells_the_models_in_use(self):  # 페이지의 전송 안내는 이 값을 따른다(R1-1)
+        d = self.post("/api/start", {"judge_model": "b:1b"})[1]
+        self.assertEqual(d["using"], {"judge": "b:1b", "context": "a:cloud"})
+        self.assertEqual(self.post("/api/start", {"judge_model": "z"})[0], 400)
+        self.assertEqual(self.app.using, d["using"])  # 거절된 시작은 바꾸지 않는다
+        self.assertEqual(self.post("/api/start", {})[1]["using"], {"judge": "a:cloud", "context": "a:cloud"})
 
     def test_unused_models_are_blank(self):  # 부르지 않은 모델을 쓴 것처럼 적지 않는다
         _, rows = self.play()
@@ -263,6 +271,28 @@ for (const bad of [{ start: 60 }, { end: 61 }]) assert.throws(() => E.renderEdit
 const w = Buffer.from(E.wavBytes(Int16Array.of(1, -2, 300), sr));
 process.stdout.write(JSON.stringify({ worst, wav: w.toString("hex") }));
 """
+
+
+class ModelNote(unittest.TestCase):  # R1-1: 재생 중 안내는 고른 모델이 아니라 쓰는 모델을 따른다
+    def test_note(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node가 없어 모델 안내를 확인하지 못함(미검증)")
+        fn = re.search(r"(?ms)^function modelNote.*?^}", live.PAGE.read_text(encoding="utf-8"))[0]
+        items = [{"model": m["model"], "text": display.model_option(m), "notice": display.model_notice(m, False)} for m in (A, B)]
+        ask = [("a:cloud", None), ("b:1b", None), ("a:cloud", "a:cloud"), ("b:1b", "a:cloud"), ("a:cloud", "b:1b")]
+        r = subprocess.run([node, "-e", f"{fn}\nconst m = {json.dumps(items)};\n"
+                            f"process.stdout.write(JSON.stringify({json.dumps(ask)}.map(([s, u]) => modelNote(m, s, u))))"],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        out, stay = "(Ollama Cloud)으로 나갑니다", "밖으로 나가지 않습니다"
+        a, b, same, to_local, to_cloud = json.loads(r.stdout)
+        self.assertTrue(out in a[0] and stay in b[0] and len(a) == len(b) == len(same) == 1)
+        self.assertTrue(same[0].startswith("지금 재생: 가 (외부 전송)") and out in same[0])
+        self.assertTrue(out in to_local[0] and stay not in "".join(to_local))
+        self.assertEqual(to_local[1], "다음 재생부터: 나 (PC 안)")
+        self.assertTrue(stay in to_cloud[0] and to_cloud[0].startswith("지금 재생: 나 (PC 안)"))
+        self.assertEqual(to_cloud[1], "다음 재생부터: 가 (외부 전송)")
 
 
 class AudioEdit(unittest.TestCase):  # 나-4: 편집 계산. 브라우저가 쓰는 파일을 그대로 node로 돌린다
