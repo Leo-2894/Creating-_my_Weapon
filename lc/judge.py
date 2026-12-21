@@ -49,3 +49,9 @@ def judge(utterance, client, criteria):
         return call, NOT_JUDGED, None, call.detail
     data, reason = validate(call.text, utterance["id"], {c["id"] for c in criteria})
     return call, (VALID if data else INVALID), data, reason
+
+
+def rule_hits(text, criteria):
+    """규칙 대조(LC-17): [(기준 ID, 걸린 규칙 단어)]. 띄어쓰기는 무시한다. 부정·인용 문장도 걸린다(의도된 한계)."""
+    flat = "".join(text.split())
+    return [(c["id"], w) for c in criteria for w in c.get("rule_words", []) if "".join(w.split()) in flat]

@@ -11,6 +11,8 @@
   #partial { color: #999; font-style: italic; min-height: 1.4em; }
   aside div { margin: 4px 0; }
   button { font-size: 110%; margin: 2px; }
+  #warns { max-height: 30vh; overflow-y: auto; border: 1px solid #ccc; padding: 4px; }
+  .w-rule { color: #a40; } .w-ai { color: #c00; font-weight: bold; } .w-gap, .w-cap { color: #888; }
 </style>
 </head>
 <body>
@@ -39,6 +41,13 @@
   <div>받은 음성: <span id="audio_s">0</span>초</div>
   <div>처리 속도(실시간 대비): <span id="rtf">-</span></div>
   <div>GPU 메모리 최대: <span id="gpu">-</span> MiB</div>
+  <h2>경고 (검토 후보, 법적 판정 아님)</h2>
+  <label><input type="checkbox" id="ai"> AI 판정 켜기(확정 줄마다 Ollama 호출)</label>
+  <div>규칙 경고: <b id="rule_n">0</b> / 지연 p50 <span id="rule_p50">-</span> · p95 <span id="rule_p95">-</span> ms</div>
+  <div>AI 경고: <b id="ai_n">0</b> / 지연 p50 <span id="ai_p50">-</span> · p95 <span id="ai_p95">-</span> ms</div>
+  <div>AI 공백: <span id="gap_n">0</span> / 상한 초과 줄: <span id="cap_n">0</span> / 정지 취소 줄: <span id="stop_n">0</span></div>
+  <div>AI 호출: <span id="ai_calls">0</span> / <span id="ai_max">-</span>, 판정 대기 <span id="ai_pending">0</span>줄</div>
+  <div id="warns" aria-live="polite"></div>
   <h2>방송 상태</h2>
   <label><input type="checkbox" id="ctx"> 켜기(주기마다 Ollama 호출)</label>
   <div>호출: <span id="calls">0</span> / <span id="cmax">-</span></div>
@@ -135,6 +144,16 @@ async function handle(ev) {
     $("subs").scrollTop = $("subs").scrollHeight;
     const r = await api("/api/shown", { sid, id: ev.id, clock: ctx.currentTime });  // 줄을 그린 직후의 재생 시계
     lat.textContent = r.latency_ms == null ? "지연 확인 불가" : `말 끝 → 표시 ${r.latency_ms} ms`;
+  } else if (ev.type === "warn") {
+    const cls = { "규칙": "w-rule", "AI": "w-ai", "AI 공백": "w-gap", "상한 초과": "w-cap", "정지 취소": "w-cap" }[ev.kind];
+    const div = document.createElement("div"); div.className = cls;
+    div.textContent = `[${ev.kind}] 줄 ${ev.line_id}` + (ev.criteria.length ? ` ${ev.criteria.join(",")}` : "")
+      + (ev.words ? ` (${ev.words.join(", ")})` : "") + (ev.reason ? ` (${ev.reason})` : "") + (ev.explanation ? ` : ${ev.explanation}` : "");
+    $("warns").prepend(div);
+    if (ev.kind === "규칙" || ev.kind === "AI") {
+      const r = await api("/api/shown", { sid, warn: ev.wid, clock: ctx.currentTime });  // 경고를 그린 직후의 재생 시계
+      div.textContent += r.latency_ms == null ? "" : ` · 말 끝 → 경고 ${r.latency_ms} ms`;
+    }
   } else if (ev.type === "state") {
     const s = ev.state;
     $("state").textContent = `t=${ev.tick_s}s 상품: ${s.current_product ?? "-"} / ${s.summary} / 가격 ${s.price ?? "-"} 용량 ${s.volume ?? "-"} 구성 ${s.bundle ?? "-"}`;
@@ -146,16 +165,20 @@ function showStats(s) {
   $("p50").textContent = s.p50_ms ?? "-"; $("p95").textContent = s.p95_ms ?? "-";
   $("audio_s").textContent = s.audio_s; $("rtf").textContent = s.rtf ?? "-";
   $("gpu").textContent = s.gpu_mem_peak_mib ?? "확인 불가";
+  $("rule_n").textContent = s.rule_warns; $("rule_p50").textContent = s.rule_p50_ms ?? "-"; $("rule_p95").textContent = s.rule_p95_ms ?? "-";
+  $("ai_n").textContent = s.ai_warns; $("ai_p50").textContent = s.ai_p50_ms ?? "-"; $("ai_p95").textContent = s.ai_p95_ms ?? "-";
+  $("gap_n").textContent = s.ai_gaps; $("cap_n").textContent = s.ai_caps; $("stop_n").textContent = s.ai_stops;
+  $("ai_calls").textContent = s.ai_calls; $("ai_max").textContent = s.ai_max; $("ai_pending").textContent = s.ai_pending;
   $("calls").textContent = s.context_calls; $("cmax").textContent = s.context_max;
   const c = s.context_last;
   $("clast").textContent = c ? `최근 t=${c.tick_s}s ${c.call_status} / ${c.state_status} / ${c.update_latency_ms ?? "-"} ms / 토큰 ${c.prompt_tokens}+${c.completion_tokens}` : "";
 }
 
 async function start() {
-  const r = await api("/api/start", { context: $("ctx").checked });
+  const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked });
   sid = r.sid; since = 0;
   $("info").textContent = `${r.mode} / ${r.device} / ${r.model} / 버퍼 ${r.settings.max_buffer_s}s 무음 ${r.settings.min_silence_s}s 힌트 ${r.settings.hint}`;
-  document.querySelectorAll(".line").forEach(x => x.remove()); $("partial").textContent = ""; $("summary").textContent = "";
+  document.querySelectorAll(".line").forEach(x => x.remove()); $("warns").textContent = ""; $("partial").textContent = ""; $("summary").textContent = "";
   poll = setInterval(pollOnce, 200);
 }
 
@@ -163,7 +186,8 @@ async function stopAll() {
   if (!sid) return;
   playing = false; audio.pause(); flush();
   await sendQ;
-  await api("/api/end", { sid });
+  $("status").textContent = "정지 중(처리 중인 판정 마무리)";
+  await api("/api/end", { sid });  // 서버가 처리 중인 판정을 끝내고 답한다. 시작 못 한 판정은 '정지 취소'로 온다
   await pollOnce();  // 마지막 확정 줄을 그리고 지연을 기록한 뒤 끝낸다
   clearInterval(poll);
   const summary = await api("/api/finish", { sid });
@@ -185,6 +209,7 @@ $("stop").onclick = async () => { await stopAll(); audio.currentTime = 0; };
 $("restart").onclick = async () => { await stopAll(); audio.currentTime = 0; $("play").onclick(); };
 audio.onended = async () => { await stopAll(); };
 audio.ontimeupdate = () => { $("pos").textContent = audio.currentTime.toFixed(1) + "초"; };
+$("ai").onchange = () => { if (sid) api("/api/ai", { sid, on: $("ai").checked }); };
 $("ctx").onchange = () => { if (sid) api("/api/context", { sid, on: $("ctx").checked }); };
 </script>
 </body>
