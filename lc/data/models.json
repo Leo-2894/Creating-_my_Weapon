@@ -1,0 +1,7 @@
+{
+  "note": "시연 페이지에서 고를 수 있는 모델(LC-31). 한 줄을 더하고 서버를 다시 켜면 화면에 나온다. name: 화면 이름, model: Ollama 모델명, place: \"PC 안\" 또는 \"외부 전송\". think는 추론 수준을 받는 모델에만 적는다. 적지 않으면 보내지 않는다. 첫 줄이 기본 모델이다.",
+  "models": [
+    {"name": "GPT-OSS 120B", "model": "gpt-oss:120b-cloud", "place": "외부 전송", "think": "low"},
+    {"name": "Qwen2.5 3B", "model": "qwen2.5:3b", "place": "PC 안"}
+  ]
+}

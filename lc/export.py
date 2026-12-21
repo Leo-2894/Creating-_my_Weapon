@@ -7,8 +7,10 @@ import re
 from . import display
 
 FIELDS = ["줄 번호", "시작", "끝", "대사", "자막 걸린 시간(초)", "규칙 경고", "걸린 단어", "규칙 경고 걸린 시간(초)",
-          "AI 결과", "AI 기준", "AI 설명", "AI 경고 걸린 시간(초)", "맞는 대사", "실제 위반 여부"]
+          "AI 결과", "AI 기준", "AI 설명", "AI 경고 걸린 시간(초)", "맞는 대사", "실제 위반 여부",
+          "원본 시작", "원본 끝", "자막 모델", "AI 판정 모델", "방송 상태 모델", "편집 설정"]  # 새 열은 뒤에만 더한다
 AI_RESULTS = {"AI": "경고", "AI 공백": "답 없음", "상한 초과": "호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
+ASKED = ("경고", "통과", "답 없음", "확인 대기")  # AI에 물은 줄(대기 포함)
 
 
 def safe(text):
@@ -22,12 +24,18 @@ def clock(sec):
     return f"{m:02d}:{tenths / 10:04.1f}"
 
 
+def clock2(sec):
+    """원본 시각은 소수 두 자리로 적는다: 한 자리면 반올림만으로 0.05초가 어긋난다."""
+    m, hundredths = divmod(round(sec * 100), 6000)
+    return f"{m:02d}:{hundredths / 100:05.2f}"
+
+
 def took(item):
     return display.UNKNOWN if item.get("latency_s") is None else f"{item['latency_s']:.1f}"
 
 
-def rows(lines, warns, ai_rows, names):
-    """warns는 줄마다 규칙 1건, AI(답 없음·한도·취소 포함) 1건 이하다."""
+def rows(lines, warns, ai_rows, names, source, models, edit_text):
+    """source(초)는 원본 파일의 시각, models는 실제로 쓴 모델 이름(stt, judge, context)이다. warns는 줄마다 규칙 1건, AI(답 없음·한도·취소 포함) 1건 이하다."""
     rule = {w["line_id"]: w for w in warns if w["kind"] == "규칙"}
     ai = {w["line_id"]: w for w in warns if w["kind"] != "규칙"}
     status = {r["line_id"]: r.get("status") for r in ai_rows}
@@ -39,13 +47,15 @@ def rows(lines, warns, ai_rows, names):
         elif x["id"] not in status:
             result = "꺼짐"
         else:  # 상태가 경고여도 경고 이벤트가 아직이면 화면처럼 대기로 적는다
-            result = "통과" if status[x["id"]] == "AI 통과" else "확인 대기"
+            result = {"AI 통과": "통과", "분류기 통과": "분류기 통과"}.get(status[x["id"]], "확인 대기")
         note = (a.get("explanation") or (display.gap_reason(a["reason"]) if a.get("reason") else "")) if a else ""
         out.append([x["id"], clock(x["start"]), clock(x["end"]), safe(x["text"]), took(x),
                     safe(display.criteria_text(r["criteria"], names)) if r else "", safe(", ".join(r["words"])) if r else "",
                     took(r) if r else "",
                     result, safe(display.criteria_text(a["criteria"], names)) if a else "", safe(note),
-                    took(a) if a and a["kind"] == "AI" else "", "", ""])
+                    took(a) if a and a["kind"] == "AI" else "", "", "",
+                    clock2(source(x["start"])), clock2(source(x["end"])), safe(models["stt"]),
+                    safe(models["judge"]) if result in ASKED else "", safe(models["context"]), edit_text])
     return out
 
 

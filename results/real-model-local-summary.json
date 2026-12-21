@@ -1,0 +1,104 @@
+{
+  "mode": "실제",
+  "device": "cuda/float16",
+  "model": "large-v3-turbo",
+  "fallback": "없음",
+  "settings": {
+    "max_buffer_s": 2.0,
+    "min_silence_s": 0.3,
+    "partial_interval_s": 1.0,
+    "hint": "끔"
+  },
+  "audio_s": 32.0,
+  "lines": 12,
+  "lines_shown": 12,
+  "latency_ms": {
+    "p50": 712.0,
+    "p95": 1320.0,
+    "n": 12,
+    "note": "재생 시각 기준 말 끝 → 브라우저 화면 표시, 일시정지 제외"
+  },
+  "rtf": 0.355,
+  "gpu_mem_peak_mib": 6751,
+  "gpu_mem_baseline_mib": 4383,
+  "context": {
+    "ticks": 3,
+    "calls": 3,
+    "max_calls": 3,
+    "valid": 3,
+    "invalid": 0,
+    "update_latency_ms": {
+      "n": 3,
+      "p50": 720.0,
+      "p95": 1504.0
+    },
+    "tokens": {
+      "prompt": 784,
+      "completion": 207
+    }
+  },
+  "warnings": {
+    "rule": {
+      "count": 3,
+      "per_min": 5.62,
+      "latency_ms": {
+        "p50": 356.0,
+        "p95": 744.0,
+        "n": 3
+      }
+    },
+    "ai": {
+      "count": 4,
+      "per_min": 7.5,
+      "latency_ms": {
+        "p50": 1048.0,
+        "p95": 1840.0,
+        "n": 4
+      }
+    },
+    "ai_gap": {
+      "count": 0,
+      "per_min": 0.0,
+      "reasons": {}
+    },
+    "ai_cap_lines": 0,
+    "ai_stop_lines": 0,
+    "ai_calls": 12,
+    "ai_max_calls": 12,
+    "ai_parallel": 3,
+    "ai_time_limit_s": 5.0,
+    "ai_status": {
+      "AI": 4,
+      "AI 통과": 8,
+      "AI 공백": 0,
+      "상한 초과": 0,
+      "정지 취소": 0
+    },
+    "judge_rtt_ms": {
+      "n": 12,
+      "p50": 707.6,
+      "p95": 2761.2
+    },
+    "tokens": {
+      "prompt": 6890,
+      "completion": 911
+    },
+    "note": "경고 지연 = 줄 말 끝(재생 시각) → 브라우저 경고 표시. AI는 판정 대기·왕복을 포함한다"
+  },
+  "models": {
+    "stt": "large-v3-turbo",
+    "judge": "qwen2.5:3b",
+    "context": "qwen2.5:3b"
+  },
+  "edit": {
+    "start": 0.0,
+    "end": 32.0,
+    "speed": 1.0,
+    "volume": 1.0,
+    "noise": 0.0
+  },
+  "classifier": {
+    "on": false
+  },
+  "note": "재생 1회 기준. 경고는 검토 후보이며 법적 위반 판정이 아니다. 원문은 private 경로에만 있다."
+}

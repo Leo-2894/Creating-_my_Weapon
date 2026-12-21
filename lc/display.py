@@ -88,6 +88,41 @@ def warn_text(kind, line_id, ids=(), names=None, words=(), reason="", explanatio
     return " · ".join(parts)
 
 
+def edit_text(e):
+    """편집 설정 → '구간 10~40초 · 속도 1.2배'. 바꾼 것이 없으면 '없음'."""
+    parts = []
+    if e["start"] or e["end"] is not None:
+        parts.append(f"구간 {e['start']:g}~" + ("끝" if e["end"] is None else f"{e['end']:g}초"))
+    if e["speed"] != 1:
+        parts.append(f"속도 {e['speed']:g}배")
+    if e["volume"] != 1:
+        parts.append(f"크기 {e['volume']:g}배")
+    if e["noise"]:
+        parts.append(f"잡음 {e['noise']:g}%")
+    return " · ".join(parts) or "없음"
+
+
+def model_option(m):
+    return f"{m['name']} ({m['place']})"
+
+
+def model_notice(m, mock):
+    if mock:
+        return "모의 모드: 정해진 예시로 답하고 외부로 보내지 않습니다"
+    return "켜면 자막이 이 PC 밖(Ollama Cloud)으로 나갑니다" if m["place"] == "외부 전송" else "이 PC 안에서 답합니다. 자막이 밖으로 나가지 않습니다"
+
+
+def classifier_text(c):
+    """Warner.classifier_stats() → 화면 글자."""
+    if not c or not c["on"]:
+        return "꺼짐"
+    share = "" if c["to_ai_ratio"] is None else f" ({c['to_ai_ratio'] * 100:.0f}%)"
+    failed = f" · 분류기 실패 {c['failed']}줄(AI로 넘김)" if c["failed"] else ""
+    ms = c["time_ms"]["p50"]
+    took = "" if ms is None else f" · 한 줄 처리 보통 {ms:g}밀리초"
+    return f"{c['label']} · {c['lines']}줄 중 AI로 {c['to_ai']}줄{share} · 분류기 통과 {c['skipped']}줄{failed}{took}"
+
+
 def state_text(tick_s, s):
     v = lambda k: s.get(k) or "없음"
     return (f"{duration(tick_s)} 지점 · 상품: {v('current_product')} / {s['summary']} / "
@@ -108,7 +143,8 @@ def stats_view(s):
             "ai_n": f"{s['ai_warns']}건", "ai_lat": usual_slow(s["ai_p50_ms"], s["ai_p95_ms"]),
             "gap_n": f"{s['ai_gaps']}줄", "cap_n": f"{s['ai_caps']}줄", "stop_n": f"{s['ai_stops']}줄",
             "ai_calls": f"{s['ai_calls']}회 (최대 {s['ai_max']}회)", "ai_pending": f"{s['ai_pending']}줄",
-            "calls": f"{s['context_calls']}회 (최대 {s['context_max']}회)", "clast": last}
+            "calls": f"{s['context_calls']}회 (최대 {s['context_max']}회)", "clast": last,
+            "cls_n": classifier_text(s.get("classifier"))}
 
 
 def summary_view(s):
@@ -141,10 +177,16 @@ def summary_view(s):
         f"정지해서 판정 안 함: {w['ai_stop_lines']}줄",
         f"AI 호출: {w['ai_calls']}회 (최대 {w['ai_max_calls']}회, 동시에 {w['ai_parallel']}건까지)",
     ]
+    if s["classifier"]["on"]:
+        out.append(f"분류기: {classifier_text(s['classifier'])}")
+    if edit_text(s["edit"]) != "없음":
+        out.append(f"음원 편집: {edit_text(s['edit'])}")
     if w["ai_calls"]:
+        out.append(f"AI 판정 모델: {s['models']['judge']}")
         rtt = w["judge_rtt_ms"]
         out += [f"AI가 한 번 답하는 시간: {usual_slow(rtt['p50'], rtt['p95'], True)}", tokens(w["tokens"])]
     if c["calls"]:
         u = c["update_latency_ms"]
+        out.append(f"방송 상태 모델: {s['models']['context']}")
         out.append(f"방송 상태: 호출 {c['calls']}회 (최대 {c['max_calls']}회) · 답까지 {usual_slow(u['p50'], u['p95'], True)} · {tokens(c['tokens'])}")
     return out + ["경고는 검토 후보이며 법적 위반 판정이 아닙니다."]
