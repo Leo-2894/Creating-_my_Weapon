@@ -14,6 +14,7 @@
   #warns { max-height: 30vh; overflow-y: auto; border: 1px solid #ccc; padding: 4px; }
   .w-rule { color: #a40; } .w-ai { color: #c00; font-weight: bold; } .w-gap, .w-cap { color: #666; }
   .help { color: #666; font-size: 90%; }
+  #export_msg { overflow-wrap: anywhere; min-height: 1.4em; }
   #summary { padding-left: 18px; }
 </style>
 </head>
@@ -29,8 +30,10 @@
     <button id="pause" type="button" aria-label="일시정지" disabled>⏸</button>
     <button id="stop" type="button" aria-label="정지" disabled>⏹</button>
     <button id="restart" type="button" aria-label="처음부터" disabled>⏮</button>
+    <button id="export" type="button">대사 추출</button>
     <span id="pos">0.0초</span> <span id="status">대기</span>
   </div>
+  <div id="export_msg" aria-live="polite"></div>
   <div id="subs" aria-live="polite"><div id="partial"></div></div>
   <audio id="audio"></audio>
 </main>
@@ -62,7 +65,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const audio = $("audio");
-let ctx = null, proc = null, sid = null, since = 0, poll = null, playing = false;
+let ctx = null, proc = null, sid = null, lastSid = null, since = 0, poll = null, playing = false;
 let acc = [], accN = 0, sendQ = Promise.resolve();
 
 function setButtons() {
@@ -163,9 +166,9 @@ async function handle(ev) {
 
 async function start() {
   const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked });
-  sid = r.sid; since = 0;
+  sid = lastSid = r.sid; since = 0;
   $("info").textContent = r.view;
-  document.querySelectorAll(".line").forEach(x => x.remove()); $("warns").textContent = ""; $("partial").textContent = ""; $("summary").textContent = "";
+  document.querySelectorAll(".line").forEach(x => x.remove()); $("warns").textContent = ""; $("partial").textContent = ""; $("summary").textContent = ""; $("export_msg").textContent = "";
   poll = setInterval(pollOnce, 200);
 }
 
@@ -186,6 +189,16 @@ async function stopNow() {
   $("summary").replaceChildren(...summary.view.map(x => { const li = document.createElement("li"); li.textContent = x; return li; }));
   sid = null; $("status").textContent = "정지(결과 파일 저장됨)"; setButtons();
 }
+
+// 정지 뒤에도 다음 재생 전까지는 방금 재생(lastSid)을 추출한다. 저장 위치는 서버가 정한다
+$("export").onclick = async () => {
+  if (!lastSid) { $("export_msg").textContent = "추출할 대사가 없습니다"; return; }
+  await pollOnce();  // 이미 완성된 줄을 먼저 그려 걸린 시간을 기록한다
+  try {
+    const r = await api("/api/export", { sid: lastSid });
+    $("export_msg").textContent = r.view || "저장하지 못했습니다: 서버에 이 재생이 없습니다";
+  } catch { $("export_msg").textContent = "저장하지 못했습니다: 서버에 연결하지 못했습니다"; }
+};
 
 $("play").onclick = async () => {
   ensureCtx();

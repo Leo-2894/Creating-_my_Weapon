@@ -1,4 +1,4 @@
-"""로컬 시연 페이지(LC-13~LC-21): 브라우저가 재생 중인 소리를 받아 실시간 자막·지연을 보여 준다.
+"""로컬 시연 페이지(LC-13~LC-22): 브라우저가 재생 중인 소리를 받아 실시간 자막·지연을 보여 준다.
 
     python -m lc.live --mode mock
     .venv/Scripts/python -m lc.live --mode real
@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import context, display, judge, stt
+from . import context, display, export, judge, stt
 from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
 from .model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
 from .runner import UNKNOWN, load
@@ -122,7 +122,7 @@ class Warner:
 
     def _warn(self, kind, line, ids, **extra):
         with self.lock:  # 번호 매기기와 이벤트 내기를 묶는다: 동시에 끝난 판정이 같은 번호를 받지 않게
-            w = {"id": len(self.warns) + 1, "kind": kind, "line_id": line["id"], "line_end": line["end"], "criteria": ids}
+            w = {"id": len(self.warns) + 1, "kind": kind, "line_id": line["id"], "line_end": line["end"], "criteria": ids, **extra}
             self.warns.append(w)
             self.s._emit(type="warn", wid=w["id"], kind=kind, line_id=line["id"], criteria=ids,
                          view=display.warn_text(kind, line["id"], ids, self.names, **extra), **extra)
@@ -231,6 +231,7 @@ class Session:
         self._states_f = (self.priv / "states.jsonl").open("w", encoding="utf-8")
         self._judg_f = (self.priv / "judgments.jsonl").open("w", encoding="utf-8")
         self._elock = threading.Lock()
+        self._line_lock = threading.Lock()  # 줄 추가와 그 줄의 경고 검사를 묶는다: 추출이 그 사이를 읽지 않게
         engine.reset()
         engine.set_min_silence(min_silence)
         self.cond = threading.Condition()
@@ -291,10 +292,11 @@ class Session:
                     s, e = max(s, committed), min(e, cut)  # Whisper 시각이 받아쓴 구간 밖으로 나가면 잘라 재생 시각을 찾게 한다
                     if x:
                         line = {"id": len(self.lines) + 1, "start": s, "end": e, "text": x, "confirmed_at": t}
-                        self.lines.append(line)
-                        self._subs_f.write(json.dumps(line, ensure_ascii=False) + "\n")
-                        self._emit(type="line", id=line["id"], start=round(s, 3), end=round(e, 3), text=x)
-                        self.warner.on_line(line)  # 확정 줄만 검사한다(확정 전 자막은 검사하지 않는다)
+                        with self._line_lock:
+                            self.lines.append(line)
+                            self._subs_f.write(json.dumps(line, ensure_ascii=False) + "\n")
+                            self._emit(type="line", id=line["id"], start=round(s, 3), end=round(e, 3), text=x)
+                            self.warner.on_line(line)  # 확정 줄만 검사한다(확정 전 자막은 검사하지 않는다)
                 committed = cut
                 self._emit(type="partial", text="")
             elif not speech:
@@ -334,6 +336,12 @@ class Session:
             self.cond.notify_all()
         self._worker.join()
         self.warner.drain()  # 끝난 판정의 경고가 /api/end 응답 전에 이벤트로 나와야 페이지의 마지막 조회가 그린다
+
+    def export(self):
+        """대사 추출: 지금까지 확정된 줄을 비공개 재생 폴더의 새 CSV로 쓴다. 반환: (경로, 줄 수). 줄이 없으면 (None, 0)."""
+        with self._line_lock, self.warner.lock:
+            table = export.rows(self.lines, self.warner.warns, self.warner.ai_rows, self.warner.names)
+        return (export.save(self.priv, self.run_id, table) if table else None), len(table)  # 디스크 쓰기는 잠금 밖에서 한다
 
     def stats(self):
         lat = [x["latency_s"] for x in self.lines if x.get("latency_s") is not None]
@@ -557,6 +565,12 @@ def make_handler(app, port_check=True):
                 if u.path == "/api/end":
                     s.end()
                     return self._send(200, {"ok": True})
+                if u.path == "/api/export":  # 저장 위치는 서버가 정한다. 요청에서는 sid만 읽는다
+                    try:
+                        path, n = s.export()
+                    except OSError as e:
+                        return self._send(500, {"error": "export", "view": export.error_text(e)})
+                    return self._send(200, {"lines": n, "view": f"{n}줄 저장: {path}" if n else "추출할 대사가 없습니다"})
                 if u.path == "/api/finish":
                     with app.lock:
                         summary = app._close(s)

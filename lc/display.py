@@ -73,10 +73,14 @@ def gap_reason(detail):
     return "AI에 연결하지 못함"
 
 
+def criteria_text(ids, names):
+    return ", ".join(f"{names.get(i, '기준')} ({i})" for i in ids)
+
+
 def warn_text(kind, line_id, ids=(), names=None, words=(), reason="", explanation=""):
     parts = [f"[{KINDS[kind]}] {line_id}번 자막" + (f" ({gap_reason(reason)})" if reason else "")]
     if ids:
-        parts.append(", ".join(f"{(names or {}).get(i, '기준')} ({i})" for i in ids))
+        parts.append(criteria_text(ids, names or {}))
     if words:
         parts.append("걸린 단어: " + ", ".join(words))
     if explanation:

@@ -14,8 +14,9 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
-from lc import context, display, judge, live
+from lc import context, display, export, judge, live
 from lc.bench import SyncExecutor
 from lc.model_client import OK, TIMEOUT, CallResult
 
@@ -388,6 +389,128 @@ class ParallelJudge(Base):  # LC-20
                 self.assertEqual(sorted(r["status"] for r in csv.DictReader(f)), sorted([live.AI] * workers + [live.AI_STOP] * (n - workers)))
 
 
+class PlanJudge:
+    """줄 번호마다 정한 판정을 돌려주는 모의 호출부. gate에 든 번호는 신호가 올 때까지 답하지 않는다."""
+
+    label = "시험"
+
+    def __init__(self, plan, gate=None):
+        self.plan, self.gate = plan, gate or {}
+
+    def complete(self, prompt, u):
+        n = int(u["id"][1:])
+        if n in self.gate:
+            self.gate[n].wait(10)
+        kind = self.plan[n]
+        if kind == "timeout":
+            return CallResult(TIMEOUT, rtt_ms=5000.0, detail="5s 초과")
+        if kind == "error":
+            raise RuntimeError("시험")
+        ids = [] if kind == "pass" else ["X1", "X2"]
+        return CallResult(OK, json.dumps({"utterance_id": u["id"], "violation_candidate": bool(ids), "criterion_ids": ids,
+                                          "explanation": kind}), 10.0, 50, 10)
+
+
+def read_export(path):
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+class Export(Base):  # LC-22
+    def session(self, judge_client, texts=None, workers=1, **kw):
+        eng = live.MockLiveEngine()
+        eng.transcribe = lambda t0, t1: [(a, b, texts[int(a / 2.5)] if texts else "평범") for a, b in eng.vad(t0, t1)]
+        return live.Session(eng, context.MockContextClient(), self.out, self.priv, ctx_out=io.StringIO(), criteria=SYN,
+                            judge_client=judge_client, ai_executor=ThreadPoolExecutor(workers), **kw)
+
+    def feed_lines(self, s, n):
+        have = len(s.lines)
+        pcm, base = tone_pcm([(1.5, 1), (1, 0)] * n), s.received
+        for i in range(0, len(pcm), SR):
+            s.feed(pcm[i:i + SR], base + (i + SR) / 2 / SR)
+        self.until(lambda: len(s.lines) == have + n)
+
+    def until(self, ok):
+        t0 = time.perf_counter()
+        while not ok():
+            self.assertLess(time.perf_counter() - t0, 10)
+            time.sleep(0.005)
+
+    def test_every_ai_result_on_its_line(self):  # AC-2
+        gate = {5: threading.Event(), 6: threading.Event()}
+        s = self.session(PlanJudge({1: "이유", 2: "pass", 3: "timeout", 4: "error", 5: "늦음"}, gate),
+                         ["가나다 라마 바사", "평범", "평범", "평범", "평범", "평범", "라마", "평범"], ai_max_calls=6)
+        s.warner.on = True
+        self.feed_lines(s, 7)
+        self.until(lambda: s.warner.pending == 2)
+        s.warner.on = False
+        self.feed_lines(s, 1)
+        s.shown(1, 1.9)
+        for w in list(s.warner.warns):
+            if w["line_id"] == 1:
+                s.warner.shown(w["id"], 2.0 if w["kind"] == live.RULE else 4.0)
+        first, n = s.export()
+        before = first.read_bytes()
+        rows = read_export(first)
+        self.assertEqual((n, len(rows), list(rows[0])), (8, 8, export.FIELDS))
+        self.assertEqual([r["줄 번호"] for r in rows], [str(i) for i in range(1, 9)])
+        self.assertEqual([r["대사"] for r in rows], [x["text"] for x in s.lines])
+        self.assertEqual([r["AI 결과"] for r in rows],
+                         ["경고", "통과", "답 없음", "답 없음", "확인 대기", "확인 대기", "호출 한도 도달", "꺼짐"])
+        names = display.criteria_text(["X1", "X2"], s.warner.names)
+        self.assertEqual({k: rows[0][k] for k in export.FIELDS[1:]}, {  # 규칙 기준 2개·단어 3개와 AI 경고가 한 행에 있다
+            "시작": "00:00.0", "끝": "00:01.5", "대사": "가나다 라마 바사", "자막 걸린 시간(초)": "0.4", "규칙 경고": names,
+            "걸린 단어": "가나 다, 라마, 바사", "규칙 경고 걸린 시간(초)": "0.5", "AI 결과": "경고", "AI 기준": names, "AI 설명": "이유",
+            "AI 경고 걸린 시간(초)": "2.5", "맞는 대사": "", "실제 위반 여부": ""})
+        self.assertEqual([r["AI 설명"] for r in rows[1:]], ["", "시간 초과", "예상 밖 오류", "", "", "", ""])
+        self.assertEqual((rows[1]["자막 걸린 시간(초)"], rows[1]["규칙 경고 걸린 시간(초)"], rows[6]["규칙 경고 걸린 시간(초)"]),
+                         ("확인 불가", "", "확인 불가"))
+        # 판정 중에 뽑은 파일은 그대로이고, 끝난 뒤 뽑은 새 파일에만 결과가 들어간다. 시작 못 한 줄은 정지로 남는다
+        ender = threading.Thread(target=s.end)
+        ender.start()
+        self.until(lambda: s.warner.stopping)
+        for g in gate.values():
+            g.set()
+        ender.join(10)
+        s.finish()
+        second, _ = s.export()  # 정지·결과 저장 뒤에도 된다
+        self.assertNotEqual(first, second)
+        self.assertEqual(first.read_bytes(), before)
+        self.assertEqual([(r["AI 결과"], r["AI 설명"]) for r in read_export(second)][4:6], [("경고", "늦음"), ("정지해서 판정 안 함", "")])
+
+    def test_export_during_judging_does_not_block_lines(self):
+        gate = {1: threading.Event()}
+        s = self.session(PlanJudge(dict.fromkeys(range(1, 5), "이유"), gate))
+        s.warner.on = True
+        self.feed_lines(s, 1)
+        s.export()
+        self.feed_lines(s, 3)  # 첫 판정이 붙잡혀 있어도 자막은 계속 확정된다
+        gate[1].set()
+        s.finish()
+        self.assertEqual(len(s.lines), 4)
+
+    def test_awkward_text_and_new_file_each_time(self):  # AC-3
+        texts = ['한글, "따옴표"', "첫 줄\n둘째 줄\r\n셋째", "=1+1", "+1", "-1", "@SUM(A1)", " =1", "＝1", "10-1"]
+        s = self.session(PlanJudge(dict.fromkeys(range(1, 10), "=HYPERLINK(1)")), texts)
+        s.warner.on = True
+        self.feed_lines(s, 9)
+        self.until(lambda: not s.warner.pending)
+        a, _ = s.export()
+        self.assertTrue(a.read_bytes().startswith(b"\xef\xbb\xbf"))
+        rows = read_export(a)
+        self.assertEqual([r["대사"] for r in rows], [t if i in (0, 1, 8) else "'" + t for i, t in enumerate(texts)])
+        self.assertEqual({r["AI 설명"] for r in rows}, {"'=HYPERLINK(1)"})
+        self.assertTrue(all(None not in r and None not in r.values() for r in rows))  # 칸이 밀리지 않는다
+        a.write_text("사용자가 고침", encoding="utf-8")
+        b, _ = s.export()
+        self.assertEqual((a.read_text(encoding="utf-8"), len(list(a.parent.glob("대사-*.csv")))), ("사용자가 고침", 2))
+        self.assertEqual(len(read_export(b)), 9)
+        s.finish()
+
+    def test_clock(self):
+        self.assertEqual([export.clock(x) for x in (0, 59.96, 65.34, 3725)], ["00:00.0", "01:00.0", "01:05.3", "62:05.0"])
+
+
 class Display(unittest.TestCase):  # LC-21
     def test_table(self):
         d = display
@@ -499,6 +622,31 @@ class Server(Base):  # AC-1·AC-3 연결 인터페이스
         self.assertEqual(self.req("/api/chunk?sid=nope&clock=0", raw=b"\0\0")[0], 404)
         self.assertEqual(self.req(f"/api/chunk?sid={sid}&clock=0", raw=b"\0" * (live.MAX_CHUNK_BYTES + 2))[0], 400)
         self.assertEqual(self.req("/api/shown", {"sid": sid, "id": 0, "clock": 1})[0], 400)
+        self.req("/api/finish", {"sid": sid})
+
+
+    def test_export_request(self):  # LC-22 AC-1·AC-4
+        def ask(**extra):
+            code, _, body = self.req("/api/export", {"sid": sid, **extra})
+            return code, json.loads(body)
+        sid = json.loads(self.req("/api/start", {})[2])["sid"]
+        self.assertEqual(ask(), (200, {"lines": 0, "view": "추출할 대사가 없습니다"}))
+        self.assertEqual(list(self.priv.rglob("대사-*")), [])
+        pcm = tone_pcm([(1, 0), (1.5, 1), (1, 0)])
+        self.req(f"/api/chunk?sid={sid}&clock=3.5", raw=pcm)
+        self.req("/api/finish", {"sid": sid})
+        bad = str(Path(self.tmp.name) / "bad")
+        code, d = ask(path=bad, dir=bad, private_dir=bad, name="../bad", run_id="../bad")  # 페이지가 경로를 정할 수 없다
+        files = list(Path(self.tmp.name).rglob("대사-*"))
+        self.assertEqual((code, d["lines"], len(files), files[0].parent.parent), (200, 1, 1, self.priv))
+        self.assertEqual(d["view"], f"1줄 저장: {files[0].resolve()}")
+        self.assertFalse(list(Path(self.tmp.name).rglob("*bad*")))
+        self.assertNotIn("[모의]", json.dumps(d, ensure_ascii=False))
+        self.assertFalse([f for f in self.out.iterdir() if "[모의]" in f.read_text(encoding="utf-8-sig")])
+        with mock.patch.object(export, "save", side_effect=PermissionError(13, "x")):
+            self.assertEqual(ask(), (500, {"error": "export", "view": "저장하지 못했습니다: 폴더에 쓸 권한이 없습니다"}))
+        old, sid = sid, json.loads(self.req("/api/start", {})[2])["sid"]
+        self.assertEqual(self.req("/api/export", {"sid": old})[0], 404)  # 다음 재생을 시작하면 이전 재생은 추출하지 않는다
         self.req("/api/finish", {"sid": sid})
 
 
