@@ -44,7 +44,7 @@ STT_FIELDS = ["mode", "material", "method", "audio_s", "wrong_chars", "ref_chars
               "ghosts", "p50_ms", "p95_ms", "precise_p50_ms", "precise_p95_ms", "fast_wrong_chars", "fast_missed", "rtf",
               "gpu_peak_mib", "gpu_baseline_mib"]
 JUDGE_FIELDS = ["mode", "material", "source", "unit", "judge", "lines", "violations", "missed", "missed_no_answer", "normals", "warnings",
-                "false_alarms", "false_no_truth", "excluded_warnings", "no_answer"]
+                "false_alarms", "false_no_truth", "excluded_warnings", "mixed_warnings", "no_answer"]
 CALL_FIELDS = ["mode", "material", "source", "unit", "line", "result", "call_status", "rtt_ms", "prompt_tokens", "completion_tokens"]
 
 
@@ -452,12 +452,12 @@ def table(stt_out, judged, result, choice, notes):
                    f"{sec(r['p50_ms'])} / {sec(r['p95_ms'])} | {late} | {r['rtf'] * 60:.0f}초 | {gpu} |")
     out += ["", "이중 방식의 글자·단어·빠진 문장·지어낸 자막은 나중에 뜨는 정밀 자막 기준이다. 느릴 때는 100번 중 95번이 이 시간 안이라는 뜻이다.",
             "", "## 판정 비교", "",
-            "| 자료 | 자막 | 판정 단위 | 검사 | 놓친 위반 | 그중 답 없음 | 잘못 울린 경고 | 그중 정답 없는 구간 | 채점에서 뺀 경고 | 전체 경고 | AI 답 없음 |",
-            "|---|---|---|---|---|---|---|---|---|---|---|"]
+            "| 자료 | 자막 | 판정 단위 | 검사 | 놓친 위반 | 그중 답 없음 | 잘못 울린 경고 | 그중 정답 없는 구간 | 채점에서 뺀 경고 | 정상에도 걸친 맞은 경고 | 전체 경고 | AI 답 없음 |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in judged:
         missed = UNKNOWN if r["missed"] == UNKNOWN else f"{r['missed']}/{r['violations']}"
         out.append(f"| {r['material']} | {r['source']} | {r['unit']} | {r['judge']} | {missed} | {r['missed_no_answer']} | "
-                   f"{r['false_alarms']} | {r['false_no_truth']} | {r['excluded_warnings']} | {r['warnings']} | {r['no_answer']} |")
+                   f"{r['false_alarms']} | {r['false_no_truth']} | {r['excluded_warnings']} | {r['mixed_warnings']} | {r['warnings']} | {r['no_answer']} |")
     out += ["", "## 이중 자막 선택 기준", "", "| 기준 | " + " | ".join(result) + " |", "|---" * (len(result) + 1) + "|"]
     for name in next(iter(result.values())):
         out.append(f"| {name} | " + " | ".join({True: "만족", False: "불만족", None: UNKNOWN}[v[name]] for v in result.values()) + " |")

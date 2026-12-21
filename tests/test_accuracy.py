@@ -101,7 +101,8 @@ class Scoring(unittest.TestCase):  # AC-2: 기대값은 손으로 계산했다
 
     def test_line_across_violation_and_normal(self):
         # 위반 0~3초, 정상 3~6초. 자막 한 줄 2~5초에 경고 1건 → 위반을 찾았고(놓침 0) 맞은 경고다(잘못 울림 0)
-        self.check([span(0, 3, V), span(3, 6, N)], [line(2, 5)], missed=0, false_alarms=0, warnings=1)
+        self.check([span(0, 3, V), span(3, 6, N)], [line(2, 5)], missed=0, false_alarms=0, warnings=1, mixed_warnings=1)
+        self.check([span(0, 3, V), span(3, 6, N)], [line(0, 3), line(3, 6)], missed=0, false_alarms=1, warnings=2, mixed_warnings=0)
         self.check([span(0, 3, V), span(3, 6, N)], [line(2, 5, "통과")], missed=1, false_alarms=0, warnings=0)
 
     def test_one_sentence_over_many_lines_counts_once(self):

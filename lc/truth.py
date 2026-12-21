@@ -95,10 +95,11 @@ def score(truths, lines):
     missed = [v for v in violations if not any(overlaps(v, x) for x in warned)]
     out = {"violations": len(violations), "missed": len(missed), "missed_no_answer": sum(any(overlaps(v, x) for x in silent) for v in missed),
            "normals": sum(t["label"] == NORMAL for t in truths), "warnings": len(warned), "false_alarms": 0, "false_no_truth": 0,
-           "excluded_warnings": 0, "no_answer": len(silent)}
+           "excluded_warnings": 0, "mixed_warnings": 0, "no_answer": len(silent)}
     for x in warned:
         labels = {t["label"] for t in truths if overlaps(t, x)}
         if VIOLATION in labels:
+            out["mixed_warnings"] += NORMAL in labels  # 맞은 경고지만 정상 문장에도 걸친 수를 따로 남긴다
             continue
         if labels - {NORMAL}:
             out["excluded_warnings"] += 1
