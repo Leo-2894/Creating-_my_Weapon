@@ -1,4 +1,4 @@
-"""로컬 시연 페이지(LC-13~LC-22, LC-31, LC-32): 브라우저가 재생 중인 소리를 받아 실시간 자막·지연을 보여 준다.
+"""로컬 시연 페이지(LC-13~LC-22, LC-31~LC-34): 브라우저가 재생 중인 소리를 받아 실시간 자막·지연을 보여 준다.
 
     python -m lc.live --mode mock
     .venv/Scripts/python -m lc.live --mode real
@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import context, display, edit, export, judge, models, stt
+from . import context, correct, display, edit, export, judge, models, qa, stt
 from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
 from .classifier import MockClassifier
 from .model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
@@ -36,6 +36,7 @@ AI_SKIP = "분류기 통과"  # 의심 점수가 기준보다 낮아 AI에 묻�
 WARN_FIELDS = ["mode", "warn_id", "kind", "line_id", "line_end_s", "criterion_ids", "shown_clock_s", "latency_ms"]
 AI_FIELDS = ["mode", "line_id", "line_end_s", "status", "call_status", "detail", "queued_at_s", "done_at_s", "queue_wait_ms",
              "judge_rtt_ms", "criterion_ids", "prompt_tokens", "completion_tokens"]
+FIX_FIELDS = ["mode", "line_id", "try_id", "method", "status", "reason", "chars", "fix_ms", "ai_rtt_ms", "prompt_tokens", "completion_tokens"]
 LINE_FIELDS = ["mode", "idx", "start_s", "end_s", "chars", "confirmed_at_s", "played_end_clock_s", "shown_clock_s", "latency_ms"]
 MAX_CHUNK_BYTES = 2 * SR * 10  # 10초 분량. 0.5초 조각이 기본이다
 
@@ -254,7 +255,8 @@ class Session:
     def __init__(self, engine, client, out_dir, private_dir, max_buffer=2.0, min_silence=0.3, partial_interval=1.0,
                  period=10.0, window=60.0, max_calls=30, executor=None, gpu=None, ctx_out=None,
                  criteria=None, judge_client=None, ai_max_calls=120, ai_time_limit=5.0, ai_parallel=1, ai_executor=None,
-                 classifier=None, threshold=0.5, model_names=None, edits=None):
+                 classifier=None, threshold=0.5, model_names=None, edits=None,
+                 fix_words=(), fix_client=None, fix_max_calls=None, fix_executor=None, fix_warm=None, qa_client=None, qa_max=30):
         self.engine, self.out_dir = engine, Path(out_dir)
         self.max_buffer, self.min_silence, self.partial_interval = max_buffer, min_silence, partial_interval
         self.id = secrets.token_hex(8)
@@ -280,6 +282,9 @@ class Session:
         self.ai_parallel = ai_parallel  # 요약에 적는 값. 실제 동시 수는 ai_executor의 스레드 수다
         self.warner = Warner(self, criteria, judge_client or MockLiveJudge(criteria), False, ai_max_calls, ai_time_limit, ai_executor,
                              classifier, threshold)
+        self.fixer = correct.Fixer(self, criteria, fix_words, fix_client, self.models.get("fix", ""), fix_max_calls,
+                                   fix_executor or SyncExecutor(), fix_warm)
+        self.qa = qa.Qa(self, criteria, qa_client, self.models.get("qa", ""), qa_max)
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
 
@@ -343,6 +348,7 @@ class Session:
                             self._subs_f.write(json.dumps(line, ensure_ascii=False) + "\n")
                             self._emit(type="line", id=line["id"], start=round(s, 3), end=round(e, 3), text=x)
                             self.warner.on_line(line)  # 확정 줄만 검사한다(확정 전 자막은 검사하지 않는다)
+                            self.fixer.on_line(line)  # 경고 검사 뒤에 맡기기만 한다. 경고는 원래 자막으로 하고 정정을 기다리지 않는다(LC-33)
                 committed = cut
                 self._emit(type="partial", text="")
             elif not speech:
@@ -370,10 +376,15 @@ class Session:
             raise IndexError("줄 번호")
         line = self.lines[line_id - 1]
         if "latency_s" not in line:
-            line["shown_clock"] = shown_clock
+            line["shown_clock"], line["shown_at"] = shown_clock, self.fixer.now()
             line["played_end_clock"] = played_at(self.marks, line["end"])
             line["latency_s"] = line_latency(self.marks, line["end"], shown_clock)
         return line["latency_s"]
+
+    @staticmethod
+    def screen_text(line):
+        """화면에 보이는 글: 적용한 정정이 있으면 고친 것."""
+        return line.get("fixed", line["text"])
 
     def end(self):
         """더 받을 소리가 없다. 남은 음성을 확정하고 작업 스레드가 끝날 때까지 기다린다."""
@@ -382,13 +393,26 @@ class Session:
             self.cond.notify_all()
         self._worker.join()
         self.warner.drain()  # 끝난 판정의 경고가 /api/end 응답 전에 이벤트로 나와야 페이지의 마지막 조회가 그린다
+        self.fixer.drain()
 
     def export(self):
         """대사 추출: 지금까지 확정된 줄을 비공개 재생 폴더의 새 CSV로 쓴다. 반환: (경로, 줄 수). 줄이 없으면 (None, 0)."""
         with self._line_lock, self.warner.lock:
             table = export.rows(self.lines, self.warner.warns, self.warner.ai_rows, self.warner.names, self.source,
-                                {**self.models, "context": self.models["context"] if self.ctx.calls else ""}, display.edit_text(self.edit))
+                                {**self.models, "context": self.models["context"] if self.ctx.calls else ""}, display.edit_text(self.edit), self.fixer.by_line())
         return (export.save(self.priv, self.run_id, table) if table else None), len(table)  # 디스크 쓰기는 잠금 밖에서 한다
+
+    def export_qa(self):
+        """질문·답 추출(LC-34). 반환: (경로, 질문 수)."""
+        table = export.qa_rows(list(self.qa.rows))
+        return (export.save(self.priv, self.run_id, table, "질문답", export.QA_FIELDS) if table else None), len(table)
+
+    def _fix_stats(self):
+        by = self.fixer.by_line().values()
+        ms = [[t["ms"] / 1000 for t in ts if t["status"] == correct.APPLIED] for ts in by]
+        last = [x[-1] for x in ms if x]  # 한 줄을 두 번 고쳤으면 나중 것의 시간이다
+        return {"on": self.fixer.on, "lines": len(by), "applied": len(last), "calls": self.fixer.calls,
+                "dropped": sum(any(t["status"] == correct.DROPPED for t in ts) for ts in by), "p50_ms": pct(last, 50), "p95_ms": pct(last, 95)}
 
     def stats(self):
         lat = [x["latency_s"] for x in self.lines if x.get("latency_s") is not None]
@@ -396,7 +420,7 @@ class Session:
         return {**self.warner.stats(), "lines": len(self.lines), "shown": len(lat), "p50_ms": pct(lat, 50), "p95_ms": pct(lat, 95),
                 "audio_s": round(self.received, 1), "rtf": round(self.busy / self.received, 3) if self.received else None,
                 "gpu_mem_peak_mib": getattr(self.gpu, "peak", None), "context_on": self.ctx_on,
-                "context_calls": self.ctx.calls, "context_max": self.ctx.max_calls,
+                "fix": self._fix_stats(), "context_calls": self.ctx.calls, "context_max": self.ctx.max_calls,
                 "context_last": {k: done[-1].get(k) for k in ("tick_s", "call_status", "state_status", "update_latency_ms",
                                                               "prompt_tokens", "completion_tokens")} if done else None}
 
@@ -426,6 +450,11 @@ class Session:
                   "latency_ms": "" if w.get("latency_s") is None else round(w["latency_s"] * 1000, 1)} for w in self.warner.warns]
         write_csv(self.out_dir / f"live-warnings-{self.run_id}.csv", WARN_FIELDS, wrows)
         write_csv(self.out_dir / f"live-ai-{self.run_id}.csv", AI_FIELDS, self.warner.ai_rows)
+        blank = lambda v: "" if v is None else round(v, 1)
+        write_csv(self.out_dir / f"live-fix-{self.run_id}.csv", FIX_FIELDS, [
+            {"mode": mode, "line_id": t["line_id"], "try_id": t["id"], "method": t["method"], "status": t["status"], "reason": t["reason"],
+             "chars": len(self.lines[t["line_id"] - 1]["text"]), "fix_ms": blank(t.get("ms")), "ai_rtt_ms": blank(t.get("rtt_ms")),
+             "prompt_tokens": blank(t.get("prompt_tokens")), "completion_tokens": blank(t.get("completion_tokens"))} for t in self.fixer.tries])
         s = self.stats()
         ok = [r for r in self.ctx.rows if r.get("call_status") == OK]
         upd = [r["update_latency_ms"] / 1000 for r in ok]
@@ -447,7 +476,7 @@ class Session:
                         "tokens": {"prompt": sum(r["prompt_tokens"] for r in toks),
                                    "completion": sum(r["completion_tokens"] for r in toks)} if toks else UNKNOWN},
             "warnings": self._warn_summary(s),
-            "models": self.models, "edit": self.edit, "classifier": s["classifier"],
+            "models": self.models, "edit": self.edit, "classifier": s["classifier"], "fix": s["fix"],
             "note": "재생 1회 기준. 경고는 검토 후보이며 법적 위반 판정이 아니다. 원문은 private 경로에만 있다.",
         }
         (self.out_dir / f"live-summary-{self.run_id}.json").write_text(
@@ -496,21 +525,29 @@ class App:
         self.make_client, self.classifier, self.using = make_client, classifier, {}  # using: 지금 재생이 쓰는 모델(용도별)
         self.models = model_list or models.read()
         self.default_model = models.pick(self.models, default_model or self.models[0]["model"])["model"]
+        self.default_fix = next((m["model"] for m in self.models if m["place"] == models.LOCAL), models.WORDS_ONLY["model"])
         self.ai_executor_factory = ai_executor_factory or executor_factory
         self.engine, self.client, self.executor_factory = engine, client, executor_factory
         self.out_dir, self.private_dir, self.gpu_factory, self.ctx_out, self.opts = out_dir, private_dir, gpu_factory, ctx_out, opts
         self.session, self.lock = None, threading.Lock()
 
-    def start(self, context_on=False, ai_on=False, judge_model=None, context_model=None, classifier_on=False, threshold=0.5, edits=None):
+    def start(self, context_on=False, ai_on=False, judge_model=None, context_model=None, classifier_on=False, threshold=0.5, edits=None,
+              fix_on=False, fix_model=None, qa_model=None):
         # 잘못된 값은 지금 재생을 건드리기 전에 거절한다
         picked = {"judge": models.pick(self.models, judge_model or self.default_model),
-                  "context": models.pick(self.models, context_model or self.default_model)}
+                  "context": models.pick(self.models, context_model or self.default_model),
+                  "fix": models.pick([models.WORDS_ONLY, *self.models], fix_model or self.default_fix), "qa": models.pick(self.models, qa_model or self.default_model)}
         edits = edit.check(edits)
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1:
             raise ValueError("분류기 기준은 0~1 사이로 적어 주세요")
         opts, client = dict(self.opts), self.client
         if self.make_client:
             client, opts["judge_client"] = self.make_client("context", picked["context"]), self.make_client("judge", picked["judge"])
+            opts["qa_client"] = self.make_client("qa", picked["qa"])
+            if picked["fix"] is not models.WORDS_ONLY:
+                opts["fix_client"] = self.make_client("fix", picked["fix"])
+                if picked["fix"]["place"] == models.LOCAL:  # 호출 한도는 외부로 나가는 모델에만 둔다
+                    opts["fix_max_calls"], opts["fix_warm"] = None, lambda m=picked["fix"]: self.make_client("warm", m).complete("가", {"text": "가"})
         with self.lock:
             if self.session and not self.session.finished:
                 self._close(self.session)
@@ -518,12 +555,13 @@ class App:
             if gpu:
                 gpu.__enter__()
             self.session = Session(self.engine, client, self.out_dir, self.private_dir,
-                                   executor=self.executor_factory(), ai_executor=self.ai_executor_factory(), gpu=gpu,
+                                   executor=self.executor_factory(), ai_executor=self.ai_executor_factory(), fix_executor=self.ai_executor_factory(), gpu=gpu,
                                    ctx_out=self.ctx_out, classifier=self.classifier if classifier_on else None, threshold=threshold,
-                                   model_names={k: f"모의({m['model']})" if self.engine.label == "모의" else m["model"] for k, m in picked.items()}, edits=edits, **opts)
+                                   model_names={k: m["name"] if m is models.WORDS_ONLY else f"모의({m['model']})" if self.engine.label == "모의" else m["model"] for k, m in picked.items()}, edits=edits, **opts)
             self.using = {k: m["model"] for k, m in picked.items()}
             self.session.set_context(context_on)
             self.session.warner.on = ai_on
+            self.session.fixer.set_on(fix_on)
             return self.session
 
     def _close(self, s):
@@ -584,8 +622,10 @@ def make_handler(app, port_check=True):
                 return self._send(200, page, "text/html; charset=utf-8")
             if u.path == "/api/config":
                 mock = app.engine.label == "모의"
-                return self._send(200, {"models": [{"model": m["model"], "text": display.model_option(m), "notice": display.model_notice(m, mock)}
-                                                   for m in app.models], "default": app.default_model, "limits": edit.LIMITS})
+                shown = [{"model": m["model"], "text": display.model_option(m), "notice": display.model_notice(m, mock)} for m in app.models]
+                words = {**models.WORDS_ONLY, "text": "단어 목록만", "notice": "이 PC 안에서 단어 목록만으로 고칩니다. 자막이 밖으로 나가지 않습니다"}
+                return self._send(200, {"models": shown, "default": app.default_model, "fix_models": [words, *shown],
+                                        "default_fix": app.default_fix, "limits": edit.LIMITS})
             if u.path == "/api/events":
                 try:
                     s = app.get(q.get("sid", ""))
@@ -615,7 +655,8 @@ def make_handler(app, port_check=True):
                     return self._send(200, {"edit": e, "edited": e != edit.NONE, "view": display.edit_text(e)})
                 if u.path == "/api/start":
                     s = app.start(bool(body.get("context")), bool(body.get("ai")), body.get("judge_model"), body.get("context_model"),
-                                  bool(body.get("classifier")), body.get("threshold", 0.5), body.get("edit"))
+                                  bool(body.get("classifier")), body.get("threshold", 0.5), body.get("edit"),
+                                  bool(body.get("fix")), body.get("fix_model"), body.get("qa_model"))
                     return self._send(200, {"sid": s.id, "mode": app.engine.label, "device": app.engine.device,
                                             "model": app.engine.model_name, "using": app.using, "settings": {
                                                 "max_buffer_s": s.max_buffer, "min_silence_s": s.min_silence,
@@ -625,6 +666,14 @@ def make_handler(app, port_check=True):
                                             "view": " · ".join([app.engine.label, display.device(app.engine.device), display.settings(
                                                 s.max_buffer, s.min_silence, "켬" if app.engine.hotwords else "끔")])})
                 s = app.get(body.get("sid", ""))
+                if u.path == "/api/fixed":  # 고친 줄을 1초 안에 그렸는지 화면이 잰 시간
+                    return self._send(200, {"applied": s.fixer.shown(int(body["fix"]), float(body["ms"]))})
+                if u.path == "/api/fix":
+                    s.fixer.set_on(bool(body.get("on")))
+                    return self._send(200, {"on": s.fixer.on})
+                if u.path == "/api/ask":
+                    row = s.qa.ask(body.get("question"))
+                    return self._send(200, {"status": row["status"], "evidence": [i for i, _ in row["evidence"]], "view": display.qa_view(row)})
                 if u.path == "/api/shown":
                     lat = (s.warner.shown(int(body["warn"]), float(body["clock"])) if "warn" in body
                            else s.shown(int(body["id"]), float(body["clock"])))
@@ -639,12 +688,13 @@ def make_handler(app, port_check=True):
                 if u.path == "/api/end":
                     s.end()
                     return self._send(200, {"ok": True})
-                if u.path == "/api/export":  # 저장 위치는 서버가 정한다. 요청에서는 sid만 읽는다
+                if u.path in ("/api/export", "/api/export_qa"):  # 저장 위치는 서버가 정한다. 요청에서는 sid만 읽는다
+                    about = u.path == "/api/export_qa"
                     try:
-                        path, n = s.export()
+                        path, n = s.export_qa() if about else s.export()
                     except OSError as e:
                         return self._send(500, {"error": "export", "view": export.error_text(e)})
-                    return self._send(200, {"lines": n, "view": f"{n}줄 저장: {path}" if n else "추출할 대사가 없습니다"})
+                    return self._send(200, {"lines": n, "view": f"{n}{'개' if about else '줄'} 저장: {path}" if n else f"추출할 {'질문이' if about else '대사가'} 없습니다"})
                 if u.path == "/api/finish":
                     with app.lock:
                         summary = app._close(s)
@@ -656,6 +706,11 @@ def make_handler(app, port_check=True):
             self._send(404, {"error": "not found"})
 
     return Handler
+
+
+def read_words(path):
+    """한 줄에 한 단어. 빈 줄과 #으로 시작하는 줄은 뺀다."""
+    return [w.strip() for w in Path(path).read_text(encoding="utf-8-sig").splitlines() if w.strip() and not w.startswith("#")]
 
 
 def serve(app, port):
@@ -670,12 +725,16 @@ def main(argv=None):
     ap.add_argument("--min-silence", type=float, default=0.3, help="발화를 닫는 무음 길이(초). PR #6 결과 기본 0.3")
     ap.add_argument("--partial-interval", type=float, default=1.0, help="확정 전 자막 갱신 간격(초)")
     ap.add_argument("--words", help="단어 힌트 목록 파일(한 줄에 한 단어, 저장소 밖). 주면 힌트 켬")
+    ap.add_argument("--fix-words", help="자막 정정에 쓸 단어 목록 파일(형식은 --words와 같음). 안 주면 --words의 목록을 쓴다")
+    ap.add_argument("--fix-max-calls", type=int, default=120, help="재생 1회당 자막 정정의 외부 모델 호출 상한")
+    ap.add_argument("--qa-max", type=int, default=30, help="재생 1회당 질문 상한")
     ap.add_argument("--period", type=float, default=10.0, help="방송 상태 주기(초)")
     ap.add_argument("--window", type=float, default=60.0, help="방송 상태 자막 창(초)")
     ap.add_argument("--max-calls", type=int, default=30, help="재생 1회당 방송 상태 호출 상한")
     ap.add_argument("--ai-max-calls", type=int, default=120, help="재생 1회당 AI 판정 호출 상한")
     ap.add_argument("--ai-parallel", type=int, default=3, help="동시에 하는 AI 판정 수")
     ap.add_argument("--mock-judge-delay", type=float, default=0.0, help="모의 모드에서 AI 판정이 답하는 데 걸리는 시간(초)")
+    ap.add_argument("--mock-fix-delay", type=float, default=0.0, help="모의 모드에서 자막 정정이 답하는 데 걸리는 시간(초)")
     ap.add_argument("--ai-time-limit", type=float, default=5.0, help="AI 판정 시간 제한(초). 넘으면 AI 공백")
     ap.add_argument("--timeout", type=float, default=60.0)
     ap.add_argument("--model", help="처음에 골라 둘 AI 모델. lc/data/models.json에 있는 이름만 된다(기본: 목록의 첫 줄)")
@@ -698,26 +757,32 @@ def main(argv=None):
     if args.mode == "real":
         engine = stt.WhisperEngine(None, 0, 0, args.stt_model, args.device, args.compute_type, args.cpu_model)
         executor_factory, gpu_factory = lambda: ThreadPoolExecutor(1), stt.GpuMemPeak
-        make_client = lambda use, m: OllamaClient(m["model"], timeout=args.ai_time_limit if use == "judge" else args.timeout, think=m.get("think"))
+        limits = {"judge": args.ai_time_limit, "fix": correct.LIMIT_S}
+        make_client = lambda use, m: OllamaClient(m["model"], timeout=limits.get(use, args.timeout), think=m.get("think"),
+                                                  options={"temperature": 0} if use == "fix" else None)
         print(f"자막: {display.device(engine.device)} · 모델 {engine.model_name}")
         print(f"AI 판정과 방송 상태(처음에는 꺼짐): {display.model_option(default)}. {display.model_notice(default, False)}. 화면에서 바꿀 수 있습니다.")
         print(f"방송 상태는 한 번 재생에 최대 {args.max_calls}회 호출합니다.")
         print("음성은 외부로 전송하지 않습니다.")
     else:
         engine, executor_factory, gpu_factory = MockLiveEngine(), SyncExecutor, None
-        make_client = lambda use, m: MockLiveJudge(criteria, args.mock_judge_delay) if use == "judge" else context.MockContextClient()
+        mocks = {"judge": lambda: MockLiveJudge(criteria, args.mock_judge_delay), "fix": lambda: correct.MockFixClient(args.mock_fix_delay),
+                 "warm": correct.MockFixClient, "qa": qa.MockQaClient, "context": context.MockContextClient}
+        make_client = lambda use, m: mocks[use]()
         print("모의 모드: 자막과 AI 답은 정해진 예시입니다. 외부로 보내는 것은 없습니다.")
     print(f"AI 판정: 동시에 {args.ai_parallel}건까지, 한 번 재생에 최대 {args.ai_max_calls}회. {args.ai_time_limit:g}초 안에 답이 없으면 "
           "'AI 답 없음'으로 표시하고 다시 묻지 않습니다.")
     if args.words:
-        words = [w.strip() for w in Path(args.words).read_text(encoding="utf-8-sig").splitlines() if w.strip() and not w.startswith("#")]
-        engine.hotwords = " ".join(words) or None
+        engine.hotwords = " ".join(read_words(args.words)) or None
+    fix_words = read_words(args.fix_words or args.words) if args.fix_words or args.words else []
+    print(f"자막 정정(처음에는 꺼짐): 단어 목록 {len(fix_words)}개. 화면에서 켭니다." + ("" if fix_words else " 목록은 --fix-words로 줍니다."))
     app = App(engine, None, executor_factory, args.out, args.private_dir, gpu_factory,
               ai_executor_factory=lambda: ThreadPoolExecutor(args.ai_parallel), ai_parallel=args.ai_parallel,
               max_buffer=args.max_buffer, min_silence=args.min_silence, partial_interval=args.partial_interval,
               period=args.period, window=args.window, max_calls=args.max_calls,
               make_client=make_client, model_list=model_list, default_model=default["model"], classifier=MockClassifier(criteria),
-              ai_max_calls=args.ai_max_calls, ai_time_limit=args.ai_time_limit)
+              ai_max_calls=args.ai_max_calls, ai_time_limit=args.ai_time_limit,
+              fix_words=fix_words, fix_max_calls=args.fix_max_calls, qa_max=args.qa_max)
     httpd = serve(app, args.port)
     print(f"자막 설정: {display.settings(args.max_buffer, args.min_silence, '켬' if engine.hotwords else '끔')}")
     print(f"브라우저에서 열기: http://{HOST}:{httpd.server_address[1]}/  (끝내려면 Ctrl+C)", flush=True)

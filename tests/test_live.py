@@ -615,7 +615,7 @@ class Server(Base):  # AC-1·AC-3 연결 인터페이스
         self.assertEqual(summary["lines"], 1)
         self.assertIn("완성된 자막: 1줄 (화면 표시 1줄)", summary["view"])
         self.assertNotIn("view", json.loads(next(self.out.glob("live-summary-*.json")).read_text(encoding="utf-8")))
-        self.assertEqual(len(list(self.out.glob("live-*.csv"))), 4)  # 자막 줄·방송 상태·경고·AI 판정 CSV
+        self.assertEqual(len(list(self.out.glob("live-*.csv"))), 5)  # 자막 줄·방송 상태·경고·AI 판정·자막 정정 CSV
 
     def test_bad_requests(self):
         sid = json.loads(self.req("/api/start", {})[2])["sid"]
