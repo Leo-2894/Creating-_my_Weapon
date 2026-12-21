@@ -92,7 +92,7 @@ class WhisperEngine:
 
     def __init__(self, path, start, duration, model, device, compute_type, cpu_model):
         _add_cuda_dll_dirs()
-        from faster_whisper import WhisperModel, decode_audio
+        from faster_whisper import WhisperModel
         from faster_whisper.vad import VadOptions, get_speech_timestamps
 
         self._vad, self._VadOptions = get_speech_timestamps, VadOptions
@@ -102,8 +102,7 @@ class WhisperEngine:
             import numpy
             self._np, self.audio = numpy, numpy.zeros(SR, numpy.float32)  # 예열용 1초 무음, _load 뒤 비운다
         else:
-            audio = decode_audio(path, sampling_rate=SR)
-            self.audio = audio[int(start * SR): int((start + duration) * SR)]
+            self.load_audio(path, start, duration)
         self.duration = len(self.audio) / SR
         self.fallback = ""
         try:
@@ -116,6 +115,11 @@ class WhisperEngine:
             self._load(WhisperModel, cpu_model, "cpu", "int8")
         if path is None:
             self.reset()
+
+    def load_audio(self, path, start, duration):
+        from faster_whisper import decode_audio
+        self.audio = decode_audio(path, sampling_rate=SR)[int(start * SR): int((start + duration) * SR)]
+        self.duration = len(self.audio) / SR
 
     def reset(self):
         self.audio = self._np.zeros(0, self._np.float32)
@@ -161,33 +165,60 @@ def sentences_from_words(words, enders=".?!。"):
     return out
 
 
+class Track:
+    """한 자막 방식의 진행 상태. 확정 자막을 subs에 쌓는다. 자막: dict(start, end, text, confirmed_at)."""
+
+    def __init__(self, engine, clock, subs, min_silence, max_buffer):
+        self.engine, self.clock, self.subs = engine, clock, subs
+        self.min_silence, self.max_buffer = min_silence, max_buffer
+        self.committed = self.busy = 0.0
+
+    def step(self, t, final):
+        """t초까지 도착한 음성에서 닫힌 발화나 가득 찬 버퍼가 있으면 받아쓰기해 확정한다."""
+        self.engine.set_min_silence(self.min_silence)  # 두 방식이 엔진 하나를 함께 쓰므로 매번 자기 기준으로 맞춘다
+        speech = self.engine.vad(self.committed, t)
+        closed = [e for s, e in speech if e <= t - self.min_silence]
+        if final:
+            cut = t
+        elif closed:
+            cut = closed[-1]
+        elif t - self.committed >= self.max_buffer:
+            cut = t
+        else:
+            if not speech:
+                self.committed = max(self.committed, t - self.min_silence)  # 무음만 쌓이면 버린다
+            return
+        c0 = self.clock.now()
+        segs = self.engine.transcribe(self.committed, cut)
+        confirmed_at = self.clock.now()
+        self.busy += confirmed_at - c0
+        self.subs.extend({"start": s, "end": e, "text": x, "confirmed_at": confirmed_at} for s, e, x in segs if x)
+        self.committed = cut
+
+
 def stream(engine, duration, clock, subs, chunk=0.5, min_silence=0.5, max_buffer=30.0, on_tick=None):
-    """확정 자막을 subs에 쌓고(문맥 파악이 진행 중에 읽는다) 받아쓰기 계산 시간 합계를 돌려준다. 자막: dict(start, end, text, confirmed_at)."""
-    committed, t, busy = 0.0, 0.0, 0.0
+    """확정 자막을 subs에 쌓고(문맥 파악이 진행 중에 읽는다) 받아쓰기 계산 시간 합계를 돌려준다."""
+    track, t = Track(engine, clock, subs, min_silence, max_buffer), 0.0
     while t < duration:
         t = min(t + chunk, duration)
         clock.wait_until(t)  # 이 시각까지의 음성이 도착했다(받아쓰기가 밀리면 기다리지 않고 바로 진행)
         if on_tick:
             on_tick(t)
-        speech = engine.vad(committed, t)
-        closed = [e for s, e in speech if e <= t - min_silence]
-        if t >= duration:
-            cut = t
-        elif closed:
-            cut = closed[-1]
-        elif t - committed >= max_buffer:
-            cut = t
-        else:
-            if not speech:
-                committed = max(committed, t - min_silence)  # 무음만 쌓이면 버린다
-            continue
-        c0 = clock.now()
-        segs = engine.transcribe(committed, cut)
-        confirmed_at = clock.now()
-        busy += confirmed_at - c0
-        subs.extend({"start": s, "end": e, "text": x, "confirmed_at": confirmed_at} for s, e, x in segs if x)
-        committed = cut
-    return busy
+        track.step(t, t >= duration)
+    return track.busy
+
+
+def stream_dual(clock, duration, fast, precise, chunk=0.5):
+    """이중 STT(LC-24): 모델 하나로 빠른 자막을 먼저 처리하고, 빠른 자막이 밀리지 않았을 때만 정밀 자막을 처리한다.
+    이미 시작한 정밀 받아쓰기는 중간에 멈추지 않으므로 그 시간만큼 빠른 자막이 늦을 수 있다(그 영향을 재는 것이 목적이다)."""
+    t = 0.0
+    while t < duration:
+        t = min(t + chunk, duration)
+        clock.wait_until(t)
+        final = t >= duration
+        fast.step(t, final)
+        if final or clock.now() < t + chunk:
+            precise.step(t, final)
 
 
 def match(utterances, subs):

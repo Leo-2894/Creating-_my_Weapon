@@ -11,6 +11,7 @@
 /results/summary-*
 /results/compare-*
 /results/live-*
+/results/accuracy-*
 __pycache__/
 /.venv/
 
