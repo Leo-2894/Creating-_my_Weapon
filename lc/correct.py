@@ -25,18 +25,20 @@ UNIT = ("퍼센트|프로|밀리그램|밀리리터|밀리|리터|킬로그램|�
 TENS, ONES = "열|스물|서른|마흔|쉰|예순|일흔|여든|아흔", "한|두|세|석|네|넉|다섯|여섯|일곱|여덟|아홉"
 NUMBERS = re.compile(rf"\d[\d.~+\-_:/{SINO}]*(?:{UNIT}|[^\s.,?!])?|(?:(?:{TENS})(?:{ONES})?|{ONES}|스무)(?:{UNIT})|"
                      rf"[{SINO}](?:_?[{SINO}])+(?:{UNIT})?|[{SINO}](?:{UNIT})|.플러스.|하나|둘|셋|넷|다섯|여섯|일곱|여덟|아홉|{TENS}|스무|절반|반값|이틀|사흘|나흘|닷새|엿새|열흘|보름")
-# 뒤에 어떤 단위가 와도 수로 보는 말과, 그 뒤의 말. '이 크림', '일 잘해요'처럼 수가 아닐 때가 많은 말은 혼자 있으면 세지 않는다
+# 뒤에 어떤 단위가 와도 수로 보는 말과, 그 뒤의 말. '이 크림'의 '이'처럼 수가 아닐 때가 많은 말도 센다(뒤의 말이 크게 바뀔 때만 버려진다)
 COUNTS = re.compile(rf"(?<![가-힣])(\d[\d.,~+\-_:/{SINO}]*|(?!(?:오이|사이|구이|이사|만일|일이|천사)(?![{SINO}]))[{SINO}](?:\s?[{SINO}])+|"
-                    rf"[삼사오육륙칠팔구십백천만](?=\s)|(?:{TENS})?(?:{ONES}|두어|서너|너댓|대여섯|예닐곱)+(?=\s|{UNIT})|(?:{TENS}|스무)(?=\s))\s*([가-힣a-zA-Z%]*)")
+                    rf"[{SINO}반몇](?=\s)|(?:{TENS})?(?:{ONES}|두어|서너|너댓|대여섯|예닐곱)+(?=\s|{UNIT})|(?:{TENS}|스무)(?=\s))\s*([가-힣a-zA-Z%]*)")
 ENDING = re.compile(r"(?<=.)(?:은|는|이|가|을|를|의|에|도|만|로|으로|와|과|씩|들|까지|부터|정도|짜리|이?[에예]요|입니다|이?고요)+$")
 # 바뀐 글자에 있으면 수가 바뀐 것으로 보는 글자. 말끝의 '이·만·한·세·네·구·오'(크림이, 순한, 하세요, 좋네요, 문구, '주세오')는 뺀다
-DIGITS = re.compile(rf"\d|다섯|여섯|일곱|여덟|아홉|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔|두어|서너|너댓|대여섯|예닐곱|[두석넉열몇]|(?<![일동기전후위])반|"
-                    rf"[{SINO.translate(dict.fromkeys(map(ord, '이만구오')))}]|(?<![가-힣])[구오]|[구오](?!$|[\s.,?!])|(?<![가-힣])이|이(?!$|[\s.,?!에예고나라랑든며면었였야던죠지네는가])|만(?!$|[\s.,?!은을이들큼의에도])|"
+DIGITS = re.compile(rf"\d|다섯|여섯|일곱|여덟|아홉|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔|두어|서너|너댓|대여섯|예닐곱|[두석넉열몇]|(?<!(?<![가-힣])[일동기전후위초중])반|"
+                    rf"[{SINO.translate(dict.fromkeys(map(ord, '이만구오')))}]|(?<![가-힣])[구오]|[구오](?!$|[\s.,?!])|(?<![가-힣])이|이(?!$|[\s.,?!에예고나라랑든며면었였야던죠지네는가])|(?<![가-힣])만|만(?!$|[\s.,?!은을이들큼의에도])|"
                     r"(?<![가-힣])한|한(?!$|[\s.,?!테])|세(?![요오]|\s*$)|네(?![요오]|\s*$)")
 JOINED = re.compile(rf"(?:(?:{TENS})(?:{ONES})?|스무|한두|두세|세네|[{SINO}][십백천만][{SINO}]*|[십백천만][{SINO}]+|(?<!모)두|두어|서너|너댓|대여섯|예닐곱|다섯|여섯|일곱|여덟|아홉|[석넉열몇삼육칠팔십])\s+$")  # 앞말에 붙은 수: '하루두 알'
-# 수로 시작하지만 수가 아닌 흔한 말. 이 말의 한 글자가 비슷한 소리로 틀린 것은 고치게 둔다. 여기 없는 말은 버려질 뿐이다
-NOT_DIGITS = re.compile(r"(?<![가-힣])(?:세럼|세안|세포|네일|두피|두께|한국(?!자)|사용|사람|사이|사진|사실|이런|이거|이건|이게|이걸|이것|이제|이번|이미(?!리)|이벤트|"
-                        r"오늘|오래|오후|오전|오이|오일|구성|구매|일상|일반|일단|영양|영상|공식|만들|만족|천연|천천|반응|반드시|반복)")
+# 수로 시작하지만 수가 아닌 흔한 말. 이 말 뒤가 바뀌는 것은 단위가 바뀐 것으로 보지 않는다. 여기 없는 말은 버려질 뿐이다
+# TYPO는 한 글자가 비슷한 소리로 틀려도 고치게 두는 말이다. '세안 ↔ 세알'처럼 단위와 헷갈리는 말은 넣지 않는다
+TYPO = "세럼|네일|두께|사용|사람|사이|사실|이런|이것|이번|이벤트|오늘|오래|오후|오이|오일|구매|영양|만들|천연|천천|반응|반드시"
+NOT_DIGITS = re.compile(rf"(?<![가-힣])(?:{TYPO}|세안|세포|두피|사진|이거|이건|이게|이걸|이제|이미(?!리)|오전|구성|일상|일반|일단|영상|공식|만족|반복)")
+TYPO = re.compile(rf"(?<![가-힣])(?:{TYPO})")
 
 # ② 부정하는 말 ----------------------------------------------------------------
 NEGATIONS = re.compile(r"않|없|아니|아닌|아닙|아닐|아녜|못|말고|말아|마세요|마시|마십|지\s?마|금지|프리(?!미엄)|제외|"
@@ -54,11 +56,11 @@ def _spaced(text):
 
 
 def _same_noun(a, b):
-    """수 뒤의 말이 같은가. 조사와, 소리가 비슷한 두 글자 이상의 오인식('두 재품 → 두 제품')은 같은 것으로 본다."""
-    a, b = sorted((ENDING.sub("", x) for x in (a, b)), key=len)
-    if a == b or re.fullmatch(UNIT, a) and b.startswith(a):
+    """수 뒤에 이어지는 글의 첫 말이 같은가. 조사와, 소리가 비슷한 두 글자 이상의 오인식('두 재품 → 두 제품')은 같은 것으로 본다."""
+    (x, after), (y, _) = sorted(((ENDING.sub("", w), s[len(w):].lstrip()) for s in (a, b) for w in [re.match(r"[가-힣a-zA-Z%]*", s).group()]), key=lambda v: len(v[0]))
+    if x == y or x and y.startswith(x) and after[:1] == y[len(x)]:  # '두 병드려요 → 두 병 드려요'는 띄어쓰기만 다르다. '두 포 → 두 포기'는 단위가 다르다
         return True
-    return len(a) == len(b) >= 2 and all(_sound_gap(x, y) <= 0.6 for x, y in zip(a, b))
+    return len(x) == len(y) >= 2 and all(_sound_gap(p, q) <= 0.6 for p, q in zip(x, y))
 
 
 def _digits_changed(text, new):
@@ -66,24 +68,32 @@ def _digits_changed(text, new):
     text, new = (re.sub(r"(?<=\d),(?=\d{3})", "", s) for s in (text, new))
     digits = [[m.span() for m in DIGITS.finditer(s)] for s in (text, new)]
     plain = [[m.span() for m in NOT_DIGITS.finditer(s)] for s in (text, new)]
+    typo = [[m.span() for m in TYPO.finditer(s)] for s in (text, new)]
     for op, i1, i2, j1, j2 in SequenceMatcher(None, text, new, autojunk=False).get_opcodes():
         x, y = text[i1:i2], new[j1:j2]
         if op == "equal" or not (x + y).strip():  # 띄어쓰기만 바뀐 것은 _spaced로 이미 봤다
             continue
         hit = [any(a < q and b > p for a, b in d) for d, p, q in ((digits[0], i1, i2), (digits[1], j1, j2))]
-        near = len(x) == len(y) and all(_sound_gap(p, q) <= 1 for p, q in zip(x, y))
-        if near and not all(hit) and any(a <= p and q <= b for w, p, q in ((plain[0], i1, i2), (plain[1], j1, j2)) for a, b in w):
+        near = len(x) == len(y) and all(_sound_gap(p, q) <= 1 and _same_initial(p, q) for p, q in zip(x, y))
+        if near and not all(hit) and any(a <= p and q <= b for w, p, q in ((typo[0], i1, i2), (typo[1], j1, j2)) for a, b in w):
             continue
+        if not (x.strip() and y.strip()) and re.search("[오구]", x + y):  # 말끝의 '오·구'도 새로 생기거나 없어지면 수로 본다('주세오 → 주세요'는 아니다)
+            return True
         if any(hit) or all(re.search(f"[한두세네석넉{SINO}]", s) for s in (x, y)):
             return True
-        rest = []
-        for s, d, w, p in ((text, digits[0], plain[0], i1), (new, digits[1], plain[1], j1)):
+        sure, maybe = [], []  # (수의 끝 글자, 그 뒤의 말)
+        for s, d, w, p, changed in ((text, digits[0], plain[0], i1, x), (new, digits[1], plain[1], j1, y)):
+            p += len(changed) - len(changed.lstrip())
             start = s.rfind(" ", 0, p) + 1
-            m = JOINED.search(s[:start])
-            ends = [b for a, b in d if start <= a and b <= p and not any(u <= a and b <= v for u, v in w)]
-            rest.append(re.match(r"[가-힣a-zA-Z%]*", s[ends[-1]:]).group() if ends else re.match(r"[가-힣a-zA-Z%]*", s[start:]).group() if m else None)
-        if None not in rest and not _same_noun(*rest):
-            return True
+            ends = [b for a, b in d if start <= a and b <= p and not any(u <= a and b <= v <= p for u, v in w)]
+            at = ends[-1] if ends else start
+            found = (s[:at].rstrip()[-1:], s[at:])
+            sure.append(found if ends or JOINED.search(s[:start]) else None)
+            maybe.append(found)
+        if sure != [None, None]:  # 한쪽에서 수가 분명하면, 같은 글자로 끝난 말 뒤에서 띄어 쓴 '총한 정'도 수로 본다
+            (m, a), (n, b) = (p or q for p, q in zip(sure, maybe))
+            if (m == n or None not in sure) and not _same_noun(a, b):
+                return True
     return False
 
 
@@ -94,7 +104,7 @@ def _numbers_changed(text, new):
     found = lambda s: [x.rstrip(".") for x in NUMBERS.findall(s)]
     if found(a) != found(b):
         return True
-    old, now = COUNTS.findall(text), COUNTS.findall(new)
+    old, now = ([(m[1], s[m.start(2):]) for m in COUNTS.finditer(s)] for s in (text, new))
     if [_spaced(n).rstrip(".,") for n, _ in old] != [_spaced(n).rstrip(".,") for n, _ in now] or any(not _same_noun(x, y) for (_, x), (_, y) in zip(old, now)):
         return True
     return _digits_changed(text, new)
@@ -135,6 +145,11 @@ def _sound_gap(a, b):
         if p != q:
             gap += 0.3 if group.get(p, -1) == group.get(q, -2) else 1.0
     return gap
+
+
+def _same_initial(a, b):
+    x, y = (ord(a) - 0xAC00) // 588, (ord(b) - 0xAC00) // 588
+    return x == y or INITIAL.get(x, -1) == INITIAL.get(y, -2)
 
 
 def by_words(text, words):
