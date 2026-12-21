@@ -458,7 +458,7 @@ class Export(Base):  # LC-22
         self.assertEqual([r["AI 결과"] for r in rows],
                          ["경고", "통과", "답 없음", "답 없음", "확인 대기", "확인 대기", "호출 한도 도달", "꺼짐"])
         names = display.criteria_text(["X1", "X2"], s.warner.names)
-        self.assertEqual({k: rows[0][k] for k in export.FIELDS[1:]}, {  # 규칙 기준 2개·단어 3개와 AI 경고가 한 행에 있다
+        self.assertEqual({k: rows[0][k] for k in export.FIELDS[1:14]}, {  # 규칙 기준 2개·단어 3개와 AI 경고가 한 행에 있다
             "시작": "00:00.0", "끝": "00:01.5", "대사": "가나다 라마 바사", "자막 걸린 시간(초)": "0.4", "규칙 경고": names,
             "걸린 단어": "가나 다, 라마, 바사", "규칙 경고 걸린 시간(초)": "0.5", "AI 결과": "경고", "AI 기준": names, "AI 설명": "이유",
             "AI 경고 걸린 시간(초)": "2.5", "맞는 대사": "", "실제 위반 여부": ""})
