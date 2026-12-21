@@ -24,10 +24,17 @@ UNIT = ("퍼센트|프로|밀리그램|밀리리터|밀리|리터|킬로그램|�
         "원|개|병|통|장|매|번|회|분|초|시|일|주|달|월|년|세|살|명|배|종|등|위|호|차|포|팩|봉|줄|층|대|잔|평|겹|[a-zA-Z%]+")
 TENS, ONES = "열|스물|서른|마흔|쉰|예순|일흔|여든|아흔", "한|두|세|석|네|넉|다섯|여섯|일곱|여덟|아홉"
 NUMBERS = re.compile(rf"\d[\d.~+\-_:/{SINO}]*(?:{UNIT}|[^\s.,?!])?|(?:(?:{TENS})(?:{ONES})?|{ONES}|스무)(?:{UNIT})|"
-                     rf"[{SINO}](?:_?[{SINO}])+(?:{UNIT})?|[{SINO}](?:{UNIT})|.플러스.|하나|둘|셋|넷|다섯|여섯|일곱|여덟|아홉|{TENS}|스무|절반|반값")
+                     rf"[{SINO}](?:_?[{SINO}])+(?:{UNIT})?|[{SINO}](?:{UNIT})|.플러스.|하나|둘|셋|넷|다섯|여섯|일곱|여덟|아홉|{TENS}|스무|절반|반값|이틀|사흘|나흘|닷새|엿새|열흘|보름")
+# 뒤에 어떤 단위가 와도 수로 보는 말과, 그 뒤의 말. '이 크림', '일 잘해요'처럼 수가 아닐 때가 많은 말은 혼자 있으면 세지 않는다
+COUNTS = re.compile(rf"(?<![가-힣])(\d[\d.,~+\-_:/{SINO}]*|(?!(?:오이|사이|구이|이사|만일|일이|천사)(?![{SINO}]))[{SINO}](?:\s?[{SINO}])+|"
+                    rf"[삼사오육륙칠팔구십백천만](?=\s)|(?:{TENS})?(?:{ONES}|두어|서너|너댓|대여섯|예닐곱)+(?=\s|{UNIT})|(?:{TENS}|스무)(?=\s))\s*([가-힣a-zA-Z%]*)")
+ENDING = re.compile(r"(?<=.)(?:은|는|이|가|을|를|의|에|도|만|로|으로|와|과|씩|들|까지|부터|정도|짜리|이?[에예]요|입니다|이?고요)+$")
+ONE_NUMBER = re.compile(rf"^(?:{ONES}|[{SINO}])")
 
 # ② 부정하는 말 ----------------------------------------------------------------
-NEGATIONS = re.compile(r"않|없|아니|아닌|아닙|아닐|아녜|못|말고|말아|마세요|마시|마십|지\s?마|금지|프리(?!미엄)|"
+NEGATIONS = re.compile(r"않|없|아니|아닌|아닙|아닐|아녜|못|말고|말아|마세요|마시|마십|지\s?마|금지|프리(?!미엄)|제외|"
+                       r"불(?=가(?!리|피)|필요|포함|충분|만족|편|량|완전|투명)|부(?=적합|정확|적절)|비추(?![는어며면])|"
+                       r"미(?=포함|사용|함유|첨가|검출|제공|지급|적용|해당|개봉|인증)|비(?=자극|건성|알코올|알콜|과세)|"
                        r"무(?=자극|향|첨가|알코올|알콜|색소|파라벤|실리콘|료|해)|노(?=\s?(?:파라벤|알코올|알콜|실리콘|색소))|"
                        r"(?<!\S)안(?!녕|전|내|심|정|경|쪽|색|에|으|의|과|건|개|티|면|주)")
 
@@ -39,10 +46,27 @@ def _spaced(text):
     return re.sub(r"\s", "", text)
 
 
-def _numbers_changed(a, b):
-    a, b = _spaced(a), _spaced(b)
+def _same_noun(a, b):
+    """수 뒤의 말이 같은가. 조사와, 소리가 비슷한 두 글자 이상의 오인식('두 재품 → 두 제품')은 같은 것으로 본다."""
+    a, b = sorted((ENDING.sub("", x) for x in (a, b)), key=len)
+    if a == b or re.fullmatch(UNIT, a) and b.startswith(a):
+        return True
+    return len(a) == len(b) >= 2 and all(_sound_gap(x, y) <= 0.6 for x, y in zip(a, b))
+
+
+def _numbers_changed(text, new):
+    a, b = _spaced(text), _spaced(new)
+    if a == b:
+        return False
     found = lambda s: [x.rstrip(".") for x in NUMBERS.findall(s)]
-    return found(a) != found(b)
+    if found(a) != found(b):
+        return True
+    old, now = COUNTS.findall(text), COUNTS.findall(new)
+    if [_spaced(n).rstrip(".,") for n, _ in old] != [_spaced(n).rstrip(".,") for n, _ in now] or any(not _same_noun(x, y) for (_, x), (_, y) in zip(old, now)):
+        return True
+    x, y = text.split(), new.split()  # '두스틱 → 세스틱'처럼 붙여 쓴 수: 앞의 수만 다르고 나머지가 같은 단어
+    masked = [[ONE_NUMBER.sub("#", w) for w in words] for words in (x, y)]
+    return any(x[i:i + n] != y[j:j + n] for i, j, n in SequenceMatcher(None, *masked, autojunk=False).get_matching_blocks())
 
 
 def unsafe(text, new, criteria, by_words=False, base=None):
