@@ -1,4 +1,4 @@
-"""로컬 시연 페이지(LC-13~LC-16): 브라우저가 재생 중인 소리를 받아 실시간 자막·지연을 보여 준다.
+"""로컬 시연 페이지(LC-13~LC-21): 브라우저가 재생 중인 소리를 받아 실시간 자막·지연을 보여 준다.
 
     python -m lc.live --mode mock
     .venv/Scripts/python -m lc.live --mode real
@@ -21,9 +21,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import context, judge, stt
+from . import context, display, judge, stt
 from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
-from .model_client import OK, TIMEOUT, CallResult, MockClient, OllamaClient
+from .model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
 from .runner import UNKNOWN, load
 
 HOST = "127.0.0.1"
@@ -92,28 +92,40 @@ class MockLiveEngine:
 
 
 class MockLiveJudge(MockClient):
-    """모의 AI 판정: 기존 mock_keywords 대조, 네 번째 줄마다 시간 초과(AI 공백)를 흉내 낸다. 외부 호출 없음."""
+    """모의 AI 판정: 기존 mock_keywords 대조, 네 번째 줄마다 시간 초과(AI 공백)를 흉내 낸다. 외부 호출 없음.
+    delay(초)를 주면 줄마다 그만큼 늦게 답해 대기·동시 처리·정지 취소를 화면에서 볼 수 있다."""
+
+    def __init__(self, criteria, delay=0.0):
+        super().__init__(criteria)
+        self.delay = delay
 
     def complete(self, prompt, utterance):
+        time.sleep(self.delay)
         if int(utterance["id"][1:]) % 4 == 0:
-            return CallResult(TIMEOUT, rtt_ms=0.0, detail="모의 시간 초과")
-        return super().complete(prompt, utterance)
+            return CallResult(TIMEOUT, rtt_ms=self.delay * 1000, detail="모의 시간 초과")
+        r = super().complete(prompt, utterance)
+        r.rtt_ms += self.delay * 1000
+        return r
 
 
 class Warner:
-    """확정 줄마다 규칙 대조(즉시)와 AI 판정(켬일 때, 동시 1개, 재시도 없음, 상한)을 하고 경고 이벤트를 낸다."""
+    """확정 줄마다 규칙 대조(즉시)와 AI 판정(켬일 때, 재시도 없음, 상한)을 하고 경고 이벤트를 낸다.
+    동시 판정 수는 executor의 스레드 수다. lock은 경고 번호·호출 수·대기 수를 지킨다."""
 
-    def __init__(self, session, criteria, client, on=False, max_calls=60, time_limit=5.0, executor=None):
+    def __init__(self, session, criteria, client, on=False, max_calls=120, time_limit=5.0, executor=None):
         self.s, self.criteria, self.client = session, criteria, client
+        self.names = {c["id"]: c["name"] for c in criteria}
         self.on, self.max_calls, self.time_limit = on, max_calls, time_limit
         self.executor = executor or SyncExecutor()
         self.warns, self.ai_rows, self.calls, self.pending, self.stopping = [], [], 0, 0, False
         self.lock = threading.Lock()
 
     def _warn(self, kind, line, ids, **extra):
-        w = {"id": len(self.warns) + 1, "kind": kind, "line_id": line["id"], "line_end": line["end"], "criteria": ids}
-        self.warns.append(w)
-        self.s._emit(type="warn", wid=w["id"], kind=kind, line_id=line["id"], criteria=ids, **extra)
+        with self.lock:  # 번호 매기기와 이벤트 내기를 묶는다: 동시에 끝난 판정이 같은 번호를 받지 않게
+            w = {"id": len(self.warns) + 1, "kind": kind, "line_id": line["id"], "line_end": line["end"], "criteria": ids}
+            self.warns.append(w)
+            self.s._emit(type="warn", wid=w["id"], kind=kind, line_id=line["id"], criteria=ids,
+                         view=display.warn_text(kind, line["id"], ids, self.names, **extra), **extra)
 
     def on_line(self, line):
         hits = judge.rule_hits(line["text"], self.criteria)
@@ -124,23 +136,39 @@ class Warner:
         row = {"mode": self.s.engine.label, "line_id": line["id"], "line_end_s": round(line["end"], 3),
                "queued_at_s": round(self.s.received, 3), "prompt_tokens": UNKNOWN, "completion_tokens": UNKNOWN}
         self.ai_rows.append(row)
-        if self.calls >= self.max_calls:
+        with self.lock:
+            capped = self.calls >= self.max_calls
+            if not capped:
+                self.calls += 1
+                self.pending += 1
+        if capped:
             row.update(status=AI_CAP, call_status="", detail=f"상한 {self.max_calls}")
             self._warn(AI_CAP, line, [])
             return
-        with self.lock:
-            self.calls += 1
-            self.pending += 1
         self.executor.submit(self._judge, line, row)
 
     def _judge(self, line, row):
-        if self.stopping:  # 정지 뒤 아직 시작 못 한 판정은 보내지 않고 취소 상태로 화면·CSV에 남긴다
-            row.update(status=AI_STOP, call_status="", detail="정지 전 미시작")
+        try:
+            if self.stopping:  # 정지 뒤 아직 시작 못 한 판정은 보내지 않고 취소 상태로 화면·CSV에 남긴다
+                row.update(status=AI_STOP, call_status="", detail="정지 전 미시작")
+                with self.lock:
+                    self.calls -= 1
+                self._warn(AI_STOP, line, [])
+                return
+            try:
+                ids, extra = self._ask(line, row)
+            except Exception as e:  # 무엇이 잘못돼도 그 줄은 조용히 사라지지 않고 AI 공백으로 남는다
+                row.update(status=AI_GAP, call_status=ERROR, detail=f"예상 밖 오류: {type(e).__name__}", criterion_ids="",
+                           done_at_s=round(self.s.received, 3))
+                ids, extra = [], {"reason": row["detail"]}
+            if row["status"] != AI_PASS:
+                self._warn(row["status"], line, ids, **extra)
+        finally:
             with self.lock:
-                self.calls -= 1
                 self.pending -= 1
-            self._warn(AI_STOP, line, [])
-            return
+
+    def _ask(self, line, row):
+        """판정기를 한 번 부르고 row를 채운다. 반환: (기준 ID, 경고 이벤트에 더할 값)."""
         start = self.s.received
         call, status, data, reason = judge.judge({"id": f"L{line['id']}", "text": line["text"]}, self.client, self.criteria)
         late = call.rtt_ms is not None and call.rtt_ms > self.time_limit * 1000
@@ -152,15 +180,13 @@ class Warner:
                    completion_tokens=UNKNOWN if call.completion_tokens is None else call.completion_tokens)
         if status != judge.VALID or late:
             row["status"] = AI_GAP
-            self._warn(AI_GAP, line, [], reason=row["detail"] or call.status)
-        elif data["violation_candidate"]:
-            row["status"] = AI
-            self._warn(AI, line, ids, explanation=data["explanation"])  # 설명은 화면 이벤트와 private 파일에만
-            self.s._private(judgments={"line_id": line["id"], "criterion_ids": ids, "explanation": data["explanation"]})
-        else:
+            return [], {"reason": row["detail"] or call.status}
+        if not data["violation_candidate"]:
             row["status"] = AI_PASS
-        with self.lock:
-            self.pending -= 1
+            return [], {}
+        self.s._private(judgments={"line_id": line["id"], "criterion_ids": ids, "explanation": data["explanation"]})
+        row["status"] = AI
+        return ids, {"explanation": data["explanation"]}  # 설명은 화면 이벤트와 private 파일에만
 
     def shown(self, wid, clock):
         if not 1 <= wid <= len(self.warns):
@@ -194,7 +220,7 @@ class Session:
 
     def __init__(self, engine, client, out_dir, private_dir, max_buffer=2.0, min_silence=0.3, partial_interval=1.0,
                  period=10.0, window=60.0, max_calls=30, executor=None, gpu=None, ctx_out=None,
-                 criteria=None, judge_client=None, ai_max_calls=60, ai_time_limit=5.0, ai_executor=None):
+                 criteria=None, judge_client=None, ai_max_calls=120, ai_time_limit=5.0, ai_parallel=1, ai_executor=None):
         self.engine, self.out_dir = engine, Path(out_dir)
         self.max_buffer, self.min_silence, self.partial_interval = max_buffer, min_silence, partial_interval
         self.id = secrets.token_hex(8)
@@ -214,6 +240,7 @@ class Session:
         self.ctx = ContextLoop(client, self.lines, self, period, window, max_calls, executor or SyncExecutor(),
                                _StateTap(self), ctx_out)
         criteria = criteria if criteria is not None else load("criteria.json")["criteria"]
+        self.ai_parallel = ai_parallel  # 요약에 적는 값. 실제 동시 수는 ai_executor의 스레드 수다
         self.warner = Warner(self, criteria, judge_client or MockLiveJudge(criteria), False, ai_max_calls, ai_time_limit, ai_executor)
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
@@ -385,7 +412,7 @@ class Session:
                 "ai_gap": {"count": s["ai_gaps"], "per_min": per_min(s["ai_gaps"]),
                            "reasons": {d: sum(r.get("detail") == d for r in w.ai_rows if r.get("status") == AI_GAP)
                                        for d in sorted({r.get("detail") for r in w.ai_rows if r.get("status") == AI_GAP})}},
-                "ai_cap_lines": s["ai_caps"], "ai_stop_lines": s["ai_stops"], "ai_calls": w.calls, "ai_max_calls": w.max_calls, "ai_time_limit_s": w.time_limit,
+                "ai_cap_lines": s["ai_caps"], "ai_stop_lines": s["ai_stops"], "ai_calls": w.calls, "ai_max_calls": w.max_calls, "ai_parallel": self.ai_parallel, "ai_time_limit_s": w.time_limit,
                 "ai_status": status, "judge_rtt_ms": {"n": len(rtt), "p50": pct(rtt, 50), "p95": pct(rtt, 95)},
                 "tokens": {"prompt": sum(r["prompt_tokens"] for r in toks),
                            "completion": sum(r["completion_tokens"] for r in toks)} if toks else UNKNOWN,
@@ -401,13 +428,15 @@ class _StateTap:
     def write(self, line):
         self.s._states_f.write(line)
         d = json.loads(line)
-        self.s._emit(type="state", tick_s=d["tick_s"], state=d["state"])
+        self.s._emit(type="state", tick_s=d["tick_s"], state=d["state"], view=display.state_text(d["tick_s"], d["state"]))
 
 
 class App:
     """서버 상태: 엔진·모델 호출부는 한 번 만들고, 재생마다 Session을 새로 만든다(한 번에 하나)."""
 
-    def __init__(self, engine, client, executor_factory, out_dir, private_dir, gpu_factory=None, ctx_out=None, **opts):
+    def __init__(self, engine, client, executor_factory, out_dir, private_dir, gpu_factory=None, ctx_out=None,
+                 ai_executor_factory=None, **opts):
+        self.ai_executor_factory = ai_executor_factory or executor_factory
         self.engine, self.client, self.executor_factory = engine, client, executor_factory
         self.out_dir, self.private_dir, self.gpu_factory, self.ctx_out, self.opts = out_dir, private_dir, gpu_factory, ctx_out, opts
         self.session, self.lock = None, threading.Lock()
@@ -420,7 +449,7 @@ class App:
             if gpu:
                 gpu.__enter__()
             self.session = Session(self.engine, self.client, self.out_dir, self.private_dir,
-                                   executor=self.executor_factory(), ai_executor=self.executor_factory(), gpu=gpu,
+                                   executor=self.executor_factory(), ai_executor=self.ai_executor_factory(), gpu=gpu,
                                    ctx_out=self.ctx_out, **self.opts)
             self.session.set_context(context_on)
             self.session.warner.on = ai_on
@@ -443,6 +472,8 @@ class App:
 
 
 def make_handler(app, port_check=True):
+    page = PAGE.read_bytes()  # 켤 때 한 번만 읽는다: 켜져 있는 동안 파일이 바뀌어도 화면과 서버가 어긋나지 않게
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):  # 요청 로그는 남기지 않는다
             pass
@@ -479,14 +510,15 @@ def make_handler(app, port_check=True):
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             if u.path == "/":
-                return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+                return self._send(200, page, "text/html; charset=utf-8")
             if u.path == "/api/events":
                 try:
                     s = app.get(q.get("sid", ""))
                     since = int(q.get("since", 0))
                 except (KeyError, ValueError):
                     return self._send(404, {"error": "session"})
-                return self._send(200, {"events": s.events[since:], "stats": s.stats()})
+                stats = s.stats()
+                return self._send(200, {"events": s.events[since:], "stats": stats, "view": display.stats_view(stats)})
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
@@ -507,12 +539,15 @@ def make_handler(app, port_check=True):
                                                 "max_buffer_s": s.max_buffer, "min_silence_s": s.min_silence,
                                                 "partial_interval_s": s.partial_interval, "hint": "켬" if app.engine.hotwords else "끔",
                                                 "period_s": s.ctx.period, "max_calls": s.ctx.max_calls,
-                                                "ai_max_calls": s.warner.max_calls, "ai_time_limit_s": s.warner.time_limit}})
+                                                "ai_max_calls": s.warner.max_calls, "ai_time_limit_s": s.warner.time_limit},
+                                            "view": " · ".join([app.engine.label, display.device(app.engine.device), display.settings(
+                                                s.max_buffer, s.min_silence, "켬" if app.engine.hotwords else "끔")])})
                 s = app.get(body.get("sid", ""))
                 if u.path == "/api/shown":
                     lat = (s.warner.shown(int(body["warn"]), float(body["clock"])) if "warn" in body
                            else s.shown(int(body["id"]), float(body["clock"])))
-                    return self._send(200, {"latency_ms": None if lat is None else round(lat * 1000, 1)})
+                    return self._send(200, {"latency_ms": None if lat is None else round(lat * 1000, 1),
+                                            "view": display.after_speech(None if lat is None else lat * 1000)})
                 if u.path == "/api/context":
                     s.set_context(bool(body.get("on")))
                     return self._send(200, {"on": s.ctx_on})
@@ -524,7 +559,8 @@ def make_handler(app, port_check=True):
                     return self._send(200, {"ok": True})
                 if u.path == "/api/finish":
                     with app.lock:
-                        return self._send(200, app._close(s))
+                        summary = app._close(s)
+                    return self._send(200, {**summary, "view": display.summary_view(summary)})
             except KeyError:
                 return self._send(404, {"error": "session"})
             except (ValueError, TypeError, IndexError) as e:
@@ -549,7 +585,9 @@ def main(argv=None):
     ap.add_argument("--period", type=float, default=10.0, help="방송 상태 주기(초)")
     ap.add_argument("--window", type=float, default=60.0, help="방송 상태 자막 창(초)")
     ap.add_argument("--max-calls", type=int, default=30, help="재생 1회당 방송 상태 호출 상한")
-    ap.add_argument("--ai-max-calls", type=int, default=60, help="재생 1회당 AI 판정 호출 상한")
+    ap.add_argument("--ai-max-calls", type=int, default=120, help="재생 1회당 AI 판정 호출 상한")
+    ap.add_argument("--ai-parallel", type=int, default=3, help="동시에 하는 AI 판정 수")
+    ap.add_argument("--mock-judge-delay", type=float, default=0.0, help="모의 모드에서 AI 판정이 답하는 데 걸리는 시간(초)")
     ap.add_argument("--ai-time-limit", type=float, default=5.0, help="AI 판정 시간 제한(초). 넘으면 AI 공백")
     ap.add_argument("--timeout", type=float, default=60.0)
     ap.add_argument("--model", default="gpt-oss:120b-cloud")
@@ -560,30 +598,33 @@ def main(argv=None):
     ap.add_argument("--out", default="results")
     ap.add_argument("--private-dir", default=str(Path.home() / ".lc-private" / "live"), help="자막·방송 상태 원문 폴더(저장소 밖)")
     args = ap.parse_args(argv)
+    if args.ai_parallel < 1:
+        ap.error("--ai-parallel은 1 이상이어야 한다")
 
     if args.mode == "real":
         engine = stt.WhisperEngine(None, 0, 0, args.stt_model, args.device, args.compute_type, args.cpu_model)
         client, executor_factory, gpu_factory = OllamaClient(args.model, timeout=args.timeout), lambda: ThreadPoolExecutor(1), stt.GpuMemPeak
         judge_client = OllamaClient(args.model, timeout=args.ai_time_limit)
-        print(f"STT: {engine.device} / {engine.model_name}" + (f" (대체: {engine.fallback})" if engine.fallback else ""))
-        print(f"방송 상태(기본 꺼짐): {args.model} (Ollama Cloud, 켜면 자막 텍스트가 외부로 전송됨, 음성은 전송 안 됨) "
-              f"/ 재생 1회 상한 {args.max_calls} / 재시도 없음")
-        print(f"AI 판정(기본 꺼짐): {args.model} (켜면 확정 자막 문장이 Ollama Cloud로 전송됨) / 재생 1회 상한 {args.ai_max_calls} "
-              f"/ 시간 제한 {args.ai_time_limit}s / 재시도 없음")
+        print(f"자막: {display.device(engine.device)} · 모델 {engine.model_name}")
+        print(f"AI 판정(처음에는 꺼짐): {args.model}. 켜면 완성된 자막 문장이 Ollama Cloud로 전송됩니다.")
+        print(f"방송 상태(처음에는 꺼짐): {args.model}. 켜면 최근 자막이 Ollama Cloud로 전송됩니다. 한 번 재생에 최대 {args.max_calls}회 호출합니다.")
+        print("음성은 외부로 전송하지 않습니다.")
     else:
         engine, client, executor_factory, gpu_factory = MockLiveEngine(), context.MockContextClient(), SyncExecutor, None
-        judge_client = None  # 모의 판정(MockLiveJudge)
-        print("STT: 모의(소리 크기로 말 구간을 찾고 정해진 자막) / 방송 상태: 모의 응답(외부 호출 없음)")
+        judge_client = MockLiveJudge(load("criteria.json")["criteria"], args.mock_judge_delay)
+        print("모의 모드: 자막과 AI 답은 정해진 예시입니다. 외부로 보내는 것은 없습니다.")
+    print(f"AI 판정: 동시에 {args.ai_parallel}건까지, 한 번 재생에 최대 {args.ai_max_calls}회. {args.ai_time_limit:g}초 안에 답이 없으면 "
+          "'AI 답 없음'으로 표시하고 다시 묻지 않습니다.")
     if args.words:
         words = [w.strip() for w in Path(args.words).read_text(encoding="utf-8-sig").splitlines() if w.strip() and not w.startswith("#")]
         engine.hotwords = " ".join(words) or None
     app = App(engine, client, executor_factory, args.out, args.private_dir, gpu_factory,
+              ai_executor_factory=lambda: ThreadPoolExecutor(args.ai_parallel), ai_parallel=args.ai_parallel,
               max_buffer=args.max_buffer, min_silence=args.min_silence, partial_interval=args.partial_interval,
               period=args.period, window=args.window, max_calls=args.max_calls,
               judge_client=judge_client, ai_max_calls=args.ai_max_calls, ai_time_limit=args.ai_time_limit)
     httpd = serve(app, args.port)
-    print(f"버퍼 {args.max_buffer}s / 무음 {args.min_silence}s / 확정 전 갱신 {args.partial_interval}s / "
-          f"단어 힌트 {'켬' if engine.hotwords else '끔'}")
+    print(f"자막 설정: {display.settings(args.max_buffer, args.min_silence, '켬' if engine.hotwords else '끔')}")
     print(f"브라우저에서 열기: http://{HOST}:{httpd.server_address[1]}/  (끝내려면 Ctrl+C)", flush=True)
     try:
         httpd.serve_forever()

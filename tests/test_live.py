@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import math
+import re
 import subprocess
 import tempfile
 import time
@@ -11,9 +12,10 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from lc import context, judge, live
+from lc import context, display, judge, live
 from lc.bench import SyncExecutor
 from lc.model_client import OK, TIMEOUT, CallResult
 
@@ -256,42 +258,185 @@ class AiWarnings(Base):  # AC-3
         self.assertNotIn("explanation", s.warner.warns[0])
 
 
-class StopWithBacklog(Base):  # R1-2: 판정이 밀린 채 정지
-    def test_in_flight_drawn_queued_cancelled(self):
-        from concurrent.futures import ThreadPoolExecutor
-        gate, fake = threading.Event(), FakeJudge("cand")
-        slow = fake.complete
-        fake.complete = lambda p, u: (gate.wait(10), slow(p, u))[1]  # 첫 판정을 정지 뒤까지 붙잡는다
+class SlowJudge:
+    """실제로 시간이 걸리는 모의 호출부. 동시 실행 최대치를 재고, 설명에 발언 ID를 넣어 줄이 뒤바뀌는지 볼 수 있게 한다."""
+
+    label = "시험"
+
+    def __init__(self, delay=lambda n: 0.05, gate=None):
+        self.delay, self.gate, self.lock, self.calls, self.now, self.peak = delay, gate, threading.Lock(), 0, 0, 0
+
+    def complete(self, prompt, u):
+        with self.lock:
+            self.calls += 1
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+        time.sleep(self.delay(int(u["id"][1:])))
+        if self.gate:
+            self.gate.wait(10)
+        with self.lock:
+            self.now -= 1
+        return CallResult(OK, json.dumps({"utterance_id": u["id"], "violation_candidate": True, "criterion_ids": ["X1"],
+                                          "explanation": u["id"]}), 50.0, 50, 10)
+
+
+class ParallelJudge(Base):  # LC-20
+    def session(self, fake, workers, **kw):
         eng = live.MockLiveEngine()
         eng.transcribe = lambda t0, t1: [(s, e, "가나다") for s, e in eng.vad(t0, t1)]
         s = live.Session(eng, context.MockContextClient(), self.out, self.priv, ctx_out=io.StringIO(), criteria=SYN,
-                         judge_client=fake, ai_executor=ThreadPoolExecutor(1))
+                         judge_client=fake, ai_executor=ThreadPoolExecutor(workers), ai_parallel=workers, **kw)
         s.warner.on = True
-        feed_all(s, tone_pcm([(1.5, 1), (1, 0)] * 4))
-        ender = threading.Thread(target=s.end)
-        ender.start()
-        while not s.warner.stopping:  # 정지가 시작된 뒤에 처리 중이던 판정이 끝난다
-            time.sleep(0.01)
-        gate.set()
-        ender.join(10)
-        self.assertFalse(ender.is_alive())
-        n = len(s.lines)
-        self.assertEqual(n, 4)
-        ai = [e for e in s.events if e["type"] == "warn" and e["kind"] == live.AI]
-        stop = [e for e in s.events if e["type"] == "warn" and e["kind"] == live.AI_STOP]
-        self.assertEqual((len(ai), len(stop), fake.calls, s.warner.pending), (1, n - 1, 1, 0))  # end() 응답 전에 모두 이벤트로 나왔다
-        for e in ai:  # 페이지의 마지막 조회처럼 그린 뒤 시각을 보낸다
-            s.warner.shown(e["wid"], s.lines[-1]["end"] + 1.0)
-        summary = s.finish()["warnings"]
-        self.assertEqual((summary["ai"]["count"], summary["ai"]["latency_ms"]["n"]), (1, 1))
-        self.assertIsNotNone(summary["ai"]["latency_ms"]["p50"])
-        self.assertEqual((summary["ai_stop_lines"], summary["ai_calls"]), (n - 1, 1))
-        with (self.out / f"live-warnings-{s.run_id}.csv").open(encoding="utf-8-sig") as f:
-            rows = [r for r in csv.DictReader(f) if r["kind"] in (live.AI, live.AI_STOP)]
-        self.assertEqual(sum(r["kind"] == live.AI and r["latency_ms"] != "" for r in rows), 1)
-        self.assertEqual(sum(r["kind"] == live.AI_STOP for r in rows), n - 1)
-        with (self.out / f"live-ai-{s.run_id}.csv").open(encoding="utf-8-sig") as f:
-            self.assertEqual(sorted(r["status"] for r in csv.DictReader(f)), sorted([live.AI] + [live.AI_STOP] * (n - 1)))
+        return s
+
+    def warns(self, s, kind):
+        return [e for e in s.events if e["type"] == "warn" and e["kind"] == kind]
+
+    def wait_idle(self, s, limit=10):
+        t0 = time.perf_counter()
+        while s.warner.pending and time.perf_counter() - t0 < limit:
+            time.sleep(0.005)
+        return time.perf_counter() - t0
+
+    def run_lines(self, fake, workers, n):
+        s = self.session(fake, workers)
+        t0 = time.perf_counter()
+        for i in range(1, n + 1):
+            s.warner.on_line({"id": i, "start": i - 1.0, "end": float(i), "text": "가나다"})
+        self.wait_idle(s)
+        took = time.perf_counter() - t0
+        s.end()
+        return s, took
+
+    def test_three_at_once_and_less_waiting(self):
+        one, three = SlowJudge(), SlowJudge()
+        s1, t1 = self.run_lines(one, 1, 12)
+        s3, t3 = self.run_lines(three, 3, 12)
+        s1.finish(), s3.finish()
+        self.assertEqual((one.peak, three.peak), (1, 3))
+        self.assertLess(t3, t1 * 0.6)
+
+    def test_out_of_order_keeps_line_and_unique_ids(self):
+        fake = SlowJudge(delay=lambda n: 0.03 if n % 3 == 1 else 0.001)  # 먼저 보낸 줄이 늦게 끝난다
+        s, _ = self.run_lines(fake, 3, 30)
+        ai = self.warns(s, live.AI)
+        self.assertEqual(sorted(e["line_id"] for e in ai), list(range(1, 31)))  # 누락·중복 없음
+        self.assertNotEqual([e["line_id"] for e in ai], list(range(1, 31)))  # 정말로 순서가 섞였다
+        for e in ai:
+            self.assertEqual(e["explanation"], f"L{e['line_id']}")  # 다른 줄에 붙지 않는다
+            self.assertIn(f"{e['line_id']}번 자막", e["view"])
+        self.assertEqual([w["id"] for w in s.warner.warns], list(range(1, len(s.warner.warns) + 1)))
+        self.assertEqual([e["seq"] for e in s.events], list(range(len(s.events))))
+        for e in s.events:
+            if e["type"] == "warn":
+                self.assertEqual(s.warner.warns[e["wid"] - 1]["line_id"], e["line_id"])
+        s.finish()
+
+    def test_unexpected_error_is_gap_and_pending_returns_to_zero(self):
+        class Broken(SlowJudge):
+            def complete(self, prompt, u):
+                super().complete(prompt, u)
+                raise RuntimeError("비밀 문장")
+        fake = Broken()
+        s, _ = self.run_lines(fake, 3, 5)
+        self.assertEqual((fake.calls, s.warner.pending, len(self.warns(s, live.AI_GAP))), (5, 0, 5))
+        self.assertIn("예상 밖 오류", self.warns(s, live.AI_GAP)[0]["view"])
+        summary = s.finish()
+        self.assertEqual(summary["warnings"]["ai_gap"]["reasons"], {"예상 밖 오류: RuntimeError": 5})
+        self.assertNotIn("비밀", (self.out / f"live-ai-{s.run_id}.csv").read_text(encoding="utf-8-sig"))
+
+    def test_default_cap_is_120(self):
+        fake = SlowJudge(delay=lambda n: 0)
+        s, _ = self.run_lines(fake, 3, 125)
+        self.assertEqual((fake.calls, len(self.warns(s, live.AI_CAP)), s.warner.pending), (120, 5, 0))
+        s.finish()
+
+    def test_stop_finishes_in_flight_and_cancels_rest(self):  # 처리 중인 판정은 정지 뒤에 끝난다
+        for workers in (1, 3):
+            gate = threading.Event()
+            fake = SlowJudge(gate=gate)
+            s = self.session(fake, workers)
+            feed_all(s, tone_pcm([(1.5, 1), (1, 0)] * 6))
+            while fake.now < workers:
+                time.sleep(0.005)
+            ender = threading.Thread(target=s.end)
+            ender.start()
+            while not s.warner.stopping:
+                time.sleep(0.005)
+            gate.set()
+            ender.join(10)
+            self.assertFalse(ender.is_alive())
+            n = len(s.lines)
+            self.assertEqual(n, 6)
+            ai, stop = self.warns(s, live.AI), self.warns(s, live.AI_STOP)
+            self.assertEqual((len(ai), len(stop), fake.calls, s.warner.pending), (workers, n - workers, workers, 0))  # end() 응답 전에 모두 나왔다
+            for e in s.events:  # 페이지의 마지막 조회처럼 규칙·AI 경고를 그린 뒤 시각을 보낸다
+                if e["type"] == "warn" and e["kind"] in (live.RULE, live.AI):
+                    s.warner.shown(e["wid"], s.lines[-1]["end"] + 1.0)
+            view = display.stats_view(s.stats())
+            summary = s.finish()
+            w = summary["warnings"]
+            self.assertEqual((w["ai"]["count"], w["ai"]["latency_ms"]["n"], w["ai_stop_lines"], w["ai_calls"], w["ai_parallel"]),
+                             (workers, workers, n - workers, workers, workers))
+            self.assertEqual((view["ai_n"], view["stop_n"], view["ai_pending"]), (f"{workers}건", f"{n - workers}줄", "0줄"))
+            self.assertIn(f"정지해서 판정 안 함: {n - workers}줄", display.summary_view(summary))
+            with (self.out / f"live-warnings-{s.run_id}.csv").open(encoding="utf-8-sig") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(sum(r["kind"] == live.AI and r["latency_ms"] != "" for r in rows), workers)
+            self.assertEqual(sum(r["kind"] == live.AI_STOP for r in rows), n - workers)
+            with (self.out / f"live-ai-{s.run_id}.csv").open(encoding="utf-8-sig") as f:
+                self.assertEqual(sorted(r["status"] for r in csv.DictReader(f)), sorted([live.AI] * workers + [live.AI_STOP] * (n - workers)))
+
+
+class Display(unittest.TestCase):  # LC-21
+    def test_table(self):
+        d = display
+        for got, want in (
+                (d.usual_slow(392, 1224), "보통 0.4초 · 느릴 때 1.2초"), (d.after_speech(392.0), "말한 뒤 0.4초"),
+                (d.speed(0.344), "1분 음성을 약 21초에 처리"), (d.speed(1.25), "1분 음성에 75초 걸림 · 실시간보다 느림"),
+                (d.memory(7126), "7.0GB"), (d.device("cuda/float16"), "그래픽카드로 처리"),
+                (d.device("cpu/int8"), "CPU로 처리, 느릴 수 있음"),
+                (d.settings(2.0, 0.3, "끔"), "0.3초 쉬거나 2초가 차면 자막 확정 · 단어 힌트 끔"),
+                (d.usage(494, 163), "AI 사용량: 입력 494 · 출력 163토큰"), (d.duration(70), "1분 10초"),
+                (d.warn_text("AI 공백", 3, reason="5.0s 초과"), "[AI 답 없음] 3번 자막 (시간 초과)"),
+                (d.warn_text("AI", 3, ["C02"], {"C02": "신체 구조·기능 개선 표방"}), "[AI] 3번 자막 · 신체 구조·기능 개선 표방 (C02)")):
+            self.assertEqual(got, want)
+
+    def test_none_and_unknown_differ(self):
+        d = display
+        self.assertEqual((d.secs(None), d.speed(None), d.usual_slow(None, None)), ("아직 없음",) * 3)
+        self.assertEqual((d.secs(None, True), d.memory(None), d.memory("확인 불가"), d.secs(float("inf"))), ("확인 불가",) * 4)
+        self.assertIn("확인 불가", d.usage("확인 불가", "확인 불가"))
+        self.assertIn("확인 불가", d.after_speech(None))
+
+    def test_gap_reasons_have_no_jargon(self):
+        for detail, want in (("5.0s 초과", "시간 초과"), ("시간 제한 초과", "시간 초과"), ("깨진 JSON", "답 형식이 맞지 않음"),
+                             ("발언 ID 불일치", "답 형식이 맞지 않음"), ("HTTP 429", "AI 서버 오류 429번"),
+                             ("ConnectionRefusedError", "AI에 연결하지 못함"), ("예상 밖 오류: KeyError", "예상 밖 오류")):
+            self.assertEqual(display.gap_reason(detail), want)
+
+    def test_page_ids_match_view_and_no_jargon(self):
+        page = live.PAGE.read_text(encoding="utf-8")
+        stats = {k: 1 for k in ("lines", "shown", "p50_ms", "p95_ms", "audio_s", "rtf", "gpu_mem_peak_mib", "rule_warns", "rule_p50_ms",
+                                "rule_p95_ms", "ai_warns", "ai_p50_ms", "ai_p95_ms", "ai_gaps", "ai_caps", "ai_stops", "ai_calls",
+                                "ai_max", "ai_pending", "context_calls", "context_max")}
+        stats["context_last"] = {"tick_s": 70, "call_status": "성공", "state_status": "유효", "update_latency_ms": 900.0,
+                                 "prompt_tokens": 494, "completion_tokens": 163}
+        view = display.stats_view(stats)
+        self.assertEqual(view["clast"], "최근 1분 10초 지점 · 성공 · 답까지 0.9초 · AI 사용량: 입력 494 · 출력 163토큰")
+        for k in view:
+            self.assertIn(f'id="{k}"', page)
+        body = re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<(script|style)>.*?</\1>", "", page))
+        for bad in ("p50", "p95", "ms", "MiB", "rtf"):
+            self.assertNotIn(bad, body + " ".join(view.values()))
+
+    def test_file_names_and_units_unchanged(self):  # PR #10 파일과 비교할 수 있게 고정한다
+        self.assertEqual(live.WARN_FIELDS, "mode warn_id kind line_id line_end_s criterion_ids shown_clock_s latency_ms".split())
+        self.assertEqual(live.AI_FIELDS, "mode line_id line_end_s status call_status detail queued_at_s done_at_s queue_wait_ms "
+                                         "judge_rtt_ms criterion_ids prompt_tokens completion_tokens".split())
+        self.assertEqual(live.LINE_FIELDS, "mode idx start_s end_s chars confirmed_at_s played_end_clock_s shown_clock_s latency_ms".split())
+        self.assertEqual((live.RULE, live.AI, live.AI_GAP, live.AI_CAP, live.AI_PASS, live.AI_STOP),
+                         ("규칙", "AI", "AI 공백", "상한 초과", "AI 통과", "정지 취소"))
 
 
 class Server(Base):  # AC-1·AC-3 연결 인터페이스
@@ -345,6 +490,8 @@ class Server(Base):  # AC-1·AC-3 연결 인터페이스
         self.assertAlmostEqual(lat, (3.5 - line["end"]) * 1000, delta=1)
         summary = json.loads(self.req("/api/finish", {"sid": sid})[2])
         self.assertEqual(summary["lines"], 1)
+        self.assertIn("완성된 자막: 1줄 (화면 표시 1줄)", summary["view"])
+        self.assertNotIn("view", json.loads(next(self.out.glob("live-summary-*.json")).read_text(encoding="utf-8")))
         self.assertEqual(len(list(self.out.glob("live-*.csv"))), 4)  # 자막 줄·방송 상태·경고·AI 판정 CSV
 
     def test_bad_requests(self):

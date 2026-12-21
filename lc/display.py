@@ -1,0 +1,146 @@
+"""화면·종료 요약·서버 시작 안내에 보일 쉬운 한국어(LC-21). CSV·JSON의 이름·단위·상태 값은 여기서 바꾸지 않는다."""
+NONE, UNKNOWN = "아직 없음", "확인 불가"
+# 파일의 상태 값 → 화면 표시
+KINDS = {"규칙": "규칙", "AI": "AI", "AI 공백": "AI 답 없음", "상한 초과": "AI 호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
+
+
+def number(v):
+    return isinstance(v, (int, float)) and v == v and abs(v) != float("inf")
+
+
+def secs(ms, expected=False):
+    """밀리초 → '0.4초'. 값이 아직 없으면 '아직 없음', 있어야 하는데(expected) 못 쟀으면 '확인 불가'."""
+    if ms is None:
+        return UNKNOWN if expected else NONE
+    return f"{ms / 1000:.1f}초" if number(ms) else UNKNOWN
+
+
+def after_speech(ms):
+    return f"말한 뒤 {secs(ms)}" if number(ms) else f"말한 뒤 걸린 시간 {UNKNOWN}"
+
+
+def usual_slow(p50, p95, expected=False):
+    if p50 is None:
+        return secs(None, expected)
+    return f"보통 {secs(p50)} · 느릴 때 {secs(p95)}"
+
+
+def speed(rtf):
+    if rtf is None:
+        return NONE
+    if not number(rtf):
+        return UNKNOWN
+    s = round(rtf * 60)
+    if rtf > 1:
+        return f"1분 음성에 {s}초 걸림 · 실시간보다 느림"
+    return f"1분 음성을 약 {s}초에 처리" if s else "1분 음성을 1초 안에 처리"
+
+
+def memory(mib):
+    return f"{mib / 1024:.1f}GB" if number(mib) else UNKNOWN
+
+
+def device(name):
+    if name.startswith("cuda"):
+        return "그래픽카드로 처리"
+    return "CPU로 처리, 느릴 수 있음" if name.startswith("cpu") else f"{name} 처리"
+
+
+def settings(max_buffer, min_silence, hint):
+    return f"{min_silence:g}초 쉬거나 {max_buffer:g}초가 차면 자막 확정 · 단어 힌트 {hint}"
+
+
+def duration(sec):
+    m, s = divmod(round(sec), 60)
+    return f"{m}분 {s}초" if m else f"{s}초"
+
+
+def usage(prompt, completion):
+    ok = number(prompt) and number(completion)
+    return f"AI 사용량: 입력 {prompt} · 출력 {completion}토큰" if ok else f"AI 사용량: {UNKNOWN}"
+
+
+def gap_reason(detail):
+    """파일의 detail(기술 용어) → 화면에 보일 이유."""
+    if detail.startswith("예상 밖 오류"):
+        return "예상 밖 오류"
+    if "초과" in detail:
+        return "시간 초과"
+    if detail.startswith("HTTP"):
+        return f"AI 서버 오류 {detail[5:]}번"
+    if any(k in detail for k in ("JSON", "형식", "불일치", "목록에 없는")):
+        return "답 형식이 맞지 않음"
+    return "AI에 연결하지 못함"
+
+
+def warn_text(kind, line_id, ids=(), names=None, words=(), reason="", explanation=""):
+    parts = [f"[{KINDS[kind]}] {line_id}번 자막" + (f" ({gap_reason(reason)})" if reason else "")]
+    if ids:
+        parts.append(", ".join(f"{(names or {}).get(i, '기준')} ({i})" for i in ids))
+    if words:
+        parts.append("걸린 단어: " + ", ".join(words))
+    if explanation:
+        parts.append(explanation)
+    return " · ".join(parts)
+
+
+def state_text(tick_s, s):
+    v = lambda k: s.get(k) or "없음"
+    return (f"{duration(tick_s)} 지점 · 상품: {v('current_product')} / {s['summary']} / "
+            f"가격 {v('price')} · 용량 {v('volume')} · 구성 {v('bundle')}")
+
+
+def stats_view(s):
+    """Session.stats() → {페이지 요소 id: 글자}."""
+    c = s["context_last"]
+    last = ""
+    if c:
+        state = "" if c["state_status"] == "유효" else f" ({c['state_status']})"
+        last = (f"최근 {duration(c['tick_s'])} 지점 · {c['call_status']}{state} · 답까지 {secs(c['update_latency_ms'], True)} · "
+                + usage(c["prompt_tokens"], c["completion_tokens"]))
+    return {"lines": f"{s['lines']}줄 (화면 표시 {s['shown']}줄)", "sub_lat": usual_slow(s["p50_ms"], s["p95_ms"]),
+            "audio_s": duration(s["audio_s"]), "speed": speed(s["rtf"]), "gpu": memory(s["gpu_mem_peak_mib"]),
+            "rule_n": f"{s['rule_warns']}건", "rule_lat": usual_slow(s["rule_p50_ms"], s["rule_p95_ms"]),
+            "ai_n": f"{s['ai_warns']}건", "ai_lat": usual_slow(s["ai_p50_ms"], s["ai_p95_ms"]),
+            "gap_n": f"{s['ai_gaps']}줄", "cap_n": f"{s['ai_caps']}줄", "stop_n": f"{s['ai_stops']}줄",
+            "ai_calls": f"{s['ai_calls']}회 (최대 {s['ai_max']}회)", "ai_pending": f"{s['ai_pending']}줄",
+            "calls": f"{s['context_calls']}회 (최대 {s['context_max']}회)", "clast": last}
+
+
+def summary_view(s):
+    """요약 JSON → 종료 요약 목록(한국어 문장)."""
+    w, st, c = s["warnings"], s["settings"], s["context"]
+
+    def warned(name, d):
+        rate = f" (1분에 {d['per_min']}건)" if d["count"] else ""
+        lat = d["latency_ms"]
+        return f"{name} {d['count']}건{rate}" + (f" · 말한 뒤 {usual_slow(lat['p50'], lat['p95'], True)}" if d["count"] else "")
+
+    def tokens(t):
+        return usage(t["prompt"], t["completion"]) if isinstance(t, dict) else usage(None, None)
+
+    reasons = {}
+    for d, n in w["ai_gap"]["reasons"].items():
+        reasons[gap_reason(d)] = reasons.get(gap_reason(d), 0) + n
+    out = [
+        f"처리 방식: {device(s['device'])}",
+        f"재생한 음성: {duration(s['audio_s'])}",
+        f"완성된 자막: {s['lines']}줄 (화면 표시 {s['lines_shown']}줄)",
+        f"말한 뒤 자막까지: {usual_slow(s['latency_ms']['p50'], s['latency_ms']['p95'], s['lines'] > 0)}",
+        f"처리 속도: {speed(s['rtf'])}",
+        f"그래픽카드 메모리 최대: {memory(s['gpu_mem_peak_mib'])}",
+        f"자막 설정: {settings(st['max_buffer_s'], st['min_silence_s'], st['hint'])}",
+        warned("규칙 경고", w["rule"]),
+        warned("AI 경고", w["ai"]),
+        f"AI 답 없음: {w['ai_gap']['count']}줄" + (" (" + ", ".join(f"{k} {n}줄" for k, n in reasons.items()) + ")" if reasons else ""),
+        f"AI 호출 한도 도달: {w['ai_cap_lines']}줄",
+        f"정지해서 판정 안 함: {w['ai_stop_lines']}줄",
+        f"AI 호출: {w['ai_calls']}회 (최대 {w['ai_max_calls']}회, 동시에 {w['ai_parallel']}건까지)",
+    ]
+    if w["ai_calls"]:
+        rtt = w["judge_rtt_ms"]
+        out += [f"AI가 한 번 답하는 시간: {usual_slow(rtt['p50'], rtt['p95'], True)}", tokens(w["tokens"])]
+    if c["calls"]:
+        u = c["update_latency_ms"]
+        out.append(f"방송 상태: 호출 {c['calls']}회 (최대 {c['max_calls']}회) · 답까지 {usual_slow(u['p50'], u['p95'], True)} · {tokens(c['tokens'])}")
+    return out + ["경고는 검토 후보이며 법적 위반 판정이 아닙니다."]
