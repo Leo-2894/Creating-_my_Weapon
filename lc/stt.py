@@ -70,6 +70,10 @@ class MockEngine:
     def vad(self, t0, t1):
         return [(max(s, t0), min(e, t1)) for s, e in self.speech if e > t0 and s < t1]
 
+    def transcribe_words(self, t0, t1):
+        self.clock.advance(self.cost * (t1 - t0))
+        return [w for w in self.words(0.0, self.duration) if w[1] > t0 and w[0] < t1]
+
     def transcribe(self, t0, t1):
         self.clock.advance(self.cost * (t1 - t0))  # 받아쓰기 계산 시간 흉내
         # 강제 받아쓰기로 잘린 발화는 잘린 부분만 받아 적는다
@@ -146,6 +150,12 @@ class WhisperEngine:
         segs, _ = self.model.transcribe(self.audio[int(t0 * SR): int(t1 * SR)], language="ko",
                                         beam_size=1, condition_on_previous_text=False, hotwords=self.hotwords)
         return [(t0 + s.start, t0 + s.end, s.text.strip()) for s in segs]
+
+    def transcribe_words(self, t0, t1):
+        """transcribe와 같은 설정에 단어 시각만 더한다(겹쳐 자르기 LC-30)."""
+        segs, _ = self.model.transcribe(self.audio[int(t0 * SR): int(t1 * SR)], language="ko", beam_size=1,
+                                        condition_on_previous_text=False, hotwords=self.hotwords, word_timestamps=True)
+        return [(t0 + w.start, t0 + w.end, w.word) for seg in segs for w in (seg.words or [])]
 
 
 def sentences_from_words(words, enders=".?!。"):

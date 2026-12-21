@@ -17,7 +17,7 @@ python -m unittest discover -s tests               # 자동 테스트(모델 호
 ## 모의·실제 모드
 
 - 모의(`mock`): 기준 목록의 `mock_keywords` 포함 여부로 판정한다. CSV `mode` 열과 로그에 `모의`로 표시된다. 부정·인용 문장도 걸리는 단순 모의다.
-- 실제(`real`): 로컬 Ollama 서버(`http://localhost:11434`)를 거쳐 `gpt-oss:120b-cloud`를 부른다. 실행 전에 Ollama 실행과 로그인이 필요하다. 추론 수준은 `think: low`로 고정했다.
+- 실제(`real`): 로컬 Ollama 서버(`http://127.0.0.1:11434`)를 거쳐 `gpt-oss:120b-cloud`를 부른다. 실행 전에 Ollama 실행과 로그인이 필요하다. 추론 수준은 `think: low`로 고정했다. 주소에 `localhost`를 쓰면 이 PC(Windows)에서는 접속할 때마다 약 2초가 더 걸려 숫자 주소를 쓴다(LC-29).
 
 ## 과금·외부 전송
 
@@ -89,7 +89,7 @@ python -m unittest discover -s tests
 - 말 끝 시각은 VAD 추정값이다. 무음 판정 대기(0.5초)가 지연에 포함된다.
 - 모의 모드의 지연·처리 속도는 흉내 낸 값이다. 실제 측정은 실제 모드 결과만 쓴다.
 
-# STT 확정 방식·자막 정확도 비교 (LC-10~LC-12)
+# STT 확정 방식·자막 정확도 비교 (LC-10~LC-12, LC-30)
 
 같은 녹음 구간을 강제 받아쓰기 버퍼·무음 기준 조합마다 실제 시간 속도로 다시 돌려, 문장 단위 지연과 자막 정확도를 한 표로 비교한다. 문맥 파악은 호출하지 않는다(Ollama 0회). 범위는 [제품 명세](docs/product/spec.md) 버전 3이다. 설치는 위 측정기와 같다.
 
@@ -100,11 +100,12 @@ python -m lc.compare --mode mock                                                
 .venv/Scripts/python -m lc.compare --mode real --audio <mp3> --draft --ref-start 120  # 1. 정답 자막 초안(약 30초)
 .venv/Scripts/python -m lc.compare --mode real --audio <mp3>                          # 2. 조합 비교(약 80분, 정확도 확인 불가)
 .venv/Scripts/python -m lc.compare --mode real --audio <mp3> --ref <작업 폴더>/reference.txt --words <작업 폴더>/words.txt --hint  # 3. 정확도·힌트 비교(약 10분)
+.venv/Scripts/python -m lc.compare --mode real --audio <mp3> --buffers 2,3 --silences 0.3 --overlap 3:1 --ref <정답> --words <단어 목록>  # 겹쳐 자르기 비교(약 30분)
 ```
 
 - 실행 시간: 조합마다 측정 구간 길이만큼 걸린다(실제 시간 속도라 줄일 수 없다). 기본 조합 8개(버퍼 2·3·5·10초 × 무음 0.3·0.5초) × 10분 ≈ 80분, 힌트 비교 1회 ≈ 10분. 긴 실행은 백그라운드로 돌린다.
 - 조합별 자막은 작업 폴더(`--work-dir`, 기본 `~/.lc-private/compare/<mode>`, 저장소 밖)에 저장된다. 같은 명령을 다시 돌리면 끝난 조합은 다시 실행하지 않는다. 그래서 3단계는 정확도만 다시 계산하고 힌트 조합 하나만 새로 돈다. 다른 녹음·구간·모델로 바꾸면 작업 폴더를 바꾸거나 비운다(다르면 실행을 멈춘다).
-- 인자: `--buffers 2,3,5,10`, `--silences 0.3,0.5`, `--start`·`--duration`, `--ref-start`·`--ref-len`(정답 자막 구간, 측정 구간 기준 초, 기본 120초부터 120초), `--ref`, `--words`, `--hint`.
+- 인자: `--buffers 2,3,5,10`, `--silences 0.3,0.5`, `--overlap 3:1`(버퍼:겹침 초), `--start`·`--duration`, `--ref-start`·`--ref-len`(정답 자막 구간, 측정 구간 기준 초, 기본 120초부터 120초), `--ref`, `--words`, `--hint`.
 
 ## 정답 자막과 단어 목록
 
@@ -119,6 +120,16 @@ python -m lc.compare --mode mock                                                
 - 단어 인식률: 단어마다 min(정답 등장 수, 자막 등장 수)의 합 ÷ 정답 등장 수의 합.
 - 가장 나은 설정: 문장 단위 p95가 가장 낮은 조합(같으면 p50, 그다음 CER). 단어 힌트(`hotwords`)는 이 설정에서 켜고 끈 결과를 비교한다.
 - 결과: `results/compare-<실행>.csv`, `results/compare-summary-<실행>.json`(git 제외). 수치만 있고 원문은 없다.
+
+## 겹쳐 자르기 (LC-30)
+
+`--overlap 3:1`은 3초로 자르고 앞 조각과 1초를 겹치는 조합을 표에 더한다. 말이 이어지면 새 자막은 2초마다 나온다. 합치는 코드는 `lc/overlap.py`다.
+
+- **겹치는 때:** 말이 끊기지 않아 강제로 자를 때만 겹친다. 무음에서 닫힌 조각은 말이 잘리지 않으므로 겹치지 않는다.
+- **경계의 단어:** 조각의 마지막 0.5초에 든 단어는 잘렸을 수 있어 바로 내지 않고, 다음 조각이 온전하게 들은 것을 쓴다. 그래서 그 단어는 약 2초 뒤 자막에 나온다. 이어지는 말이 없으면 바로 낸다.
+- **한 번만 남기기:** 두 조각이 같은 단어의 시각을 다르게 적을 수 있다. 시각만으로 가르지 않고, 겹친 부분을 글자끼리 맞춰 이미 낸 글자 다음부터 잇는다. 시각은 어느 글자끼리 짝인지 고를 때와 짝이 없을 때 쓴다.
+- **표에 더해지는 열:** `overlap_s`(겹침), `repeated_words`(이어진 두 자막의 이음매에서 되풀이된 단어 수. 원래 두 번 한 말도 세는 의심 수), `overlap_dropped_words`(겹쳐서 다시 들려 뺀 단어 수).
+- **한계:** 같은 말을 이어서 두 번 하고 시각도 크게 흔들리면 한 번으로 합칠 수 있다. 조각의 처음에서 잘린 단어를 다른 글자로 듣고 다음 단어와 붙여 적으면 몇 글자가 남을 수 있다.
 
 ## 제한
 

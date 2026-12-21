@@ -1,0 +1,4 @@
+﻿mode,setting,max_buffer_s,min_silence_s,hint,sentences,sentence_missed,sentence_p50_ms,sentence_p95_ms,utterances,utterance_missed,utterance_p95_ms,hallucination_suspect,rtf,gpu_mem_peak_mib,gpu_mem_baseline_mib,cer,word_hits,word_total,word_recall,ref_chars,hyp_chars,overlap_s,repeated_words,overlap_dropped_words
+실제,buf2-sil0.3,2.0,0.3,끔,134,2,1130.9,2071.4,26,0,2588.1,0,0.106,4662,4073,0.2583,20,29,0.6897,755,639,0.0,7,0
+실제,buf3-sil0.3,3.0,0.3,끔,134,0,1716.2,3026.1,26,0,3424.2,0,0.073,4894,4308,0.2146,21,29,0.7241,755,659,0.0,11,0
+실제,buf3-sil0.3-ov1,3.0,0.3,끔,134,2,1727.1,3046.0,26,0,3488.4,0,0.108,4633,4448,0.1656,20,29,0.6897,755,668,1.0,1,251
