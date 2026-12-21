@@ -414,6 +414,24 @@ class MockRun(unittest.TestCase):  # AC-4·AC-5·AC-6 흐름
             with self.assertRaises(SystemExit):
                 quiet(accuracy.main, ["--mode", "real", "--step", "judge", "--base", d])
 
+    def test_script_voice_is_shown(self):
+        with tempfile.TemporaryDirectory() as d:
+            for file, want in (("컴퓨터음성-1.wav", accuracy.TTS_VOICE), ("내 녹음.wav", accuracy.OWN_VOICE)):
+                p = Path(d, file)
+                p.write_bytes(b"0")
+                m = accuracy.load_material(Path(d), accuracy.SCRIPT, 180)
+                self.assertEqual(m["voice"], want)
+                self.assertIn(f"음성: {want}", accuracy.describe(accuracy.SCRIPT, m))
+                p.unlink()
+            quiet(accuracy.main, ["--mode", "mock", "--step", "stt", "--base", f"{d}/b", "--out", f"{d}/o"])
+            meta = Path(d, "b", "work", accuracy.SCRIPT, "meta.json")
+            meta.write_text(json.dumps({**json.loads(meta.read_text(encoding="utf-8")), "voice": accuracy.TTS_VOICE}), encoding="utf-8")
+            summary, text = quiet(accuracy.main, ["--mode", "mock", "--step", "report", "--base", f"{d}/b", "--out", f"{d}/o"])
+            self.assertEqual(summary["truth"][accuracy.SCRIPT]["voice"], accuracy.TTS_VOICE)  # 지금 폴더가 아니라 자막을 만들 때의 음성
+            self.assertIn("대본 수치는 컴퓨터 음성으로 잰 값이다", text)
+            self.assertIn("| 대본(컴퓨터 음성) | 2초 |", text)
+            self.assertIn("| 대본 | 대본 원문 |", text)
+
     def test_gitignore_covers_outputs(self):
         root = Path(__file__).resolve().parent.parent
         for path in ("results/accuracy-stt-real-1.csv", "results/accuracy-real-1.md"):

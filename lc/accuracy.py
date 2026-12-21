@@ -30,6 +30,7 @@ CALL_CAP = 700
 REC1, REC2, SCRIPT = "녹음1", "녹음2", "대본"
 MATERIALS = (REC1, REC2, SCRIPT)
 AUDIO = {".mp3", ".wav", ".m4a", ".mp4", ".webm", ".ogg", ".flac", ".aac"}
+TTS_NAME, TTS_VOICE, OWN_VOICE = "컴퓨터음성", "컴퓨터 음성", "직접 녹음"  # 대본 음성 파일 이름이 TTS_NAME으로 시작하면 컴퓨터 음성이다
 NOW, THREE = "2초", "3초"
 FAST = (2.0, 0.3)
 METHODS = {NOW: [FAST], THREE: [(3.0, 0.3)], "5초": [(5.0, 0.5)], "10초": [(10.0, 0.5)],
@@ -72,8 +73,10 @@ def load_material(folder, name, limit):
     if words_p.is_file():
         m["words"] = [w.strip() for w in truth.decode(words_p.read_bytes()).splitlines() if w.strip() and not w.startswith("#")] or None
     if name == SCRIPT:
-        m["truths"], m["duration"] = read_script(), 3600.0
-        return m if audio else None
+        if not audio:
+            return None
+        m["truths"], m["duration"], m["voice"] = read_script(), 3600.0, TTS_VOICE if audio.name.startswith(TTS_NAME) else OWN_VOICE
+        return m
     table = only([p for p in files if p.suffix.lower() in (".csv", ".txt", ".ods", ".xlsx") and p != words_p], "정답")
     if not audio or not table:
         return None
@@ -92,7 +95,7 @@ def describe(name, m):
     words = f"중요 단어 {len(m['words'])}개" if m["words"] else "중요 단어 목록 없음(확인 불가)"
     if name == SCRIPT:
         v = sum(t["label"] == truth.VIOLATION for t in m["truths"])
-        return f"[{name}] 문장 {len(m['truths'])}개(위반 {v}, 정상 {len(m['truths']) - v}) · {words}"
+        return f"[{name}] 문장 {len(m['truths'])}개(위반 {v}, 정상 {len(m['truths']) - v}) · 음성: {m['voice']} · {words}"
     c = truth.counts(m["truths"])
     out = (f"[{name}] {m['duration']:.0f}초, {c['rows']}행 · 대사: 채점 {c['text_scored']}, 미채점 {c['text_blank']} · "
            f"위반 여부: 위반 {c['violation']}행(연속한 행을 묶으면 {len(truth.violations(m['truths'], True))}건), 정상 {c['normal']}, 애매(제외) {c['unsure']}, 미채점 {c['blank']}, 잘못된 값 {c['invalid']} · {words}")
@@ -145,7 +148,7 @@ def mock_material(name):
     script = read_script()
     part = {REC1: script[:20], REC2: script[20:], SCRIPT: script}[name]
     talk, duration = mock_talk(part)
-    m = {"name": name, "audio": None, "words": ["크림", "세럼"], "cut": 0, "duration": duration, "talk": talk, "truths": script}
+    m = {"name": name, "audio": None, "words": ["크림", "세럼"], "cut": 0, "duration": duration, "talk": talk, "truths": script, "voice": "모의 음성"}
     if name != SCRIPT:
         buf = io.StringIO(newline="")
         w = csv.writer(buf)
@@ -192,7 +195,7 @@ def stt_step(base, materials, args, real):
             continue
         work = base / "work" / name
         work.mkdir(parents=True, exist_ok=True)
-        meta = {"duration": round(m["duration"], 1), "audio_bytes": m["audio"].stat().st_size if real else None}
+        meta = {"duration": round(m["duration"], 1), "audio_bytes": m["audio"].stat().st_size if real else None, "voice": m.get("voice")}
         meta_p = work / "meta.json"
         if meta_p.exists() and json.loads(meta_p.read_text(encoding="utf-8")) != meta:
             raise SystemExit(f"[{name}] 저장된 자막이 다른 음성이나 길이로 만들어졌다. {work} 폴더를 다른 이름으로 옮긴 뒤 다시 돌린다")
@@ -450,7 +453,8 @@ def sec(ms):
     return f"{ms / 1000:.1f}초" if isinstance(ms, (int, float)) else UNKNOWN
 
 
-def table(stt_out, judged, result, choice, notes):
+def table(stt_out, judged, result, choice, notes, voice):
+    label = lambda r: f"{SCRIPT}({voice})" if r["material"] == SCRIPT and r.get("source") != SRC_TEXT else r["material"]
     out = ["# 정확도 시험 결과", "", *[f"- {n}" for n in notes], "", "## 자막 방식 비교", "",
            "| 자료 | 방식 | 100글자당 틀린 글자 | 중요 단어 | 빠진 문장 | 지어낸 자막 의심 | 첫 자막 보통 / 느릴 때 | 정밀 자막 보통 / 느릴 때 | 1분 음성 처리 | 그래픽카드 메모리 최대 |",
            "|---|---|---|---|---|---|---|---|---|---|"]
@@ -459,7 +463,7 @@ def table(stt_out, judged, result, choice, notes):
         words = f"{r['word_total']}개 중 {r['word_hits']}개" if r["word_hits"] != UNKNOWN else UNKNOWN
         late = f"{sec(r['precise_p50_ms'])} / {sec(r['precise_p95_ms'])}" if r["precise_p50_ms"] != "" else "-"
         gpu = f"{r['gpu_peak_mib'] / 1024:.1f}GB" if r["gpu_peak_mib"] != UNKNOWN else UNKNOWN
-        out.append(f"| {r['material']} | {r['method']} | {cer} | {words} | {r['missed']}/{r['sentences']} | {r['ghosts']} | "
+        out.append(f"| {label(r)} | {r['method']} | {cer} | {words} | {r['missed']}/{r['sentences']} | {r['ghosts']} | "
                    f"{sec(r['p50_ms'])} / {sec(r['p95_ms'])} | {late} | {r['rtf'] * 60:.0f}초 | {gpu} |")
     out += ["", "이중 방식의 글자·단어·빠진 문장·지어낸 자막은 나중에 뜨는 정밀 자막 기준이다. 느릴 때는 100번 중 95번이 이 시간 안이라는 뜻이다.",
             "", "## 판정 비교", "",
@@ -467,7 +471,7 @@ def table(stt_out, judged, result, choice, notes):
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in judged:
         missed, strict = (r[k] if isinstance(r[k], str) else f"{r[k]}/{r['violations']}" for k in ("missed", "missed_strict"))
-        out.append(f"| {r['material']} | {r['source']} | {r['unit']} | {r['judge']} | {missed} | {strict} | {r['missed_no_answer']} | "
+        out.append(f"| {label(r)} | {r['source']} | {r['unit']} | {r['judge']} | {missed} | {strict} | {r['missed_no_answer']} | "
                    f"{r['false_alarms']} | {r['false_no_truth']} | {r['excluded_warnings']} | {r['mixed_warnings']} | {r['warnings']} | {r['no_answer']} |")
     out += ["", "걸친 경고는 한 줄이 위반과 정상에 함께 걸친 경고다. '제외'는 이런 경고를 빼고 센 값이고, '그중 답 없음'은 '포함' 기준이다. "
             "녹음은 연속한 위반 행을 1건으로 묶는다.", "", "## 이중 자막 선택 기준", "", "| 기준 | " + " | ".join(result) + " |", "|---" * (len(result) + 1) + "|"]
@@ -484,7 +488,13 @@ def report(base, materials, out_dir, mode, criteria, ledger):
     judged, calls = judge_rows(base, materials, groups, dual, criteria, label)
     result = checks(rows, judged, dual)
     choice = recommend(rows, result)
-    notes, truth_counts = [f"{label} 실행"], {}
+    notes, truth_counts, voice = [f"{label} 실행"], {}, None
+    meta_p = base / "work" / SCRIPT / "meta.json"
+    if materials[SCRIPT]:  # 음성을 바꾼 뒤 표만 다시 만들어도, 자막을 만들 때 쓴 음성을 적는다
+        voice = json.loads(meta_p.read_text(encoding="utf-8"))["voice"] if meta_p.exists() else materials[SCRIPT]["voice"]
+        materials = {**materials, SCRIPT: {**materials[SCRIPT], "voice": voice}}
+        if voice == TTS_VOICE:
+            notes.append("대본 수치는 컴퓨터 음성으로 잰 값이다. 사람이 말하는 것보다 또렷해 놓친 위반이 적게 나올 수 있다")
     for name, m in materials.items():
         notes.append(describe(name, m).splitlines()[0])
         if m is None:
@@ -492,7 +502,7 @@ def report(base, materials, out_dir, mode, criteria, ledger):
         lost = timed_truths(base, name, m)[1] if name == SCRIPT and (base / "work" / name / "words.jsonl").exists() else []
         if lost:
             notes.append(f"[{name}] 음성에서 찾지 못해 채점에서 뺀 문장: {len(lost)}개")
-        truth_counts[name] = ({"sentences": len(m["truths"]), "not_found": len(lost)} if name == SCRIPT else
+        truth_counts[name] = ({"voice": voice, "sentences": len(m["truths"]), "not_found": len(lost)} if name == SCRIPT else
                               {**truth.counts(m["truths"]), "violation_groups": len(truth.violations(m["truths"], True)), "over_limit": m["cut"]})
     used = len(ledger.keys()) if ledger else 0
     notes += [f"정밀 자막 판정에 쓴 방식: {dual or '없음'}", f"실제 Ollama 누적 호출: {used}회(상한 {CALL_CAP}회)"]
@@ -509,7 +519,7 @@ def report(base, materials, out_dir, mode, criteria, ledger):
     write_csv(out_dir / f"accuracy-judge-{ts}.csv", JUDGE_FIELDS, judged)
     write_csv(out_dir / f"accuracy-calls-{ts}.csv", CALL_FIELDS, calls)
     (out_dir / f"accuracy-summary-{ts}.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    text = table(rows, judged, result, choice, notes)
+    text = table(rows, judged, result, choice, notes, voice)
     (out_dir / f"accuracy-{ts}.md").write_text(text, encoding="utf-8")
     print(text)
     print(f"결과 파일: {out_dir / f'accuracy-*{ts}.*'}")
