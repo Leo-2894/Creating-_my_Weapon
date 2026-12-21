@@ -23,8 +23,9 @@ class OllamaClient:
     """로컬 Ollama 서버를 거쳐 Ollama Cloud 모델을 부른다. 발언 텍스트가 외부(ollama.com)로 전송되고 과금 대상일 수 있다."""
 
     label = "실제"
+    # localhost로 두면 Windows가 IPv6(::1)를 먼저 시도해 접속마다 약 2초가 더 걸린다
 
-    def __init__(self, model="gpt-oss:120b-cloud", host="http://localhost:11434", timeout=60.0):
+    def __init__(self, model="gpt-oss:120b-cloud", host="http://127.0.0.1:11434", timeout=60.0):
         self.model, self.host, self.timeout = model, host.rstrip("/"), timeout
 
     def complete(self, prompt, utterance):

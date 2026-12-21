@@ -1,9 +1,10 @@
-"""STT 확정 방식·자막 정확도 비교(LC-10~LC-12). 문맥 파악은 호출하지 않는다(Ollama 0회).
+"""STT 확정 방식·자막 정확도 비교(LC-10~LC-12, LC-30). 문맥 파악은 호출하지 않는다(Ollama 0회).
 
     python -m lc.compare --mode mock
     .venv/Scripts/python -m lc.compare --mode real --audio <mp3> --draft --ref-start 120     # 정답 자막 초안
     .venv/Scripts/python -m lc.compare --mode real --audio <mp3>                             # 조합 비교(정확도 확인 불가)
     .venv/Scripts/python -m lc.compare --mode real --audio <mp3> --ref <고친 정답> --words <단어 목록> --hint
+    .venv/Scripts/python -m lc.compare --mode real --audio <mp3> --buffers 2,3 --silences 0.3 --overlap 3:1   # 겹쳐 자르기
 
 조합별 자막은 --work-dir(기본 저장소 밖 ~/.lc-private/compare)에 저장되고, 같은 명령을 다시 돌리면 끝난 조합은
 다시 실행하지 않고 저장분을 읽는다(정답 자막이 나중에 준비돼도 정확도만 다시 계산). CSV·요약에는 수치만 쓴다.
@@ -22,7 +23,8 @@ from .runner import UNKNOWN, percentile
 FIELDS = ["mode", "setting", "max_buffer_s", "min_silence_s", "hint", "sentences", "sentence_missed",
           "sentence_p50_ms", "sentence_p95_ms", "utterances", "utterance_missed", "utterance_p95_ms",
           "hallucination_suspect", "rtf", "gpu_mem_peak_mib", "gpu_mem_baseline_mib",
-          "cer", "word_hits", "word_total", "word_recall", "ref_chars", "hyp_chars"]
+          "cer", "word_hits", "word_total", "word_recall", "ref_chars", "hyp_chars",
+          "overlap_s", "repeated_words", "overlap_dropped_words"]
 
 
 def normalize(text):
@@ -61,8 +63,9 @@ def window_text(subs, t0, t1):
     return "".join(x["text"] for x in sorted(subs, key=lambda x: x["start"]) if t0 <= (x["start"] + x["end"]) / 2 <= t1)
 
 
-def run_setting(engine, duration, sentences, max_buffer, min_silence, real):
+def run_setting(engine, duration, sentences, max_buffer, min_silence, real, overlap_s=0.0):
     """한 조합을 측정 구간 전체에 실제 시간 속도로 돌린다. 반환: (수치 행, 확정 자막)."""
+    from . import overlap  # overlap이 이 파일의 normalize를 쓰므로 여기서 불러온다
     engine.set_min_silence(min_silence)
     utterances = engine.vad(0.0, duration)
     clock = stt.RealClock() if real else stt.VirtualClock()
@@ -70,7 +73,10 @@ def run_setting(engine, duration, sentences, max_buffer, min_silence, real):
         engine.clock = clock
     subs = []
     with stt.GpuMemPeak() if real else _NoGpu() as gpu:
-        busy = stt.stream(engine, duration, clock, subs, min_silence=min_silence, max_buffer=max_buffer)
+        if overlap_s:
+            busy, dropped = overlap.stream(engine, duration, clock, subs, min_silence=min_silence, max_buffer=max_buffer, overlap=overlap_s)
+        else:
+            busy, dropped = stt.stream(engine, duration, clock, subs, min_silence=min_silence, max_buffer=max_buffer), 0
     utt_rows, ghosts = stt.match(utterances, subs)
     sent_rows, _ = stt.match([(s, e) for s, e, _ in sentences], subs)
     sl, ul = [r["latency_s"] for r in sent_rows], [r["latency_s"] for r in utt_rows]
@@ -83,6 +89,7 @@ def run_setting(engine, duration, sentences, max_buffer, min_silence, real):
         "rtf": round(busy / duration, 3) if duration else None,
         "gpu_mem_peak_mib": gpu.peak if gpu.peak is not None else UNKNOWN,
         "gpu_mem_baseline_mib": gpu.baseline if gpu.baseline is not None else UNKNOWN,
+        "overlap_s": overlap_s, "repeated_words": overlap.repeated_words(subs), "overlap_dropped_words": dropped,
         "_p95_s": percentile(sl, 95), "_p50_s": percentile(sl, 50),
     }
     return row, subs
@@ -116,6 +123,14 @@ def write_jsonl(p, rows):
     p.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
 
 
+def buffer_overlap(text):
+    """'3:1' → (3.0, 1.0): 버퍼 길이와 겹침(초)."""
+    buf, ov = (float(x) for x in text.split(":"))
+    if not 0 < ov < buf:
+        raise ValueError("겹침은 0보다 크고 버퍼보다 짧아야 한다")
+    return buf, ov
+
+
 def floats(text):
     return [float(x) for x in text.split(",") if x.strip()]
 
@@ -128,6 +143,7 @@ def main(argv=None):
     ap.add_argument("--duration", type=float, help="측정 구간 길이(초). 기본: 실제 600, 모의 60")
     ap.add_argument("--buffers", type=floats, default=[2.0, 3.0, 5.0, 10.0], help="강제 받아쓰기 버퍼 목록(초, 쉼표)")
     ap.add_argument("--silences", type=floats, default=[0.3, 0.5], help="무음 기준 목록(초, 쉼표)")
+    ap.add_argument("--overlap", type=buffer_overlap, help="겹쳐 자르기 조합을 더한다. 버퍼:겹침(초), 예 3:1")
     ap.add_argument("--draft", action="store_true", help="정답 자막 초안(reference.txt)만 만들고 끝낸다")
     ap.add_argument("--ref-start", type=float, default=120.0, help="정답 자막 2분 구간 시작(측정 구간 기준 초)")
     ap.add_argument("--ref-len", type=float, default=120.0)
@@ -191,8 +207,8 @@ def main(argv=None):
     if args.words and Path(args.words).exists():
         words = [w.strip() for w in Path(args.words).read_text(encoding="utf-8").splitlines() if w.strip()]
 
-    def measure(buf, sil, hint):
-        key = f"buf{buf:g}-sil{sil:g}" + ("-hint" if hint else "")
+    def measure(buf, sil, hint, ov=0.0):
+        key = f"buf{buf:g}-sil{sil:g}" + (f"-ov{ov:g}" if ov else "") + ("-hint" if hint else "")
         row_p, subs_p = work / "runs" / f"{key}.json", work / "runs" / f"{key}.jsonl"
         if row_p.exists() and subs_p.exists():
             row, subs = json.loads(row_p.read_text(encoding="utf-8")), read_jsonl(subs_p)
@@ -200,7 +216,7 @@ def main(argv=None):
         else:
             print(f"[{key}] 실행 중(약 {duration / 60:.0f}분)" if real else f"[{key}] 모의 실행")
             engine.hotwords = " ".join(words) if hint else None
-            row, subs = run_setting(engine, duration, sentences, buf, sil, real)
+            row, subs = run_setting(engine, duration, sentences, buf, sil, real, ov)
             engine.hotwords = None
             row_p.write_text(json.dumps(row), encoding="utf-8")
             write_jsonl(subs_p, subs)
@@ -210,8 +226,10 @@ def main(argv=None):
         return row
 
     rows = [measure(b, s, False) for s in args.silences for b in args.buffers]
+    if args.overlap:
+        rows += [measure(args.overlap[0], s, False, args.overlap[1]) for s in args.silences]
     best = best_of(rows)
-    hint_row = measure(best["max_buffer_s"], best["min_silence_s"], True) if args.hint and words else None
+    hint_row = measure(best["max_buffer_s"], best["min_silence_s"], True, best.get("overlap_s", 0.0)) if args.hint and words else None
 
     ts = f"{args.mode}-{dt.datetime.now():%Y%m%d-%H%M%S}"
     out = Path(args.out)

@@ -1,0 +1,3 @@
+﻿when,host,source,audio_s,lines,max_buffer_s,min_silence_s,ai_parallel,ai_time_limit_s,ai_calls,ai_warns,ai_p50_ms,ai_p95_ms,ai_no_answer,judge_rtt_p50_ms,judge_rtt_p95_ms,rule_p50_ms,rule_p95_ms,line_p50_ms,line_p95_ms
+전,localhost,real-par-syn,101.9,40,2.0,0.3,3,5.0,40,17,3496.0,4436.0,0,2931.7,3217.0,372.0,724.0,528.0,1280.0
+후,127.0.0.1,real-loopback-after,101.9,41,2.0,0.3,3,5.0,41,15,1296.0,3972.0,0,853.7,1666.8,408.0,716.0,548.0,1364.0
