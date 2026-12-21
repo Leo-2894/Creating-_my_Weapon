@@ -38,12 +38,14 @@ DUAL = [k for k, v in METHODS.items() if len(v) == 2]
 SRC_FAST, SRC_PRECISE, SRC_TEXT = "빠른 자막", "정밀 자막", "대본 원문"
 ONE, CONTEXT = "한 줄", "한 줄+앞 10초"
 CONTEXT_S = 10.0
+SKIP_FILE = "precise-skipped"  # 있으면 호출 상한 때문에 실제 녹음의 정밀 자막 판정을 뺀 실행이다
 RULE, AI = "규칙", "AI"
+SKIPPED = "측정 안 함"
 WARN, PASS, GAP = "경고", "통과", "답 없음"
 STT_FIELDS = ["mode", "material", "method", "audio_s", "wrong_chars", "ref_chars", "cer", "word_hits", "word_total", "sentences", "missed",
               "ghosts", "p50_ms", "p95_ms", "precise_p50_ms", "precise_p95_ms", "fast_wrong_chars", "fast_missed", "rtf",
               "gpu_peak_mib", "gpu_baseline_mib"]
-JUDGE_FIELDS = ["mode", "material", "source", "unit", "judge", "lines", "violations", "missed", "missed_no_answer", "normals", "warnings",
+JUDGE_FIELDS = ["mode", "material", "source", "unit", "judge", "lines", "violation_rows", "violations", "missed", "missed_strict", "missed_no_answer", "normals", "warnings",
                 "false_alarms", "false_no_truth", "excluded_warnings", "mixed_warnings", "no_answer"]
 CALL_FIELDS = ["mode", "material", "source", "unit", "line", "result", "call_status", "rtt_ms", "prompt_tokens", "completion_tokens"]
 
@@ -66,16 +68,16 @@ def load_material(folder, name, limit):
     files = [p for p in sorted(folder.iterdir()) if p.is_file()] if folder.is_dir() else []
     audio = only([p for p in files if p.suffix.lower() in AUDIO], "음성")
     words_p = folder / "words.txt"
-    m = {"name": name, "audio": audio, "words": None, "bad": [], "cut": 0, "duration": limit}
+    m = {"name": name, "audio": audio, "words": None, "cut": 0, "duration": limit}
     if words_p.is_file():
         m["words"] = [w.strip() for w in truth.decode(words_p.read_bytes()).splitlines() if w.strip() and not w.startswith("#")] or None
     if name == SCRIPT:
         m["truths"], m["duration"] = read_script(), 3600.0
         return m if audio else None
-    table = only([p for p in files if p.suffix.lower() in (".csv", ".txt", ".xlsx") and p != words_p], "정답")
+    table = only([p for p in files if p.suffix.lower() in (".csv", ".txt", ".ods", ".xlsx") and p != words_p], "정답")
     if not audio or not table:
         return None
-    rows, m["bad"] = truth.read_rows(table.read_bytes())
+    rows = truth.read_rows(table.read_bytes())
     m["truths"] = [r for r in rows if r["end"] <= limit + 0.05]
     m["cut"] = len(rows) - len(m["truths"])
     if not m["truths"]:
@@ -93,11 +95,9 @@ def describe(name, m):
         return f"[{name}] 문장 {len(m['truths'])}개(위반 {v}, 정상 {len(m['truths']) - v}) · {words}"
     c = truth.counts(m["truths"])
     out = (f"[{name}] {m['duration']:.0f}초, {c['rows']}행 · 대사: 채점 {c['text_scored']}, 미채점 {c['text_blank']} · "
-           f"위반 여부: 위반 {c['violation']}, 정상 {c['normal']}, 애매(제외) {c['unsure']}, 미채점 {c['blank']}, 잘못된 값 {c['invalid']} · {words}")
+           f"위반 여부: 위반 {c['violation']}행(연속한 행을 묶으면 {len(truth.violations(m['truths'], True))}건), 정상 {c['normal']}, 애매(제외) {c['unsure']}, 미채점 {c['blank']}, 잘못된 값 {c['invalid']} · {words}")
     if m["cut"]:
         out += f"\n  시험 길이를 넘는 {m['cut']}행은 쓰지 않는다"
-    if m["bad"]:
-        out += f"\n  시각을 읽지 못해 뺀 줄: {', '.join(m['bad'])}"
     wrong = [r["n"] for r in m["truths"] if r["label"] == truth.INVALID]
     return out + (f"\n  '위반'·'정상'·'애매'가 아닌 값이 든 줄: {', '.join(wrong)}" if wrong else "")
 
@@ -145,14 +145,14 @@ def mock_material(name):
     script = read_script()
     part = {REC1: script[:20], REC2: script[20:], SCRIPT: script}[name]
     talk, duration = mock_talk(part)
-    m = {"name": name, "audio": None, "words": ["크림", "세럼"], "bad": [], "cut": 0, "duration": duration, "talk": talk, "truths": script}
+    m = {"name": name, "audio": None, "words": ["크림", "세럼"], "cut": 0, "duration": duration, "talk": talk, "truths": script}
     if name != SCRIPT:
         buf = io.StringIO(newline="")
         w = csv.writer(buf)
         w.writerow(truth.COLUMNS)
         for i, ((s, e, text), x) in enumerate(zip(talk, part), 1):
             w.writerow([i, f"00:{s // 60:02.0f}:{s % 60:04.1f}", f"00:{e // 60:02.0f}:{e % 60:04.1f}", text, x["label"]])
-        m["truths"], _ = truth.read_rows(buf.getvalue().encode("utf-8-sig"))
+        m["truths"] = truth.read_rows(buf.getvalue().encode("utf-8-sig"))
     return m
 
 
@@ -310,6 +310,10 @@ def plan(groups, dual):
     return jobs
 
 
+def droppable(material, source):
+    return material != SCRIPT and source == SRC_PRECISE
+
+
 def judge_step(base, jobs, client, criteria, ledger, parallel, time_limit, out=print):
     """아직 판정하지 않은 줄만 한 번씩 판정한다. ledger가 None이면 모의(실제 호출 0회). 재시도는 없다."""
     done_p, id_p = base / "work" / "judgments.jsonl", base / "work" / "run-id.txt"
@@ -334,8 +338,14 @@ def judge_step(base, jobs, client, criteria, ledger, parallel, time_limit, out=p
                 record(j, result=GAP, call_status="중단")
         todo = [j for j in todo if prefix + j["key"] not in used]
         out(f"Ollama 호출: 지금까지 {len(used)}회, 이번 예정 {len(todo)}회, 상한 {ledger.cap}회")
+        skip_p = base / "work" / SKIP_FILE
+        skip = len(used) + len(todo) > ledger.cap
+        if skip:  # 실제 녹음의 정밀 자막 판정을 뺀다
+            todo = [j for j in todo if not droppable(j["material"], j["source"])]
+            out(f"상한을 넘어 실제 녹음의 정밀 자막 판정을 뺀다({SKIPPED}). 이번 예정 {len(todo)}회")
         if len(used) + len(todo) > ledger.cap:
-            raise SystemExit(f"예정한 호출이 상한을 {len(used) + len(todo) - ledger.cap}회 넘는다. 한 번도 부르지 않고 멈춘다")
+            raise SystemExit(f"그래도 예정한 호출이 상한을 {len(used) + len(todo) - ledger.cap}회 넘는다. 한 번도 부르지 않고 멈춘다. 상한은 올리지 않는다")
+        skip_p.touch() if skip else skip_p.unlink(missing_ok=True)
 
     def one(j):
         if stop.is_set():
@@ -378,15 +388,16 @@ def judge_rows(base, materials, groups, dual, criteria, mode):
             truths, _ = timed_truths(base, name, materials[name])
         head = {"mode": mode, "material": name, "source": src, "lines": len(lines)}
         ruled = [dict(x, result=WARN if judge.rule_hits(x["text"], criteria) else PASS) for x in lines]
-        rows.append({**head, "unit": ONE, "judge": RULE, **truth.score(truths, ruled)})
+        rows.append({**head, "unit": ONE, "judge": RULE, **truth.score(truths, ruled, name != SCRIPT)})
         for unit in units:
             jobs = plan([(name, src, [unit], lines)], dual)
             got = [done.get(j["key"]) for j in jobs]
             row = {**head, "unit": unit, "judge": AI}
-            if all(got):
-                row.update(truth.score(truths, [dict(x, result=g["result"]) for x, g in zip(lines, got)]))
+            skipped = droppable(name, src) and (base / "work" / SKIP_FILE).exists()
+            if all(got) and not skipped:
+                row.update(truth.score(truths, [dict(x, result=g["result"]) for x, g in zip(lines, got)], name != SCRIPT))
             else:
-                row.update({k: UNKNOWN for k in JUDGE_FIELDS if k not in row})
+                row.update({k: SKIPPED if skipped else UNKNOWN for k in JUDGE_FIELDS if k not in row})
             rows.append(row)
             calls += [{"mode": mode, **{k: j[k] for k in ("material", "source", "unit", "line")}, **{k: v for k, v in g.items() if k in CALL_FIELDS and v is not None}}
                       for j, g in zip(jobs, got) if g]
@@ -398,7 +409,7 @@ def judge_rows(base, materials, groups, dual, criteria, mode):
 def checks(stt_out, judged, best):
     """측정 전에 정한 선택 기준. 이중 방식마다 {기준: True·False·None(확인 불가)}."""
     at = {(r["material"], r["method"]): r for r in stt_out}
-    miss = {(r["source"], r["judge"]): r["missed"] for r in judged if r["material"] == SCRIPT and r["unit"] == ONE}
+    miss = {(r["source"], r["judge"], k): r[k] for r in judged for k in ("missed", "missed_strict") if r["material"] == SCRIPT and r["unit"] == ONE}
 
     def every(names, test):
         got = [test(at.get((n, NOW)), at.get((n, k))) for n in names]
@@ -410,7 +421,7 @@ def checks(stt_out, judged, best):
         cer = every((REC1, REC2), lambda a, b: b["cer"] <= a["cer"] * 0.8 if a and b and num(a["cer"], b["cer"]) else None)
         words = every(MATERIALS, lambda a, b: b["word_hits"] >= a["word_hits"] if a and b and num(a["word_hits"], b["word_hits"]) else None)
         delay = every(MATERIALS, lambda a, b: b["p95_ms"] - a["p95_ms"] <= 300 if a and b and num(a["p95_ms"], b["p95_ms"]) else None)
-        pairs = [(miss.get((SRC_FAST, j)), miss.get((SRC_PRECISE, j))) for j in (RULE, AI)] if k == best else [(None, None)]
+        pairs = [(miss.get((SRC_FAST, j, m)), miss.get((SRC_PRECISE, j, m))) for j in (RULE, AI) for m in ("missed", "missed_strict")] if k == best else [(None, None)]
         kept = [b <= a if num(a, b) else None for a, b in pairs]
         out[k] = {"틀린 글자가 녹음 2건 모두 20% 이상 적다": cer, "중요 단어 인식 수가 줄지 않는다": words,
                   "빠른 자막의 '느릴 때' 지연이 0.3초 넘게 늘지 않는다": delay,
@@ -419,20 +430,20 @@ def checks(stt_out, judged, best):
 
 
 def recommend(stt_out, result):
-    """모든 기준을 만족한 이중 방식, 없으면 3초 또는 현재 방식. 반환: (추천, 이유)."""
+    """모든 기준을 만족한 이중 방식, 없으면 현재 방식. 3초는 추천하지 않고 다음에 확인할 후보로만 적는다. 반환: (추천, 이유, 다음 후보)."""
     good = [k for k, v in result.items() if all(v.values())]
     if good:
-        return good[0], "선택 기준 네 가지를 모두 만족한다"
+        return good[0], "선택 기준 네 가지를 모두 만족한다", ""
     at = {(r["material"], r["method"]): r for r in stt_out}
     pairs = [(at.get((n, NOW)), at.get((n, THREE))) for n in (REC1, REC2)]
     if not all(a and b and UNKNOWN not in (a["cer"], b["cer"]) for a, b in pairs):
-        return "판단 보류", "실제 녹음 2건의 결과가 모두 있어야 한다"
+        return "판단 보류", "실제 녹음 2건의 결과가 모두 있어야 한다", ""
     why = "이중 방식이 기준을 모두 만족하지는 못했다(만족하지 않거나 확인 불가)"
     if any(UNKNOWN in (a["word_hits"], b["word_hits"]) for a, b in pairs):
-        return NOW, why + ". 중요 단어를 확인하지 못해 3초로 바꿀 근거가 부족하다"
+        return NOW, why + ". 중요 단어를 확인하지 못해 3초를 후보로 적을 근거도 부족하다", ""
     if all(b["cer"] < a["cer"] and b["word_hits"] >= a["word_hits"] for a, b in pairs):
-        return THREE, why + ". 3초는 녹음 2건 모두 틀린 글자가 적고 중요 단어가 줄지 않는다"
-    return NOW, why + ". 3초도 녹음 2건 모두에서 낫지는 않다"
+        return NOW, why, f"{THREE}(녹음 2건 모두 틀린 글자가 적고 중요 단어가 줄지 않는다. 경고 정확도는 이번에 재지 않았다)"
+    return NOW, why + ". 3초도 녹음 2건 모두에서 낫지는 않다", ""
 
 
 def sec(ms):
@@ -452,16 +463,17 @@ def table(stt_out, judged, result, choice, notes):
                    f"{sec(r['p50_ms'])} / {sec(r['p95_ms'])} | {late} | {r['rtf'] * 60:.0f}초 | {gpu} |")
     out += ["", "이중 방식의 글자·단어·빠진 문장·지어낸 자막은 나중에 뜨는 정밀 자막 기준이다. 느릴 때는 100번 중 95번이 이 시간 안이라는 뜻이다.",
             "", "## 판정 비교", "",
-            "| 자료 | 자막 | 판정 단위 | 검사 | 놓친 위반 | 그중 답 없음 | 잘못 울린 경고 | 그중 정답 없는 구간 | 채점에서 뺀 경고 | 정상에도 걸친 맞은 경고 | 전체 경고 | AI 답 없음 |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            "| 자료 | 자막 | 판정 단위 | 검사 | 놓친 위반(걸친 경고 포함) | 놓친 위반(걸친 경고 제외) | 그중 답 없음 | 잘못 울린 경고 | 그중 정답 없는 구간 | 채점에서 뺀 경고 | 정상에도 걸친 맞은 경고 | 전체 경고 | AI 답 없음 |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in judged:
-        missed = UNKNOWN if r["missed"] == UNKNOWN else f"{r['missed']}/{r['violations']}"
-        out.append(f"| {r['material']} | {r['source']} | {r['unit']} | {r['judge']} | {missed} | {r['missed_no_answer']} | "
+        missed, strict = (r[k] if isinstance(r[k], str) else f"{r[k]}/{r['violations']}" for k in ("missed", "missed_strict"))
+        out.append(f"| {r['material']} | {r['source']} | {r['unit']} | {r['judge']} | {missed} | {strict} | {r['missed_no_answer']} | "
                    f"{r['false_alarms']} | {r['false_no_truth']} | {r['excluded_warnings']} | {r['mixed_warnings']} | {r['warnings']} | {r['no_answer']} |")
-    out += ["", "## 이중 자막 선택 기준", "", "| 기준 | " + " | ".join(result) + " |", "|---" * (len(result) + 1) + "|"]
+    out += ["", "걸친 경고는 한 줄이 위반과 정상에 함께 걸친 경고다. '제외'는 이런 경고를 빼고 센 값이고, '그중 답 없음'은 '포함' 기준이다. "
+            "녹음은 연속한 위반 행을 1건으로 묶는다.", "", "## 이중 자막 선택 기준", "", "| 기준 | " + " | ".join(result) + " |", "|---" * (len(result) + 1) + "|"]
     for name in next(iter(result.values())):
         out.append(f"| {name} | " + " | ".join({True: "만족", False: "불만족", None: UNKNOWN}[v[name]] for v in result.values()) + " |")
-    return "\n".join(out + ["", f"**추천: {choice[0]}.** {choice[1]}.", "", "위반 여부는 사용자의 판단이며 법률 검토가 아니다. 경고는 검토 후보다.", ""])
+    return "\n".join(out + ["", f"**추천: {choice[0]}.** {choice[1]}.", "", *([f"다음에 확인할 후보: {choice[2]}.", ""] if choice[2] else []), "위반 여부는 사용자의 판단이며 법률 검토가 아니다. 경고는 검토 후보다.", ""])
 
 
 def report(base, materials, out_dir, mode, criteria, ledger):
@@ -481,12 +493,12 @@ def report(base, materials, out_dir, mode, criteria, ledger):
         if lost:
             notes.append(f"[{name}] 음성에서 찾지 못해 채점에서 뺀 문장: {len(lost)}개")
         truth_counts[name] = ({"sentences": len(m["truths"]), "not_found": len(lost)} if name == SCRIPT else
-                              {**truth.counts(m["truths"]), "bad_time": len(m["bad"]), "over_limit": m["cut"]})
+                              {**truth.counts(m["truths"]), "violation_groups": len(truth.violations(m["truths"], True)), "over_limit": m["cut"]})
     used = len(ledger.keys()) if ledger else 0
     notes += [f"정밀 자막 판정에 쓴 방식: {dual or '없음'}", f"실제 Ollama 누적 호출: {used}회(상한 {CALL_CAP}회)"]
     toks = [c for c in calls if "prompt_tokens" in c and "completion_tokens" in c]
     summary = {"mode": label, "truth": truth_counts, "best_dual": dual, "stt": [{k: r.get(k, "") for k in STT_FIELDS} for r in rows], "judge": judged,
-               "criteria": result, "recommendation": {"method": choice[0], "reason": choice[1]},
+               "criteria": result, "recommendation": {"method": choice[0], "reason": choice[1], "next_candidate": choice[2]},
                "ollama": {"total_calls": used, "cap": CALL_CAP, "judged_lines": len(calls),
                           "tokens": {"prompt": sum(c["prompt_tokens"] for c in toks), "completion": sum(c["completion_tokens"] for c in toks)}},
                "devices": sorted({r["device"] for r in rows}),

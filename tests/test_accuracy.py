@@ -45,28 +45,45 @@ class ReadTruth(unittest.TestCase):  # AC-1
         return buf.getvalue().encode(encoding)
 
     ROWS = [(1, "00:00.0", "00:02.0", "가나, 다", "위반"), (2, "00:02.0", "00:04.0", "라마", " 정상 "), (3, "00:04.0", "00:06.0", "바", "애매"),
-            (4, "00:06.0", "00:08.0", "", ""), (5, "00:08.0", "00:10.0", "사", "위반?"), (6, "모름", "00:12.0", "아", "정상"),
+            (4, "00:06.0", "00:08.0", "", ""), (5, "00:08.0", "00:10.0", "사", "위반?"),
             (7, "00:12.0", "00:13.0", "(없음)", "정상"), (8, "00:13.0", "00:14.0", "'=차", "정상")]
 
     def test_kinds_are_kept_apart(self):
-        rows, bad = truth.read_rows(self.table(*self.ROWS))
+        rows = truth.read_rows(self.table(*self.ROWS))
         self.assertEqual([r["label"] for r in rows], [V, N, U, B, truth.INVALID, N, N])
         self.assertEqual([r["text"] for r in rows], ["가나, 다", "라마", "바", None, "사", "", "=차"])  # 빈칸은 미채점, (없음)은 말 없음
-        self.assertEqual(bad, ["6"])
         self.assertEqual(truth.counts(rows), {"rows": 7, "text_scored": 6, "text_blank": 1, "violation": 1, "normal": 3, "unsure": 1,
                                               "blank": 1, "invalid": 1})
 
-    def test_files_saved_again_by_excel(self):
+    def test_files_saved_again_by_spreadsheet(self):
         want = truth.read_rows(self.table(*self.ROWS))
         for encoding, delimiter in (("cp949", ","), ("utf-8", ","), ("utf-16", "\t"), ("utf-8-sig", ";")):
             self.assertEqual(truth.read_rows(self.table(*self.ROWS, encoding=encoding, delimiter=delimiter)), want, encoding)
-        tail = self.table(*self.ROWS) + (b"," * (len(self.HEAD) - 1) + b"\r\n") * 2  # 엑셀이 끝에 남긴 빈 행
+        tail = self.table(*self.ROWS) + (b"," * (len(self.HEAD) - 1) + b"\r\n") * 2  # 표 프로그램이 끝에 남긴 빈 행
         self.assertEqual(truth.read_rows(tail), want)
         self.assertEqual(truth.read_rows(self.table(*self.ROWS[::-1])), want)  # 줄 순서를 바꿔 저장해도 시각순으로 읽는다
-        self.assertEqual([truth.seconds(x) for x in ("01:05.3", "0:01:05.3", "62:05.0", "1", "")], [65.3, 65.3, 3725.0, None, None])
+        self.assertEqual([truth.seconds(x) for x in ("01:05.3", "0:01:05.30", "62:05.0", "1", "")], [65.3, 65.3, 3725.0, None, None])
+
+    def test_changed_times_stop_scoring(self):
+        # 표 프로그램이 시각을 시간 값으로 바꾼 합성 예. 소수점 아래가 그대로인 형식은 읽고, 하나라도 사라졌으면 채점하지 않는다
+        row = lambda n, a, b: (n, a, b, "가", "정상")
+        same = truth.read_rows(self.table(row(1, "01:05.3", "01:07.0")))
+        for a, b in (("01:05.30", "01:07.00"), ("00:01:05.3", "00:01:07.0")):
+            self.assertEqual(truth.read_rows(self.table(row(1, a, b))), same)
+        for a, b in (("00:01:05", "00:01:07"), ("01:05", "01:07"), ("01:05.3", "01:07"), ("0.000755787037037037", "0.000775462962962963"),
+                     ("오전 12:01:05", "오전 12:01:07"), ("01:05,3", "01:07,0"), ("", "01:07.0"), ("01:07.0", "01:05.3")):
+            with self.assertRaisesRegex(ValueError, "1개다.줄 번호 7.*텍스트"):
+                truth.read_rows(self.table(row(1, "00:01.0", "00:02.0"), row(7, a, b)))
+        with tempfile.TemporaryDirectory() as d:  # 자료 확인 단계에서 바로 멈춘다
+            folder = Path(d, "input", accuracy.REC1)
+            folder.mkdir(parents=True)
+            (folder / "a.wav").write_bytes(b"0")
+            (folder / "b.csv").write_bytes(self.table(row(3, "00:01:05", "00:01:07")))
+            with self.assertRaisesRegex(SystemExit, "줄 번호 3"):
+                quiet(accuracy.main, ["--mode", "real", "--base", d])
 
     def test_wrong_files_say_why(self):
-        with self.assertRaisesRegex(ValueError, "CSV UTF-8"):
+        with self.assertRaisesRegex(ValueError, "UTF-8 CSV"):
             truth.read_rows(b"PK\x03\x04")
         with self.assertRaisesRegex(ValueError, "맞는 대사"):
             truth.read_rows("줄 번호,시작,끝\n1,00:00.0,00:01.0\n".encode())
@@ -76,7 +93,7 @@ class ReadTruth(unittest.TestCase):  # AC-1
         t[0][-2:] = [t[0][3], "정상"]
         buf = io.StringIO(newline="")
         csv.writer(buf).writerows([export.FIELDS, *t])
-        self.assertEqual(truth.read_rows(buf.getvalue().encode("utf-8-sig"))[0],
+        self.assertEqual(truth.read_rows(buf.getvalue().encode("utf-8-sig")),
                          [{"n": "1", "start": 61.0, "end": 62.5, "text": "=가", "label": N}])
 
     def test_material_folder_reports_counts(self):
@@ -86,23 +103,25 @@ class ReadTruth(unittest.TestCase):  # AC-1
             Path(d, "b.csv").write_bytes(self.table(*self.ROWS))
             m = accuracy.load_material(Path(d), accuracy.REC1, 10)
             text = accuracy.describe(accuracy.REC1, m)
-            for part in ("5행", "채점 4, 미채점 1", "위반 1, 정상 1, 애매(제외) 1, 미채점 1, 잘못된 값 1", "2행은 쓰지 않는다", "뺀 줄: 6", "든 줄: 5", "확인 불가"):
+            for part in ("5행", "채점 4, 미채점 1", "위반 1행(연속한 행을 묶으면 1건), 정상 1, 애매(제외) 1, 미채점 1, 잘못된 값 1", "2행은 쓰지 않는다", "든 줄: 5", "확인 불가"):
                 self.assertIn(part, text)
             self.assertEqual(m["duration"], 10.0)
-            Path(d, "c.csv").write_bytes(b"")
+            Path(d, "c.ods").write_bytes(b"")
             with self.assertRaisesRegex(ValueError, "2개"):
                 accuracy.load_material(Path(d), accuracy.REC1, 10)
 
 
 class Scoring(unittest.TestCase):  # AC-2: 기대값은 손으로 계산했다
-    def check(self, truths, lines, **want):
-        got = truth.score(truths, lines)
+    def check(self, truths, lines, merge=False, **want):
+        got = truth.score(truths, lines, merge)
         self.assertEqual({k: got[k] for k in want}, want)
 
     def test_line_across_violation_and_normal(self):
         # 위반 0~3초, 정상 3~6초. 자막 한 줄 2~5초에 경고 1건 → 위반을 찾았고(놓침 0) 맞은 경고다(잘못 울림 0)
-        self.check([span(0, 3, V), span(3, 6, N)], [line(2, 5)], missed=0, false_alarms=0, warnings=1, mixed_warnings=1)
-        self.check([span(0, 3, V), span(3, 6, N)], [line(0, 3), line(3, 6)], missed=0, false_alarms=1, warnings=2, mixed_warnings=0)
+        self.check([span(0, 3, V), span(3, 6, N)], [line(2, 5)], missed=0, missed_strict=1, false_alarms=0, warnings=1, mixed_warnings=1)
+        self.check([span(0, 3, V), span(3, 6, N)], [line(0, 3), line(3, 6)], missed=0, missed_strict=0, false_alarms=1, warnings=2, mixed_warnings=0)
+        # 위반에만 걸친 경고가 하나 더 있으면 '제외'로 세어도 찾은 것이다
+        self.check([span(0, 3, V), span(3, 6, N)], [line(0, 2), line(2, 5)], missed=0, missed_strict=0, mixed_warnings=1)
         self.check([span(0, 3, V), span(3, 6, N)], [line(2, 5, "통과")], missed=1, false_alarms=0, warnings=0)
 
     def test_one_sentence_over_many_lines_counts_once(self):
@@ -116,7 +135,14 @@ class Scoring(unittest.TestCase):  # AC-2: 기대값은 손으로 계산했다
     def test_rounding_is_not_overlap(self):
         # 위반이 0~2.1초로 반올림돼 옆 줄 2.0~4.0과 0.1초 겹쳐 보인다 → 겹침이 아니다
         self.check([span(0, 2.1, V), span(2, 4, N)], [line(0, 2, "통과"), line(2.0, 4.0)], missed=1, false_alarms=1)
-        self.check([span(3.0, 3.1, V)], [line(3.02, 3.08)], missed=0)  # 0.1초도 안 되는 줄은 반 넘게 겹치면 센다
+        self.check([span(0, 2.2, V), span(2.2, 4, N)], [line(2.0, 2.2)], missed=0, false_alarms=0)  # 0.2초 겹침
+
+    def test_consecutive_violation_rows_are_one_in_recordings(self):
+        # 위반 0~2·2~4, 정상 4~6, 위반 6~8, 미채점 8~10, 위반 10~12. 묶으면 3건(5행 중 위반 4행), 묶지 않으면 4건. 경고는 둘째 행과 10~12
+        truths = [span(0, 2, V), span(2, 4, V), span(4, 6, N), span(6, 8, V), span(8, 10, B), span(10, 12, V)]
+        lines = [line(0, 2, "통과"), line(2, 4), line(6, 8, "통과"), line(10, 12)]
+        self.check(truths, lines, merge=True, violation_rows=4, violations=3, missed=1, missed_strict=1, false_alarms=0)
+        self.check(truths, lines, violation_rows=4, violations=4, missed=2)
 
     def test_unsure_blank_and_outside(self):
         # 애매 0~2, 미채점 2~4, 정상 4~6. 경고 줄 넷: 애매, 미채점+정상, 정상, 어디에도 없음(8~9)
@@ -126,6 +152,8 @@ class Scoring(unittest.TestCase):  # AC-2: 기대값은 손으로 계산했다
     def test_no_answer_is_counted_apart(self):
         self.check([span(0, 2, V), span(2, 4, V), span(4, 6, N)], [line(0, 2, "답 없음"), line(2, 4, "통과"), line(4, 6, "답 없음")],
                    missed=2, missed_no_answer=1, false_alarms=0, no_answer=2)
+        # 겹친 줄 하나는 답 없음, 하나는 통과 → 놓쳤지만 답 없음 때문이 아니다. 겹친 줄이 아예 없어도 마찬가지다
+        self.check([span(0, 4, V), span(6, 8, V)], [line(0, 2, "답 없음"), line(2, 4, "통과")], missed=2, missed_no_answer=0)
 
     def test_wrong_chars_skip_blank_rows(self):
         truths = [{"start": 0, "end": 2, "text": "가나 다."}, {"start": 2, "end": 4, "text": None}, {"start": 4, "end": 6, "text": "라마바"}]
@@ -262,6 +290,20 @@ class Calls(unittest.TestCase):  # AC-5
         self.assertEqual((len(fake.seen), small.keys()), (0, []))
         self.assertEqual(accuracy.Ledger(self.base / "x", 9999).cap, 700)  # 인자로 상한을 올릴 수 없다
 
+    def test_over_cap_drops_precise_recording_first(self):
+        fake, todo = Fake(), jobs(4)
+        todo[1].update(material=accuracy.REC1, source=accuracy.SRC_PRECISE)
+        todo[2].update(material=accuracy.REC1, source=accuracy.SRC_FAST)
+        run = lambda cap: accuracy.judge_step(self.base, todo, fake, CRITERIA, accuracy.Ledger(self.ledger.path, cap), 1, 5.0, out=lambda *_: None)
+        mark = self.base / "work" / accuracy.SKIP_FILE
+        with self.assertRaises(SystemExit):
+            run(2)
+        self.assertEqual((fake.seen, mark.exists()), ([], False))
+        run(3)
+        self.assertEqual([u["id"] for _, u in fake.seen], ["L1", "L3", "L4"])  # 실제 녹음의 정밀 자막(L2)만 뺐다
+        run(3)
+        self.assertEqual((len(fake.seen), mark.exists()), (3, True))
+
     def test_reserve_never_passes_cap(self):
         led = accuracy.Ledger(self.base / "l2.jsonl", 20)
         got = []
@@ -299,22 +341,28 @@ class Choice(unittest.TestCase):
         return out
 
     def judged(self, fast=3, precise=3):
-        return [{"material": accuracy.SCRIPT, "source": s, "unit": accuracy.ONE, "judge": j, "missed": n}
+        return [{"material": accuracy.SCRIPT, "source": s, "unit": accuracy.ONE, "judge": j, "missed": n, "missed_strict": n}
                 for s, n in ((accuracy.SRC_FAST, fast), (accuracy.SRC_PRECISE, precise)) for j in (accuracy.RULE, accuracy.AI)]
 
     def pick(self, judged=None, **kw):
         rows = self.rows(**kw)
-        return accuracy.recommend(rows, accuracy.checks(rows, judged or self.judged(), "2초+5초"))[0]
+        got = accuracy.recommend(rows, accuracy.checks(rows, judged or self.judged(), "2초+5초"))
+        return got[0], got[2][:2]
 
     def test_all_four_needed(self):
-        self.assertEqual(self.pick(), "2초+5초")  # 정확히 20% 적음, 지연 0.2초 늘어남
-        self.assertEqual(self.pick(dual_cer=0.201), accuracy.THREE)
-        self.assertEqual(self.pick(dual_words=4), accuracy.THREE)
-        self.assertEqual(self.pick(dual_p95=1301.0), accuracy.THREE)
-        self.assertEqual(self.pick(judged=self.judged(3, 4)), accuracy.THREE)
-        self.assertEqual(self.pick(judged=self.judged(3, UNKNOWN)), accuracy.THREE)  # 확인 불가는 만족이 아니다
-        self.assertEqual(self.pick(dual_words=4, three=(0.26, 5)), accuracy.NOW)
-        self.assertEqual(self.pick(dual_words=UNKNOWN, three=(0.2, UNKNOWN)), accuracy.NOW)
+        now, three = (accuracy.NOW, ""), (accuracy.NOW, accuracy.THREE)  # 3초는 추천이 아니라 다음 후보다
+        self.assertEqual(self.pick(), ("2초+5초", ""))  # 정확히 20% 적음, 지연 0.2초 늘어남
+        self.assertEqual(self.pick(dual_cer=0.201), three)
+        self.assertEqual(self.pick(dual_words=4), three)
+        self.assertEqual(self.pick(dual_p95=1301.0), three)
+        self.assertEqual(self.pick(judged=self.judged(3, 4)), three)
+        self.assertEqual(self.pick(judged=self.judged(3, UNKNOWN)), three)  # 확인 불가는 만족이 아니다
+        self.assertEqual(self.pick(dual_words=4, three=(0.26, 5)), now)
+        self.assertEqual(self.pick(dual_words=UNKNOWN, three=(0.2, UNKNOWN)), now)
+        for i in range(4):  # 규칙·AI, '포함'·'제외' 가운데 하나만 늘어도 불만족
+            judged = self.judged()
+            judged[2 + i // 2][("missed", "missed_strict")[i % 2]] = 4
+            self.assertEqual(self.pick(judged=judged), three)
 
     def test_missing_recording_holds_judgement(self):
         rows = [r for r in self.rows() if r["material"] != accuracy.REC2]
@@ -353,6 +401,11 @@ class MockRun(unittest.TestCase):  # AC-4·AC-5·AC-6 흐름
             summary, _ = quiet(accuracy.main, ["--mode", "mock", "--step", "stt", "--base", f"{d}/b", "--out", f"{d}/o"])
             self.assertTrue(all(r["missed"] == UNKNOWN for r in summary["judge"] if r["judge"] == accuracy.AI))
             self.assertNotIn(summary["recommendation"]["method"], accuracy.DUAL)
+            Path(d, "b", "work", accuracy.SKIP_FILE).touch()
+            summary, log = quiet(accuracy.main, ["--mode", "mock", "--step", "report", "--base", f"{d}/b", "--out", f"{d}/o"])
+            got = {(r["material"], r["source"]) for r in summary["judge"] if r["missed"] == accuracy.SKIPPED}
+            self.assertEqual(got, {(m, accuracy.SRC_PRECISE) for m in (accuracy.REC1, accuracy.REC2)})
+            self.assertIn("측정 안 함", log)
 
     def test_real_check_without_material(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(accuracy, "OllamaClient", side_effect=AssertionError("실제 호출")):

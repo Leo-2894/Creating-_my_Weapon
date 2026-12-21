@@ -12,9 +12,9 @@ COLUMNS = ("줄 번호", "시작", "끝", "맞는 대사", "실제 위반 여부
 
 
 def decode(data):
-    """엑셀이 다시 저장한 CSV도 읽는다: UTF-8(BOM 있음·없음), UTF-16, 한국어 윈도 기본(CP949)."""
+    """표 프로그램이 다시 저장한 CSV도 읽는다: UTF-8(BOM 있음·없음), UTF-16, 한국어 윈도 기본(CP949)."""
     if data[:2] == b"PK":
-        raise ValueError("엑셀 통합 문서(.xlsx)다. 엑셀에서 파일 형식을 'CSV UTF-8'로 골라 저장한다")
+        raise ValueError("CSV가 아니라 표 프로그램 문서(.ods·.xlsx)다. 쉼표로 구분한 UTF-8 CSV로 저장한다")
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return data.decode("utf-16")
     try:
@@ -24,8 +24,8 @@ def decode(data):
 
 
 def seconds(text):
-    """'01:05.3'·'0:01:05.3' → 65.3. 읽을 수 없으면 None."""
-    m = re.fullmatch(r"(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)", text.strip())
+    """'01:05.3'·'0:01:05.30' → 65.3. 추출 파일은 소수 한 자리를 늘 적으므로, 소수가 없으면 표 프로그램이 바꾼 값으로 보고 None."""
+    m = re.fullmatch(r"(?:(\d+):)?(\d+):(\d+\.\d+)", text.strip())
     return int(m[1] or 0) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
 
 
@@ -35,7 +35,7 @@ def unquote(text):
 
 
 def read_rows(data):
-    """추출 파일 → 시각순 [{n, start, end, text(없으면 None), label}]와 시각을 읽지 못한 행의 줄 번호."""
+    """추출 파일 → 시각순 [{n, start, end, text(없으면 None), label}]. 시각을 믿을 수 없는 행이 하나라도 있으면 채점하지 않고 알린다."""
     text = decode(data)
     head = text.splitlines()[0] if text else ""
     table = csv.DictReader(io.StringIO(text, newline=""), delimiter=max(",\t;", key=head.count))
@@ -45,7 +45,7 @@ def read_rows(data):
     rows, bad = [], []
     for r in table:
         cell = {c: (r[c] or "").strip() for c in COLUMNS}
-        if not any(cell.values()):  # 엑셀이 끝에 남긴 빈 행
+        if not any(cell.values()):  # 표 프로그램이 끝에 남긴 빈 행
             continue
         a, b = seconds(cell["시작"]), seconds(cell["끝"])
         if a is None or b is None or b < a:
@@ -55,7 +55,24 @@ def read_rows(data):
         rows.append({"n": cell["줄 번호"], "start": a, "end": b,
                      "text": "" if said.replace(" ", "") == NO_SPEECH else said or None,
                      "label": label if label in (VIOLATION, NORMAL, UNSURE) else INVALID if label else BLANK})
-    return sorted(rows, key=lambda x: (x["start"], x["end"])), bad
+    if bad:
+        raise ValueError(f"시각이 '01:05.3' 형식이 아닌 줄이 {len(bad)}개다(줄 번호 {', '.join(bad[:5])}{' …' if len(bad) > 5 else ''}). "
+                         "표 프로그램이 시각을 바꿔 저장했을 수 있어 채점하지 않는다. 추출한 원래 파일을 '시작'·'끝' 열을 텍스트로 지정해 열고, "
+                         "두 열을 정답 파일에 다시 붙여 넣는다")
+    return sorted(rows, key=lambda x: (x["start"], x["end"]))
+
+
+def violations(truths, merge):
+    """위반 목록(위반마다 행 목록). merge면 시각순으로 연속한 "위반" 행을 1건으로 묶는다(실제 녹음). 대본은 문장 하나가 1건이다."""
+    out, prev = [], None
+    for t in truths:
+        if t["label"] == VIOLATION:
+            if merge and prev == VIOLATION:
+                out[-1].append(t)
+            else:
+                out.append([t])
+        prev = t["label"]
+    return out
 
 
 def counts(rows):
@@ -78,35 +95,30 @@ def text_errors(ref, hyp):
 
 
 def overlaps(a, b):
-    ov = min(a["end"], b["end"]) - max(a["start"], b["start"])
-    shorter = min(a["end"] - a["start"], b["end"] - b["start"])
-    return ov > MIN_OVERLAP + 1e-9 or (ov > 0 and ov >= shorter / 2)  # 0.1초보다 짧은 줄도 반 넘게 겹치면 센다
+    return min(a["end"], b["end"]) - max(a["start"], b["start"]) > MIN_OVERLAP + 1e-9
 
 
-def score(truths, lines):
-    """경고 채점. truths: start, end, label. lines: start, end, result("경고"·"통과"·"답 없음").
+def score(truths, lines, merge=False):
+    """경고 채점(Issue #15 채점 규칙 1~6). truths: 시각순 start, end, label. lines: start, end, result("경고"·"통과"·"답 없음").
 
-    - 위반 문장은 겹친 줄 가운데 하나라도 경고면 찾은 것이다. 여러 번 떠도 한 번만 센다.
-    - 경고 줄이 위반 문장과 하나라도 겹치면 맞은 경고다. 옆 정상 문장에 함께 걸쳐도 잘못 울린 경고로 세지 않는다.
+    - 위반 1건은 겹친 줄 가운데 하나라도 경고면 찾은 것이다. 여러 번 떠도 한 번만 센다. merge는 violations() 참고.
+    - 위반과 정상에 함께 걸친 경고(mixed)는 맞은 경고로 센다. missed_strict는 이런 경고를 빼고 센 놓친 위반이다.
     - 위반과 겹치지 않는 경고가 애매·미채점 행에 겹치면 채점에서 빼고, 나머지는 잘못 울린 경고다.
     """
-    warned, silent = [x for x in lines if x["result"] == "경고"], [x for x in lines if x["result"] == "답 없음"]
-    violations = [t for t in truths if t["label"] == VIOLATION]
-    missed = [v for v in violations if not any(overlaps(v, x) for x in warned)]
-    out = {"violations": len(violations), "missed": len(missed), "missed_no_answer": sum(any(overlaps(v, x) for x in silent) for v in missed),
-           "normals": sum(t["label"] == NORMAL for t in truths), "warnings": len(warned), "false_alarms": 0, "false_no_truth": 0,
-           "excluded_warnings": 0, "mixed_warnings": 0, "no_answer": len(silent)}
-    for x in warned:
-        labels = {t["label"] for t in truths if overlaps(t, x)}
-        if VIOLATION in labels:
-            out["mixed_warnings"] += NORMAL in labels  # 맞은 경고지만 정상 문장에도 걸친 수를 따로 남긴다
-            continue
-        if labels - {NORMAL}:
-            out["excluded_warnings"] += 1
-        else:
-            out["false_alarms"] += 1
-            out["false_no_truth"] += not labels
-    return out
+    warned = [(x, {t["label"] for t in truths if overlaps(t, x)}) for x in lines if x["result"] == "경고"]
+    hits = [(x, NORMAL in labels) for x, labels in warned if VIOLATION in labels]
+    wrong = [labels for _, labels in warned if VIOLATION not in labels]
+    found = violations(truths, merge)
+    touch = lambda v, x: any(overlaps(t, x) for t in v)
+    missed = [v for v in found if not any(touch(v, x) for x, _ in hits)]
+    near = [[x["result"] for x in lines if touch(v, x)] for v in missed]
+    return {"violation_rows": sum(map(len, found)), "violations": len(found), "missed": len(missed),
+            "missed_strict": sum(not any(touch(v, x) for x, mixed in hits if not mixed) for v in found),
+            "missed_no_answer": sum(set(r) == {"답 없음"} for r in near),
+            "normals": sum(t["label"] == NORMAL for t in truths), "warnings": len(warned),
+            "false_alarms": sum(labels <= {NORMAL} for labels in wrong), "false_no_truth": sum(not labels for labels in wrong),
+            "excluded_warnings": sum(not labels <= {NORMAL} for labels in wrong), "mixed_warnings": sum(mixed for _, mixed in hits),
+            "no_answer": sum(x["result"] == "답 없음" for x in lines)}
 
 
 def align(sentences, words):
