@@ -4,12 +4,12 @@
 
 ## 실행
 
-Python은 **3.12**만 쓴다(LC-44). 버전은 [.python-version](.python-version)에 적혀 있고, 자동 테스트와 AI 엔진은 [requirements.txt](requirements.txt)의 패키지가 필요하다. Windows에서 처음 한 번:
+Python은 **3.12**만 쓴다(LC-44). 버전은 [.python-version](.python-version)에 적혀 있고, 자동 테스트와 AI 엔진은 [ai-engine/requirements.txt](ai-engine/requirements.txt)의 패키지가 필요하다. 시연 페이지는 추가 패키지 없이 켜진다. Windows에서 처음 한 번:
 
 ```powershell
 py install 3.12
 py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install -r ai-engine/requirements.txt -r ai-engine/requirements-dev.txt
 ```
 
 예전에 3.14로 만든 `.venv`가 있으면 지우지 말고 먼저 이름을 바꿔 둔다: `Rename-Item .venv .venv314`. 아래의 `python`은 이 `.venv`의 Python이다.
@@ -34,9 +34,9 @@ python -m unittest discover -s tests               # 자동 테스트(모델 호
 ## 파일
 
 - `lc/data/script.json`: 합성 대본(LC-01). 상품 4개, 발언 18건, 사람 작성 정답(전문 검토 필요).
-- `lc/data/criteria.json`: 규제 기준 7개와 출처(LC-02). 요지와 참조 위치만 적었다.
-- `lc/data/aws_price.json`: Transcribe 1초 요금과 확인한 날짜(LC-36).
-- `lc/model_client.py`: 모델 호출부(교체 지점). `lc/judge.py`: 프롬프트·응답 검증. `lc/runner.py`: 실행기 CLI.
+- `ai-engine/app/data/criteria.json`: 규제 기준 7개와 출처(LC-02). 요지와 참조 위치만 적었다.
+- `ai-engine/app/data/aws_price.json`: Transcribe 1초 요금과 확인한 날짜(LC-36).
+- `ai-engine/app/model_client.py`: 모델 호출부(교체 지점). `ai-engine/app/judge.py`: 프롬프트·응답 검증. `lc/runner.py`: 실행기 CLI.
 - `results/real-*.csv`: 실제 호출 기록. 기본 출력 `results/run-*`는 git에서 제외된다.
 
 ## 제한
@@ -169,7 +169,7 @@ python -m lc.compare --mode mock                                                
 | ⏹ | 정지. 남은 소리를 확정하고 CSV·요약을 남긴다 |
 | ⏮ | 처음부터. 지금 재생을 정지(CSV·요약 저장)한 뒤 처음부터 새로 재생한다 |
 | 대사 추출 | 지금까지 완성된 자막을 엑셀용 표로 저장하고 경로와 줄 수를 보여 준다. 재생 중, 일시정지, 정지 뒤(다음 재생 전까지)에 누를 수 있다. [아래](#대사-추출-lc-22) 참고 |
-| AI 판정 켜기 | 기본 꺼짐. 켜면 확정 줄마다 AI 판정기(`lc/judge.py`)로 보낸다. 동시에 3건까지, 재생 1회 상한 기본 120회 |
+| AI 판정 켜기 | 기본 꺼짐. 켜면 확정 줄마다 AI 판정기(`ai-engine/app/judge.py`)로 보낸다. 동시에 3건까지, 재생 1회 상한 기본 120회 |
 | AI 판정 모델, 방송 상태 모델 | 용도마다 모델을 따로 고른다. 다음 재생부터 바뀐다. [아래](#모델-선택과-분류기-lc-31) 참고 |
 | 분류기 켜기(모의) | 기본 꺼짐. 켜면 의심 점수가 기준보다 낮은 줄을 AI에 묻지 않는다. 다음 재생부터 바뀐다 |
 | 음원 편집, 고친 음원 내려받기 | 구간, 속도, 크기, 잡음을 바꿔 재생하고 WAV로 저장한다. [아래](#음원-편집-lc-32) 참고 |
@@ -223,7 +223,7 @@ python -m lc.compare --mode mock                                                
 
 | 표시 | 뜻 |
 |---|---|
-| `[규칙] N번 자막 · 기준 이름 (C02) · 걸린 단어: …` | 규칙 단어 대조에 걸렸다. 규칙 단어는 `lc/data/criteria.json`의 기준별 `rule_words`다. 각 기준 요지와 기존 모의 키워드에서 만들었다. 띄어쓰기는 무시하고, 부정·인용 문장도 걸린다. 법률 검토를 거치지 않은 시연용 목록이다 |
+| `[규칙] N번 자막 · 기준 이름 (C02) · 걸린 단어: …` | 규칙 단어 대조에 걸렸다. 규칙 단어는 `ai-engine/app/data/criteria.json`의 기준별 `rule_words`다. 각 기준 요지와 기존 모의 키워드에서 만들었다. 띄어쓰기는 무시하고, 부정·인용 문장도 걸린다. 법률 검토를 거치지 않은 시연용 목록이다 |
 | `[AI] N번 자막 · 기준 이름 (C02) · 설명` | AI 판정기가 검토 후보로 판정했다. 설명은 판정기가 쓴 판정 이유다. 화면과 `judgments.jsonl`에만 있고 CSV·요약에는 없다 |
 | `[AI 답 없음] N번 자막 (이유)` | 시간 초과, 호출 실패, 무효 응답, 예상 밖 오류, 또는 판정 왕복이 `--ai-time-limit`을 넘었다. 재시도는 없다 |
 | `[AI 호출 한도 도달] N번 자막` | 재생 1회 AI 판정 상한에 닿아 호출하지 않았다. 규칙 경고는 계속한다 |
@@ -329,7 +329,7 @@ python -m lc.measure grade --sheet <채점표 CSV>                # '맞음(O/X)
 ```
 
 - 처음부터 Transcribe로 재생하고 Whisper는 불러오지 않는다. 음성이 AWS 서울로 나간다고 화면에 적는다. 왜 이렇게 정했는지는 [결정 문서 0001](docs/adr/0001-stt-transcribe.md)에 있다. Whisper는 `--stt whisper`로 켤 때만 쓰고, 그때는 AWS에 아무것도 보내지 않는다.
-- Transcribe는 한국어, 서울, 16kHz 단일 채널, 0.1초 조각, 안정화 "높음"으로 부른다. 코드는 `lc/transcribe.py`이고 표준 라이브러리만 쓴다. 로그인 정보는 실행할 때 AWS CLI(`aws configure export-credentials`)에서 받아 메모리에만 둔다. 키, 토큰, 계정 번호는 화면, 로그, 파일에 남기지 않는다.
+- Transcribe는 한국어, 서울, 16kHz 단일 채널, 0.1초 조각, 안정화 "높음"으로 부른다. 코드는 `ai-engine/app/transcribe.py`이고 표준 라이브러리만 쓴다. 로그인 정보는 실행할 때 AWS CLI(`aws configure export-credentials`)에서 받아 메모리에만 둔다. 키, 토큰, 계정 번호는 화면, 로그, 파일에 남기지 않는다.
 - **줄 나누기:** 아래 중 먼저 되는 때에 줄을 완성한다. 임시 자막은 흐리게, 완성된 줄은 진하게 보인다. 경고, AI 판정, 정정, Q&A, 추출은 완성된 줄만 쓴다.
   1. AWS가 확정했을 때
   2. "안정"으로 표시된 단어가 문장 끝(마침표, 물음표, 느낌표)까지 왔을 때
@@ -340,7 +340,7 @@ python -m lc.measure grade --sheet <채점표 CSV>                # '맞음(O/X)
 - **오류:** 연결이 끊기면(소리를 보내는 도중이어도) 한 번만 다시 연결하고, 못 보낸 소리부터 이어 보낸다. 그래도 안 되면 **소리도 함께 멈추고** 결과를 저장한 뒤 "자막과 경고가 멈췄습니다"와 이유, 할 일을 빨간 상자로 보여 준다. 로그인 만료, 권한 없음, 인터넷 끊김, 하루 한도 도달, 금액 기록 오류마다 이유와 할 일이 다르다. ▶를 누르면 멈춘 곳부터 새로 재생한다. 자막이 빠진 구간은 집계와 종료 요약에 남는다.
 - **답 없이 멈췄을 때:** AWS는 말이 없어도 받은 소리에 빈 결과로 답한다. 그래서 5초 동안 아무 답이 없으면(보내기가 막힌 때도) 멈춘 것으로 보고, 다시 연결하지 않고 위와 같이 멈춘다. 보낸 소리가 없는 동안은 세지 않는다. 무음이나 음악 때문에 멈추지는 않는다. 연결은 한 번에 5초까지만 기다린다. 자막 없이 소리만 나오는 시간은 보통 5~6초이고, 연결부터 실패한 가장 나쁜 때는 약 16초다.
 - **로그인 없이 켰을 때:** 서버 창과 화면에 이유와 로그인 방법이 나오고, ▶를 눌러도 소리가 나지 않는다. 로그인은 ▶를 누를 때마다 확인하므로, 만료된 것이면 다시 로그인하고 ▶만 누르면 된다. `--aws-profile` 없이 켰으면 서버를 다시 켜야 한다.
-- **금액 줄:** 화면 맨 위에 늘 보인다. "AWS 사용 금액(추정) · 이번 재생 · 오늘 / 한도 · 누적 (음성 분)" 꼴이고 1초마다 바뀐다. 금액은 AWS로 실제 보낸 음성 길이 × 1초 요금이다. 요금은 `lc/data/aws_price.json` 하나에 확인한 날짜와 함께 둔다.
+- **금액 줄:** 화면 맨 위에 늘 보인다. "AWS 사용 금액(추정) · 이번 재생 · 오늘 / 한도 · 누적 (음성 분)" 꼴이고 1초마다 바뀐다. 금액은 AWS로 실제 보낸 음성 길이 × 1초 요금이다. 요금은 `ai-engine/app/data/aws_price.json` 하나에 확인한 날짜와 함께 둔다.
   - 이 도구가 보낸 음성만 센다. 무료 사용량과 크레딧은 빼지 않는다. 정확한 청구액은 AWS 결제 화면에서 본다. 크레딧 잔액은 이 계정에서 조회가 거절됐고, 비용 조회는 하루쯤 늦고 조회마다 돈이 들어 넣지 않았다.
   - 오늘·누적은 `--aws-usage-file`에 저장해 서버를 다시 켜도 이어진다. 보낸 음성이 4초 쌓일 때마다 저장하므로 비정상 종료 때 빠지는 양은 5초 이하다.
   - 시연 서버와 비교 도구처럼 두 프로그램이 같은 파일을 써도 된다. 저장할 때 파일을 잠그고 최신 값에 새로 보낸 초만 더한다. 한도와 화면 금액에도 다른 프로그램이 저장한 초가 들어간다. 아직 저장하지 않은 초(프로그램마다 4초 안팎)는 서로 보이지 않으므로, 두 프로그램이 함께 한도에 닿으면 한도를 5초까지 넘길 수 있다.
@@ -473,21 +473,33 @@ python -m lc.stt_vs --mode mock
 - 브라우저 창이 가려지거나 최소화되면 조회 타이머가 느려질 수 있다. 그러면 지연이 실제보다 크게 잡힌다.
 - GPU 메모리는 프로세스별이 아니라 GPU 전체 사용량이다.
 
-# AI 엔진 (LC-44, LC-45)
+# AI 엔진 (LC-44, LC-45, LC-47)
 
-방송 음성을 판정해 결과를 백엔드로 보낼 서버다. **지금은 실행 환경과 이벤트 형식만 있다.** 서버는 켜졌는지만 답하고, 음성 받기와 판정은 LC-46에서 넣는다.
+방송 음성을 판정해 결과를 백엔드로 보낼 서버다. 코드는 [ai-engine/](ai-engine/)에 있고 폴더, 헬스 주소, 환경변수, 검사 방법을 팀 저장소 형식에 맞췄다. **지금 서버는 켜졌는지만 답한다.** 음성 받기와 판정은 LC-46에서 넣는다.
+
+- 판정, Transcribe, 금액 한도의 코드는 `ai-engine/app/`에 한 벌만 있다. 시연 페이지(`lc/`)가 이것을 불러 쓴다. 반대로 `ai-engine/`은 `lc/`를 부르지 않는다.
 
 - 백엔드와의 약속(팀 합의 전 제안): [AI 엔진 연동 형식 v0](docs/api/ai-engine-v0.md)
-- 이벤트를 만드는 코드: `engine/events.py`. 형식을 바꾸면 `python -m engine.events`로 스키마를 다시 만든다.
+- 이벤트를 만드는 코드: `ai-engine/app/events.py`. 형식을 바꾸면 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든다.
+
+`ai-engine/`을 고쳤으면 그 폴더에서 아래를 모두 통과시킨다. 앞의 셋은 형식과 타입 표기, 마지막은 테스트다.
+
+```powershell
+cd ai-engine
+..\.venv\Scripts\ruff format --check .
+..\.venv\Scripts\ruff check .
+..\.venv\Scripts\ruff check --select ANN .
+..\.venv\Scripts\python -m unittest discover -s tests
+```
 
 Docker Desktop을 켠 뒤 엔진과 Redis를 함께 띄운다.
 
 ```bash
 docker compose up --build --wait
-curl http://127.0.0.1:8000/health
+curl http://127.0.0.1:8000/health        # /stt-health도 같은 답을 한다
 docker compose down
 ```
 
-- 엔진(8000)과 Redis(6379)는 이 PC에서만 접속된다.
+- 엔진(8000)과 Redis(6379)는 이 PC에서만 접속된다. 포트는 `.env`의 `AI_ENGINE_PORT`, `REDIS_PORT`로 바꾼다.
 - 키는 `.env`에만 적는다(`.env.example`을 복사). `.env`는 저장소와 이미지에 들어가지 않는다.
-- PR을 올리면 GitHub Actions가 3.12에서 자동 테스트, 링크 검사, 이미지 만들기와 실행을 확인한다. 비밀 값을 쓰지 않고 외부 AI와 AWS를 부르지 않는다.
+- PR을 올리면 GitHub Actions가 3.12에서 자동 테스트, `ai-engine/` 검사, 링크 검사, 이미지 만들기와 실행을 확인한다. 비밀 값을 쓰지 않고 외부 AI와 AWS를 부르지 않는다.

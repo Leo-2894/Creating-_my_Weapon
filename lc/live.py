@@ -21,10 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import context, correct, display, edit, export, judge, models, qa, stt, transcribe, usage
+from app import judge, transcribe, usage
+from app.model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
+from . import context, correct, display, edit, export, models, qa, stt
 from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
 from .classifier import MockClassifier
-from .model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
 from .runner import UNKNOWN, load, percentile
 
 HOST = "127.0.0.1"

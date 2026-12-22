@@ -16,9 +16,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from lc import context, display, export, judge, live
+from lc import context, display, export, live
+from app import judge
 from lc.bench import SyncExecutor
-from lc.model_client import OK, TIMEOUT, CallResult
+from app.model_client import OK, TIMEOUT, CallResult
 
 SR = live.SR
 

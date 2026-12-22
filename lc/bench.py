@@ -14,7 +14,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 from . import context, stt
-from .model_client import OK, OllamaClient
+from app.model_client import OK, OllamaClient
 from .runner import UNKNOWN, percentile
 
 CAP_SKIPPED, BUSY_SKIPPED, EMPTY_SKIPPED = "상한 초과 미호출", "이전 호출 진행 중 미호출", "자막 없음 미호출"

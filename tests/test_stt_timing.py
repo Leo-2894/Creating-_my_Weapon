@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import stt_timing as st  # noqa: E402
-from lc import transcribe as tr  # noqa: E402
+from app import transcribe as tr  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 
 

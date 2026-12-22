@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from lc import bench, context, stt
-from lc.model_client import OK, TIMEOUT, UNREACHABLE, CallResult
+from app.model_client import OK, TIMEOUT, UNREACHABLE, CallResult
 
 STATE = {"current_product": "크림", "summary": "요약", "price": "1만원", "volume": None, "bundle": None}
 

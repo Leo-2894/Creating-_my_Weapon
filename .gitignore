@@ -14,6 +14,7 @@
 /results/fix-*
 /results/qa-*
 __pycache__/
+.ruff_cache/
 /.venv/
 
 # 녹음·모델·자막 원문(LC-06~LC-09: 저장소·GitHub에 올리지 않는다)

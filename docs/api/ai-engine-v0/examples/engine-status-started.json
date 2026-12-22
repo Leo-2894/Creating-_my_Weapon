@@ -1,6 +1,6 @@
 {
   "schemaVersion": "0",
-  "eventId": "session-1:STATUS:1",
+  "eventId": "session-1:STATUS:0b6f0b6f0b6f0b6f0b6f0b6f0b6f0b6f",
   "broadcastId": "broadcast-1",
   "sessionId": "session-1",
   "phase": "STARTED",

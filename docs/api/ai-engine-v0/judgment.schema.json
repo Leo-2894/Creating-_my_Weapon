@@ -266,7 +266,7 @@
       "title": "productId"
     },
     "utteranceId": {
-      "minimum": 1,
+      "minimum": 0,
       "title": "utteranceId",
       "type": "integer"
     },

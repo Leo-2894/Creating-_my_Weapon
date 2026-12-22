@@ -14,7 +14,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from lc import context, display, export, live, transcribe as tr, usage
+from lc import context, display, export, live
+from app import transcribe as tr, usage
 from lc.bench import SyncExecutor
 from lc.runner import load
 from test_live import feed_all, tone_pcm
@@ -417,7 +418,7 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
         self.assertEqual((a.blocked(0.5), b.blocked(0.5)), (tr.LIMIT, tr.LIMIT))
 
     def test_two_processes_saving_at_once_lose_nothing(self):
-        code = ("import sys; from lc.usage import Usage\n"
+        code = ("import sys; import lc; from app.usage import Usage\n"
                 "u = Usage(sys.argv[1], 0.0001, 1000.0)\n"
                 "for _ in range(60): u.add(4.0)\n"
                 "u.flush(); sys.exit(u.unsaved > 0)")

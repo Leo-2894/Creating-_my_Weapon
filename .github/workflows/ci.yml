@@ -11,11 +11,19 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version-file: .python-version
-      - run: python -V && pip install -r requirements.txt
+      - run: python -V && pip install -r ai-engine/requirements.txt -r ai-engine/requirements-dev.txt
       - run: python -m unittest discover -s tests
+      - name: ai-engine 검사(팀 CI의 세 명령과 타입 표기)
+        working-directory: ai-engine
+        run: |
+          ruff format --check .
+          ruff check .
+          ruff check --select ANN .
+          python -m unittest discover -s tests
       - run: node tools/check-links.js
       - name: Docker 이미지를 만들고 Redis와 함께 띄우기
         run: |
           docker compose up --build --wait --wait-timeout 120
           docker compose exec -T engine python -V
           curl -fsS http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:8000/stt-health

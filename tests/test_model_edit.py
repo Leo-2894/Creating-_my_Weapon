@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from lc import context, display, edit, export, live, model_client, models
+from lc import context, display, edit, export, live, models
+from app import model_client
 from lc.bench import SyncExecutor
 from lc.classifier import MockClassifier
 from test_live import SR, SYN, Base, FakeJudge, Server, feed_all, read_export, tone_pcm

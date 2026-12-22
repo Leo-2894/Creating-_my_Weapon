@@ -1,4 +1,4 @@
-# AI 엔진(engine/)의 패키지. 버전은 여기서만 고친다(LC-44).
+# AI 엔진의 패키지. 버전은 여기서만 고친다(LC-44). pyproject.toml과 이미지도 이 파일을 읽는다.
 fastapi==0.168.4
 pydantic==2.14.4
 redis==8.2.1

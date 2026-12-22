@@ -17,7 +17,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from lc import judge, live, stt, stt_vs, transcribe as tr, usage  # noqa: E402
+from lc import live, stt, stt_vs  # noqa: E402
+from app import judge, transcribe as tr, usage  # noqa: E402
 from lc.bench import pct, write_csv  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 from lc.runner import UNKNOWN, load, percentile  # noqa: E402

@@ -10,7 +10,7 @@ import time
 from difflib import SequenceMatcher
 
 from .compare import edit_distance, normalize
-from .model_client import OK, TIMEOUT, CallResult
+from app.model_client import OK, TIMEOUT, CallResult
 
 LIMIT_S, CONTEXT_S, MAX_CHANGE = 1.0, 10.0, 0.3
 WORDS, BY_AI = "단어 목록", "AI"
