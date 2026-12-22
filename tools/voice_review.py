@@ -1,7 +1,7 @@
 """음성판 전체 재검수(LC-38) 도구. lc/ 코드는 고치지 않고 시연 페이지를 감싸 실행하고, 기록하고, 채점한다.
 
     .venv/Scripts/python tools/voice_review.py prepare --synthetic <합성 wav> [--recording <녹음>]
-    .venv/Scripts/python tools/voice_review.py serve [--fault <이름>] -- --port 8795 [--aws-profile <프로필 이름>] [--fix-words <단어 목록>]
+    .venv/Scripts/python tools/voice_review.py serve [--fault <이름>] -- --port 8795 [--aws-profile <프로필 이름> | --stt whisper] [--fix-words <단어 목록>]
     .venv/Scripts/python tools/voice_review.py qa --questions <질문 CSV>
     .venv/Scripts/python tools/voice_review.py score
 
@@ -64,12 +64,13 @@ review.watch = () => {
     if (document.hidden !== was) { was = document.hidden; w.hidden ||= was; w.hidden_log.push([new Date().toLocaleTimeString("ko-KR"), Math.round(audio.currentTime), was ? "가려짐" : "보임"]); } w.timer_gap_ms = Math.max(w.timer_gap_ms, Math.round(t - tick)); tick = t; if (!w.on) clearInterval(iv); }, 100);
   return w;
 };
-review.run = async (label, { file, stt = "whisper", ai = false, ctx: state = false, fix = false, questions = [], start = "play" }) => {
+review.run = async (label, { file, ai = false, ctx: state = false, fix = false, questions = [], start = "play" }) => {
+  await review.until(() => sttConf); const stt = sttConf.name;  // 음성 인식은 서버를 켤 때 정한다
   if (file.startsWith("rec") && stt !== "whisper") throw new Error("녹음은 Transcribe로 보내지 않는다");
   const me = review.runs[label] = { state: "시작", asked: [] }, errors0 = review.errors.length;
   try {
     if (review.name !== file) await review.load(file);
-    review.set("ai", ai); review.set("ctx", state); review.set("fix", fix); $("stt").value = stt; $("stt").onchange();
+    review.set("ai", ai); review.set("ctx", state); review.set("fix", fix);
     const before = await (await fetch("/api/usage")).json(), w = review.watch();
     $(start).click(); await review.until(() => sid && playing); me.state = "재생 중";
     const len = audio.duration, todo = questions.map(([at, q]) => (async () => { await review.until(() => audio.currentTime >= at || !sid, 1e7); me.asked.push(await review.ask(q)); })());

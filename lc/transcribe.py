@@ -26,13 +26,23 @@ SR, PIECE = 16000, 3200  # 16kHz 16비트 단일 채널, 0.1초 조각
 LINE_S = 3.0
 ENDERS = (".", "?", "!")
 LOGIN, DENIED, NETWORK = "로그인 만료", "권한 없음", "인터넷 끊김"
-MESSAGES = {LOGIN: "AWS 로그인이 만료됐거나 로그인 정보가 없습니다. AWS에 다시 로그인하세요",
-            DENIED: "이 AWS 로그인으로는 Transcribe를 쓸 권한이 없습니다",
-            NETWORK: "AWS와의 연결이 끊겼습니다. 인터넷 연결을 확인하세요",
-            LIMIT: "오늘 쓸 수 있는 금액 한도에 닿았습니다. Transcribe를 멈췄습니다",
-            BROKEN: "금액 기록 파일을 읽지 못해 Transcribe를 멈췄습니다",
-            UNSAVED: "금액 기록을 저장하지 못해 Transcribe를 멈췄습니다"}
-AFTER = "받아쓰기를 멈췄습니다. Whisper로 바꿔 다시 재생하세요"
+NO_PROFILE = "로그인 프로필 없음"
+LOGIN_HOW = "PowerShell에서 aws login --profile <프로필 이름> 을 실행해 로그인"
+# 종류 → (이유, 할 일)
+MESSAGES = {LOGIN: ("AWS 로그인이 만료됐거나 로그인 정보가 없습니다", f"{LOGIN_HOW}한 뒤 ▶를 누르세요"),
+            DENIED: ("이 AWS 로그인으로는 Transcribe를 쓸 권한이 없습니다", "AWS 계정 관리자에게 Transcribe 권한을 받은 뒤 ▶를 누르세요"),
+            NETWORK: ("AWS와의 연결이 끊겼습니다", "인터넷 연결을 확인한 뒤 ▶를 누르세요"),
+            NO_PROFILE: ("AWS 로그인 프로필을 정하지 않고 서버를 켰습니다", f"{LOGIN_HOW}한 뒤, 서버를 끄고 --aws-profile <프로필 이름> 을 붙여 다시 켜세요"),
+            LIMIT: ("오늘 쓸 수 있는 금액 한도에 닿았습니다", "내일 다시 재생하거나, 서버를 끄고 --aws-daily-limit을 늘려 다시 켜세요"),
+            BROKEN: ("금액 기록 파일을 읽지 못했습니다", "서버를 끄고 금액 기록 파일(--aws-usage-file)을 확인한 뒤 다시 켜세요"),
+            UNSAVED: ("금액 기록을 저장하지 못했습니다", "디스크 공간과 기록 폴더의 쓰기 권한을 확인한 뒤 ▶를 누르세요")}
+STOPPED, CANNOT = "자막과 경고가 멈췄습니다", "자막과 경고를 켤 수 없어 재생하지 않습니다"
+
+
+def guide(kind, title=STOPPED):
+    """화면에 크게 보일 [제목, 이유, 할 일]."""
+    why, todo = MESSAGES[kind]
+    return [title, f"이유: {why}", f"할 일: {todo}"]
 
 
 class AwsError(Exception):
@@ -182,12 +192,22 @@ class WebSocket:
                 return op, b"".join(parts)
 
     def close(self):
+        """닫는다고 알리고 끊는다. 받는 스레드가 깨어나 release()로 소켓을 놓아준다."""
         try:
             self.send(b"", 8)
+            self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         try:
             self.sock.close()
+        except OSError:
+            pass
+
+    def release(self):
+        """받는 스레드가 마지막에 부른다. 읽기용 파일까지 닫아야 운영체제가 소켓을 정리한다."""
+        self.close()
+        try:
+            self.f.close()
         except OSError:
             pass
 
@@ -252,7 +272,7 @@ class Connection:
             why = None if self.ending else NETWORK
         else:
             why = why or (None if self.ending else NETWORK)
-        self.ws.close()
+        self.ws.release()
         self.on_close(why)
 
 
@@ -265,11 +285,26 @@ class Service:
     def __init__(self, profile, get_credentials=credentials):
         self.profile, self.get, self.creds = profile, get_credentials, None
 
-    def connect(self, on_result, on_close):
+    def login(self):
+        """로그인 정보를 준비한다. 못 읽으면 AwsError."""
         exp = (self.creds or {}).get("Expiration")
         if not self.creds or exp and dt.datetime.fromisoformat(exp.replace("Z", "+00:00")) < dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2):
             self.creds = self.get(self.profile)
-        return Connection(self.creds, on_result, on_close)
+        return self.creds
+
+    def connect(self, on_result, on_close):
+        def closed(why):
+            self._forget(why)
+            on_close(why)
+        try:
+            return Connection(self.login(), on_result, closed)
+        except AwsError as e:
+            self._forget(e.kind)
+            raise
+
+    def _forget(self, why):
+        if why == LOGIN:  # 거절된 로그인 정보를 들고 있으면 다시 로그인해도 또 거절된다
+            self.creds = None
 
 
 # 줄 나누기 --------------------------------------------------------------------------------
@@ -283,6 +318,8 @@ def _join(items):
 class Lines:
     """AWS 결과 → 완성된 줄. 한 번 완성한 단어는 다시 내지 않고, AWS가 나중에 바꾸면 바뀐 줄 수만 센다."""
 
+    bare_punct = False  # True면 문장부호로 시작하는 줄도 그대로 낸다(LC-39의 기록을 그때 규칙으로 다시 셀 때만)
+
     def __init__(self, line_s=LINE_S):
         self.line_s, self.results, self.out, self.revised, self.n = line_s, {}, [], set(), 0
         self.lock = threading.Lock()
@@ -293,7 +330,7 @@ class Lines:
                      for it in (r.get("Alternatives") or [{}])[0].get("Items", [])]
             cur = self.results.setdefault(r["ResultId"], {"items": [], "done": 0, "line_of": []})
             for i, it in enumerate(items[:cur["done"]]):
-                if it["Content"] != cur["items"][i]["Content"]:
+                if cur["line_of"][i] and it["Content"] != cur["items"][i]["Content"]:
                     self.revised.add(cur["line_of"][i])
             if len(items) < cur["done"]:  # AWS가 줄였다: 이미 낸 단어는 그대로 두고 뒤만 받는다
                 items = cur["items"][:cur["done"]]
@@ -348,8 +385,14 @@ class Lines:
         part = cur["items"][cur["done"]:k]
         if not part:
             return
+        cur["done"] = k
+        while part and part[0]["Type"] == "punctuation" and not self.bare_punct:  # 앞줄이 끝난 뒤에 온 마침표. 이것만으로 줄을 만들지 않는다
+            part = part[1:]
+            cur["line_of"] = cur["line_of"] + [0]
+        if not part:
+            return
         self.n += 1
-        cur["done"], cur["line_of"] = k, cur["line_of"] + [self.n] * len(part)
+        cur["line_of"] = cur["line_of"] + [self.n] * len(part)
         self.out.append((part[0]["StartTime"], part[-1]["EndTime"], _join(part)))
 
 
@@ -405,7 +448,6 @@ class Engine:
             self.pause()
         if lost:
             self._lost_gap(at)
-        self.notices.append(f"{MESSAGES[kind]}. {AFTER}")
         self.usage.flush()
 
     def _closed(self, conn, why):  # 받는 스레드에서 불린다
@@ -513,15 +555,22 @@ class Engine:
 class MockService:
     """보낸 음성 word_s초마다 단어 하나를 들은 것으로 친다. 단어 끝에서 stable_s초가 지나면 '안정'.
     final_s초마다(None이면 연결이 끝날 때만) 확정한다: 쉬지 않고 말하는 방송을 흉내 낸다.
+    words: 들은 것으로 칠 단어를 차례로 돌려 쓴다(없으면 모의1, 모의2, …).
     fail: 연결할 때마다 하나씩 꺼내 쓰는 오류 종류(None이면 연결됨). drops: 연결마다 하나씩 꺼내 쓰는 (이만큼 보낸 뒤, 끊긴 이유).
     실제 연결처럼 0.1초씩 보내므로 소리 조각 가운데에서도 끊긴다."""
 
     label, place = "모의", "모의(외부 전송 없음)"
+    login_error = ""  # 로그인하지 않은 상황을 흉내 낼 때 오류 종류를 넣는다
     notice = "모의 Transcribe: 음성을 밖으로 보내지 않습니다. 금액은 모의 기록 파일에만 셉니다"
 
-    def __init__(self, word_s=0.4, stable_s=1.5, final_s=None, punct_every=0, fail=(), drops=()):
+    def __init__(self, word_s=0.4, stable_s=1.5, final_s=None, punct_every=0, fail=(), drops=(), words=()):
         self.word_s, self.stable_s, self.final_s, self.punct = word_s, stable_s, final_s, punct_every
+        self.words = list(words)
         self.fail, self.drops, self.connects, self.sent = list(fail), list(drops), 0, 0.0
+
+    def login(self):
+        if self.login_error:
+            raise AwsError(self.login_error)
 
     def connect(self, on_result, on_close):
         self.connects += 1
@@ -538,7 +587,8 @@ class _MockConn:
 
     def _word(self, i):
         s = i * self.svc.word_s
-        text = f"모의{i + 1}" + ("." if self.svc.punct and (i + 1) % self.svc.punct == 0 else "")
+        w = self.svc.words
+        text = (w[i % len(w)] if w else f"모의{i + 1}") + ("." if self.svc.punct and (i + 1) % self.svc.punct == 0 else "")
         return {"StartTime": s, "EndTime": s + self.svc.word_s * 0.9, "Content": text, "Type": "pronunciation"}
 
     def _emit(self, final):
