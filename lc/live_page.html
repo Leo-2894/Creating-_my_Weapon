@@ -20,10 +20,20 @@
   mark { background: #fe9; } .before { font-weight: normal; font-size: 90%; color: #666; }
   #qa_list { max-height: 40vh; overflow-y: auto; } #qa_list > div { border-top: 1px solid #ccc; padding: 4px 0; } #question { width: 60%; }
   #summary { padding-left: 18px; }
+  #usage_bar { grid-column: 1 / -1; position: sticky; top: 0; z-index: 2; background: #fff; border-bottom: 1px solid #ccc; padding: 6px; }
+  #usage { font-weight: bold; } #usage_bar.warn { background: #fe9; } #usage_bar.stop, #usage_bar.broken { background: #fcc; }
+  #stt_msg { color: #c00; font-weight: bold; min-height: 1.4em; }
 </style>
 </head>
 <body>
+<div id="usage_bar" aria-live="polite"><span id="usage">AWS 사용 금액(추정) · 불러오는 중</span>
+  <span class="help">추정: 이 도구가 AWS로 보낸 음성 길이 × 요금입니다. 무료 사용량과 크레딧은 빼지 않았고, 다른 도구나 다른 사람이 쓴 금액은 들어가지 않습니다. 정확한 청구액은 AWS 결제 화면에서 확인하세요.</span></div>
 <main>
+  <div>
+    <label>음성 인식 <select id="stt"><option value="whisper">Whisper (PC 안)</option><option value="transcribe">Transcribe (외부 전송)</option></select></label>
+    <span class="help" id="n_stt"></span>
+  </div>
+  <div id="stt_msg" aria-live="assertive"></div>
   <div>
     <label>음성 파일 <input type="file" id="file" accept="audio/*"></label>
     <button id="gen" type="button">시험 음성 만들기</button>
@@ -64,6 +74,7 @@
   <div>완성된 자막: <b id="lines">아직 없음</b></div>
   <div title="느릴 때 = 100번 중 95번은 이 시간 안">말한 뒤 자막까지: <b id="sub_lat">아직 없음</b></div>
   <div>받은 음성: <span id="audio_s">아직 없음</span></div>
+  <div>음성 인식: <span id="stt_n">아직 없음</span></div>
   <div>처리 속도: <span id="speed">아직 없음</span></div>
   <div>그래픽카드 메모리 최대: <span id="gpu">아직 없음</span></div>
   <h2>경고 (검토 후보, 법적 판정 아님)</h2>
@@ -117,6 +128,7 @@ function setButtons() {
   $("stop").disabled = !sid;
   $("restart").disabled = !has;
   $("play").disabled ||= working; $("restart").disabled ||= working; $("wav").disabled = !has || working;
+  $("stt").disabled = !!sid;  // 재생 중에는 음성 인식을 바꾸지 못한다
 }
 
 // source: 고른 원본. edited: 마지막으로 고친 소리. 편집 값이 모두 비면 원본을 그대로 재생한다
@@ -226,6 +238,7 @@ async function pollNow() {
 
 async function handle(ev) {
   if (ev.type === "partial") { $("partial").textContent = ev.text; }
+  else if (ev.type === "stt") { $("stt_msg").textContent = ev.text; }
   else if (ev.type === "line") {
     const div = document.createElement("div"); div.className = "line"; div.id = `line${ev.id}`;
     const text = document.createElement("span"); text.textContent = `${ev.id}. ${ev.text}`; div.appendChild(text);
@@ -287,13 +300,13 @@ async function start(edit) {
   try {
     const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked, judge_model: using.judge || null,
       context_model: using.context || null, classifier: $("cls").checked, threshold: $("cls_at").valueAsNumber, edit,
-      fix: $("fix").checked, fix_model: using.fix || null, qa_model: using.qa || null });
+      fix: $("fix").checked, fix_model: using.fix || null, qa_model: using.qa || null, stt: $("stt").value });
     if (r.error) throw new Error(r.error);
     sid = lastSid = r.sid; since = 0; using = r.using; qaUsing = using.qa; showNotes();
     $("info").textContent = r.view;
   } catch (e) { using = null; showNotes(); throw e; }
   document.querySelectorAll(".line").forEach(x => x.remove()); $("warns").textContent = ""; $("partial").textContent = ""; $("summary").textContent = ""; $("export_msg").textContent = "";
-  shownAt = {}; $("qa_list").textContent = ""; $("qa_msg").textContent = "";
+  shownAt = {}; $("qa_list").textContent = ""; $("qa_msg").textContent = ""; $("stt_msg").textContent = ""; setButtons();
   poll = setInterval(pollOnce, 200);
 }
 
@@ -373,12 +386,29 @@ $("play").onclick = async () => {
     sel.replaceChildren(...(use === "fix" ? fixModels : models).map(m => new Option(m.text, m.model))); sel.value = use === "fix" ? c.default_fix : c.default; sel.onchange = showNotes;
   }
   showNotes();
+  sttConf = c.stt; $("stt").value = c.stt.default; $("stt").onchange = sttNote; sttNote();
   for (const [k, [low, high]] of Object.entries(c.limits)) { $("e_" + k).min = low; $("e_" + k).max = high; $("e_" + k).title = `${low}~${high}`; }
 })();
 $("pause").onclick = async () => {
   playing = false; audio.pause(); flush(); await ctx.suspend();
   $("status").textContent = "일시정지"; setButtons();
+  await sendQ; if (sid) api("/api/pause", { sid });  // Transcribe 연결을 닫는다: 멈춘 동안에는 보내지 않는다
 };
+
+// 음성 인식 안내와 금액 줄(LC-35, LC-36). 금액 줄은 재생하지 않을 때도 1초마다 바꾼다
+let sttConf = null;
+function sttNote() {
+  if (!sttConf) return;
+  const t = $("stt").value === "transcribe";
+  $("n_stt").textContent = t ? (sttConf.transcribe_block || sttConf.transcribe_notice) : sttConf.whisper_notice;
+}
+async function usageNow() {
+  try {
+    const u = await (await fetch("/api/usage")).json();
+    $("usage").textContent = u.text; $("usage_bar").className = u.level;
+  } catch { $("usage").textContent = "AWS 사용 금액(추정) · 확인 불가: 서버에 연결하지 못했습니다"; $("usage_bar").className = "broken"; }
+}
+usageNow(); setInterval(usageNow, 1000);
 $("stop").onclick = async () => { await stopAll(); audio.currentTime = 0; };
 $("restart").onclick = async () => { await stopAll(); audio.currentTime = 0; $("play").onclick(); };
 audio.onended = async () => { await stopAll(); };

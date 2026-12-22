@@ -50,6 +50,24 @@ def settings(max_buffer, min_silence, hint):
     return f"{min_silence:g}초 쉬거나 {max_buffer:g}초가 차면 자막 확정 · 단어 힌트 {hint}"
 
 
+def stt_settings(s):
+    """시작 안내의 자막 설정. Transcribe는 줄 나누기 규칙을 적는다."""
+    if s.streaming:
+        return "Transcribe: AWS가 확정하거나, 안정된 말이 문장 끝까지 오거나, 줄이 3초 차면 자막 완성"
+    return settings(s.max_buffer, s.min_silence, "켬" if s.engine.hotwords else "끔")
+
+
+def stt_text(t):
+    """음성 인식 한 줄: 방식, 보낸 음성, 추정 금액, 빠진 구간."""
+    if not t:
+        return NONE
+    if t["engine"] == "Whisper":
+        return "Whisper(PC 안) · AWS로 보낸 음성 없음"
+    gaps = ", ".join(f"{s:g}~{e:g}초" for s, e in t["gaps"]) or "없음"
+    return (f"Transcribe · 보낸 음성 {duration(t['sent_s'])} · 추정 ${t['usd']:.2f} · 다시 연결 {t['reconnects']}회 · "
+            f"자막이 빠진 구간 {gaps} · AWS가 나중에 고친 줄 {t['revised_lines']}줄" + ("" if t["error"] == "없음" else f" · 멈춘 이유: {t['error']}"))
+
+
 def duration(sec):
     m, s = divmod(round(sec), 60)
     return f"{m}분 {s}초" if m else f"{s}초"
@@ -170,7 +188,7 @@ def stats_view(s):
             "gap_n": f"{s['ai_gaps']}줄", "cap_n": f"{s['ai_caps']}줄", "stop_n": f"{s['ai_stops']}줄",
             "ai_calls": f"{s['ai_calls']}회 (최대 {s['ai_max']}회)", "ai_pending": f"{s['ai_pending']}줄",
             "calls": f"{s['context_calls']}회 (최대 {s['context_max']}회)", "clast": last,
-            "cls_n": classifier_text(s.get("classifier")), "fix_n": fix_text(s.get("fix"))}
+            "cls_n": classifier_text(s.get("classifier")), "fix_n": fix_text(s.get("fix")), "stt_n": stt_text(s.get("stt"))}
 
 
 def summary_view(s):
@@ -190,12 +208,13 @@ def summary_view(s):
         reasons[gap_reason(d)] = reasons.get(gap_reason(d), 0) + n
     out = [
         f"처리 방식: {device(s['device'])}",
+        f"음성 인식: {stt_text(s['stt'])}",
         f"재생한 음성: {duration(s['audio_s'])}",
         f"완성된 자막: {s['lines']}줄 (화면 표시 {s['lines_shown']}줄)",
         f"말한 뒤 자막까지: {usual_slow(s['latency_ms']['p50'], s['latency_ms']['p95'], s['lines'] > 0)}",
         f"처리 속도: {speed(s['rtf'])}",
         f"그래픽카드 메모리 최대: {memory(s['gpu_mem_peak_mib'])}",
-        f"자막 설정: {settings(st['max_buffer_s'], st['min_silence_s'], st['hint'])}",
+        f"자막 설정: {settings(st['max_buffer_s'], st['min_silence_s'], st['hint'])}" if s["stt"]["engine"] == "Whisper" else "자막 설정: Transcribe 줄 나누기(확정, 문장 끝, 3초)",
         warned("규칙 경고", w["rule"]),
         warned("AI 경고", w["ai"]),
         f"AI 답 없음: {w['ai_gap']['count']}줄" + (" (" + ", ".join(f"{k} {n}줄" for k, n in reasons.items()) + ")" if reasons else ""),

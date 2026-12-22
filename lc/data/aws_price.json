@@ -1,0 +1,4 @@
+{
+  "note": "Amazon Transcribe 실시간 받아쓰기 요금(LC-36). 화면 금액은 보낸 음성 길이 × usd_per_second로 추정한다. 요금이 바뀌면 이 파일만 고치고 checked를 바꾼다.",
+  "transcribe_streaming": {"region": "ap-northeast-2", "usd_per_second": 0.0001667, "checked": "2026-12-21", "source": "AWS 요금 조회(서울, 1분에 약 $0.01)"}
+}

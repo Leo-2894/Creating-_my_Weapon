@@ -1,0 +1,293 @@
+"""Transcribe 음성 인식과 금액 표시(LC-35, LC-36). 모의 Transcribe만 쓰고 AWS를 부르지 않는다."""
+import datetime as dt
+import io
+import json
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+from lc import context, display, live, transcribe as tr, usage
+from lc.bench import SyncExecutor
+from test_live import feed_all, tone_pcm
+
+RATE = 0.0001667
+
+
+def silence(sec):
+    return b"\0\0" * int(sec * live.SR)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.ledger = self.dir / "usage.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def usage(self, limit=1.0):
+        return usage.Usage(self.ledger, RATE, limit)
+
+    def session(self, svc, use=None):
+        self.eng = tr.Engine(svc, use or self.usage())
+        return live.Session(self.eng, context.MockContextClient(), self.dir / "out", self.dir / "priv", ctx_out=io.StringIO())
+
+    def feed(self, s, sec, chunk=0.5, start=0.0):
+        """조각마다 작업 스레드가 보낼 때까지 기다린다: 실제 시간으로 재생한 것과 같다."""
+        for i in range(round(sec / chunk)):
+            s.feed(silence(chunk), start + (i + 1) * chunk)
+            self.wait(lambda: not self.eng.q)
+
+    def wait(self, cond):
+        t0 = time.monotonic()
+        while not cond():
+            self.assertLess(time.monotonic() - t0, 5)
+            time.sleep(0.01)
+
+
+class Whisper(Base):  # T-1
+    def test_whisper_makes_no_aws_connection_and_same_lines(self):
+        pcm = tone_pcm([(1, False), (2, True), (1, False), (2, True), (1, False)])
+        texts = []
+        for with_aws in (False, True):
+            svc = tr.MockService()
+            app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
+                           transcribe_service=svc if with_aws else None, aws_usage=self.usage() if with_aws else None)
+            s = app.start()
+            feed_all(s, pcm)
+            summary = app._close(s)
+            texts.append([x["text"].split(" ", 1)[1] for x in s.lines])
+            self.assertEqual((svc.connects, svc.sent), (0, 0.0))
+            self.assertEqual((summary["stt"]["engine"], summary["stt"]["sent_s"], summary["stt"]["usd"]), ("Whisper", 0.0, 0.0))
+        self.assertEqual(texts[0], texts[1])
+        self.assertTrue(texts[0])
+        self.assertFalse(self.ledger.exists())
+
+
+class LineRules(Base):  # T-2
+    def words(self, lines):
+        return [w.rstrip(".") for _, _, x in lines for w in x.split()]
+
+    def test_nonstop_speech_completes_lines_every_three_seconds(self):
+        s = self.session(tr.MockService(final_s=None))
+        self.feed(s, 20, 0.1)
+        s.finish()
+        self.assertEqual([x["text"] for x in s.lines][0].split()[0], "모의1")
+        got = [w for x in s.lines for w in x["text"].split()]
+        self.assertEqual(got, [f"모의{i}" for i in range(1, 51)])  # 빠지거나 두 번 나온 단어가 없다
+        early = [x for x in s.lines if x["confirmed_at"] < 20]
+        self.assertGreaterEqual(len(early), 5)
+        for x in early:
+            self.assertLessEqual(x["confirmed_at"] - x["start"], 3.0 + 0.1 + 1e-6)  # 줄이 시작되고 3초(조각 0.1초 안)에 완성
+            self.assertLessEqual(x["end"] - x["start"], 3.0)
+        for a, b in zip(s.lines, s.lines[1:]):
+            self.assertLessEqual(a["end"], b["start"])
+
+    def test_sentence_end_and_aws_final(self):
+        s = self.session(tr.MockService(punct_every=4))
+        self.feed(s, 8, 0.1)
+        s.finish()
+        ends = [x for x in s.lines if x["text"].endswith(".")]
+        self.assertGreaterEqual(len(ends), 4)
+        self.assertTrue(all(x["confirmed_at"] - x["end"] <= 1.5 + 0.1 + 1e-6 for x in ends))  # 문장 끝이 안정되자마자, 3초를 기다리지 않는다
+        self.assertTrue(all(x["confirmed_at"] - x["start"] <= 3.1 + 1e-6 for x in ends))
+        s = self.session(tr.MockService(final_s=1.0, stable_s=99))
+        self.feed(s, 4, 0.1)
+        s.finish()
+        self.assertEqual(len(s.lines), 4)
+        self.assertEqual(self.words([(0, 0, x["text"]) for x in s.lines]), [f"모의{i}" for i in range(1, 11)])
+
+    def test_completed_words_are_never_changed_only_counted(self):
+        lines = tr.Lines()
+        item = lambda t, c, stable=True: {"StartTime": t, "EndTime": t + 0.3, "Content": c, "Type": "pronunciation", "Stable": stable}
+        lines.update({"ResultId": "a", "IsPartial": True, "Alternatives": [{"Items": [item(0, "가"), item(0.4, "나."), item(0.8, "다", False)]}]}, 10.0)
+        self.assertEqual(lines.take(), [(10.0, 10.7, "가 나.")])
+        self.assertEqual(lines.partial(), "다")
+        lines.update({"ResultId": "a", "IsPartial": False, "Alternatives": [{"Items": [item(0, "카"), item(0.4, "나."), item(0.8, "라")]}]}, 10.0)
+        self.assertEqual(lines.take(), [(10.8, 11.1, "라")])
+        self.assertEqual(len(lines.revised), 1)
+        self.assertEqual(lines.partial(), "")
+
+
+class Pause(Base):  # T-3
+    def test_pause_sends_nothing_and_time_continues(self):
+        svc, use = tr.MockService(), self.usage()
+        s = self.session(svc, use)
+        self.feed(s, 2)
+        s.pause()
+        self.wait(lambda: self.eng.conn is None and not self.eng.q)
+        sent, today = svc.sent, use.today_s()
+        time.sleep(0.3)  # 멈춘 동안
+        self.assertEqual((svc.sent, use.today_s()), (sent, today))
+        self.assertEqual(sent, 2.0)
+        self.feed(s, 2, start=2.0)  # 다시 재생: 받은 음성 길이로 시각을 이어 센다
+        s.end()
+        self.assertEqual(svc.connects, 2)
+        self.assertAlmostEqual(self.eng.sent_s, 4.0)
+        self.assertAlmostEqual(use.today_s(), 4.0)
+        starts = [x["start"] for x in s.lines]
+        self.assertEqual(starts, sorted(starts))
+        self.assertTrue(any(x["start"] >= 2.0 for x in s.lines))
+        self.assertEqual(s.finish()["stt"]["sent_s"], 4.0)
+
+
+class Errors(Base):  # T-4
+    def run_with(self, svc, use=None, sec=3.0):
+        s = self.session(svc, use)
+        self.feed(s, sec)
+        s.finish()
+        return s, [e["text"] for e in s.events if e["type"] == "stt"]
+
+    def test_four_errors_have_different_messages(self):
+        seen = {}
+        for kind in (tr.LOGIN, tr.DENIED):
+            s, notes = self.run_with(tr.MockService(fail=[kind]))
+            self.assertEqual(notes, [f"{tr.MESSAGES[kind]}. {tr.AFTER}"])
+            self.assertEqual(self.eng.stats()["error"], kind)
+            self.assertEqual(self.eng.stats()["gaps"], [[0.0, 3.0]])
+            seen[kind] = notes[0]
+        svc = tr.MockService(fail=[tr.NETWORK, tr.NETWORK])
+        s, notes = self.run_with(svc)
+        self.assertEqual(svc.connects, 2)  # 한 번만 다시 연결한다
+        seen[tr.NETWORK] = notes[-1]
+        s, notes = self.run_with(tr.MockService(), usage.Usage(self.dir / "u2.json", RATE, RATE * 1.0))
+        self.assertEqual(self.eng.sent_s, 1.0)  # 1초 보낸 뒤 한도
+        self.assertEqual(self.eng.stats()["gaps"], [[1.0, 3.0]])
+        seen[tr.LIMIT] = notes[-1]
+        self.assertEqual(len(set(seen.values())), 4)
+        self.assertTrue(all(tr.AFTER in m for m in seen.values()))
+
+    def test_drop_reconnects_once_then_stops(self):
+        svc = tr.MockService(drops=[(1.0, tr.NETWORK)])
+        s, notes = self.run_with(svc, sec=4.0)
+        self.assertEqual((svc.connects, self.eng.reconnects, self.eng.error), (2, 1, ""))
+        self.assertEqual(notes, ["AWS와의 연결이 끊겨 한 번 다시 연결합니다"])
+        svc = tr.MockService(drops=[(1.0, tr.NETWORK), (1.0, tr.NETWORK)])
+        s, notes = self.run_with(svc, sec=4.0)
+        self.assertEqual((svc.connects, self.eng.error), (2, tr.NETWORK))
+        self.assertEqual(notes[-1], f"{tr.MESSAGES[tr.NETWORK]}. {tr.AFTER}")
+        gaps = self.eng.stats()["gaps"]
+        self.assertTrue(gaps and gaps[-1][1] == 4.0)
+        self.assertIn("자막이 빠진 구간", display.stt_text(self.eng.stats()))
+        self.assertTrue(any("자막이 빠진 구간" in x for x in display.summary_view(s.finish())))
+
+    def test_expired_login_drop_does_not_reconnect(self):
+        svc = tr.MockService(drops=[(1.0, tr.LOGIN)])
+        self.run_with(svc)
+        self.assertEqual((svc.connects, self.eng.error), (1, tr.LOGIN))
+
+
+class Money(Base):  # T-5, T-6
+    def test_cost_is_sent_seconds_times_rate_and_survives_restart(self):
+        s = self.session(tr.MockService())
+        self.feed(s, 10)
+        summary = s.finish()
+        self.assertAlmostEqual(summary["stt"]["usd"], round(10 * RATE, 4))
+        v = usage.Usage(self.ledger, RATE, 1.0).view(10.0)  # 서버를 다시 켠 것과 같다
+        self.assertAlmostEqual(v["today_usd"], 10 * RATE)
+        self.assertAlmostEqual(v["playback_usd"], 10 * RATE)
+        self.assertEqual(v["text"], "AWS 사용 금액(추정) · 이번 재생 $0.00 · 오늘 $0.00 / 한도 $1.00 · 누적 $0.00 (음성 0분)")
+        saved = json.loads(self.ledger.read_text(encoding="utf-8"))["days"]
+        self.assertEqual(list(saved.values()), [{"seconds": 10.0, "usd": round(10 * RATE, 4)}])  # 날짜, 초, 금액만
+
+    def test_at_most_five_seconds_are_lost(self):
+        u = self.usage()
+        for _ in range(37):
+            u.add(0.5)
+            self.assertLessEqual(u.unsaved, 5.0)
+            on_disk = usage.Usage(self.ledger, RATE, 1.0).today_s()
+            self.assertLessEqual(u.today_s() - on_disk, 5.0)
+
+    def test_warn_and_stop_levels(self):
+        u = usage.Usage(self.ledger, 0.01, 1.0)
+        u.add(79)
+        self.assertEqual(u.view()["level"], "ok")
+        u.add(1)
+        self.assertEqual(u.view()["level"], "warn")
+        u.add(20)
+        self.assertEqual((u.view()["level"], u.blocked()), ("stop", "하루 한도 도달"))
+        self.assertIn("오늘 $1.00 / 한도 $1.00", u.view()["text"])
+
+    def test_limit_stops_only_transcribe(self):
+        u = usage.Usage(self.ledger, RATE, RATE * 2)
+        u.add(2)
+        app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
+                       transcribe_service=tr.MockService(), aws_usage=u)
+        with self.assertRaisesRegex(ValueError, "하루 한도"):
+            app.start(stt_choice="transcribe")
+        s = app.start(stt_choice="whisper")  # Whisper는 계속 쓸 수 있다
+        feed_all(s, tone_pcm([(1, False), (2, True), (1, False)]))
+        self.assertTrue(app._close(s)["lines"])
+
+    def test_broken_ledger_shows_unknown_and_blocks(self):
+        self.ledger.write_text("{깨진", encoding="utf-8")
+        u = self.usage()
+        self.assertTrue(u.broken)
+        self.assertIn("확인 불가", u.view()["text"])
+        self.assertNotIn("$0.00", u.view()["text"])
+        app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
+                       transcribe_service=tr.MockService(), aws_usage=u)
+        with self.assertRaisesRegex(ValueError, "읽지 못함"):
+            app.start(stt_choice="transcribe")
+        u.add(10)
+        u.flush()
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), "{깨진")  # 망가진 기록을 덮어쓰지 않는다
+
+    def test_usage_is_served_without_playback(self):
+        app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
+                       transcribe_service=tr.MockService(), aws_usage=self.usage())
+        httpd = live.serve(app, 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+            d = json.loads(urllib.request.urlopen(base + "/api/usage").read())
+            self.assertTrue(d["text"].startswith("AWS 사용 금액(추정)"))
+            c = json.loads(urllib.request.urlopen(base + "/api/config").read())["stt"]
+            self.assertEqual((c["default"], c["transcribe_block"]), ("whisper", ""))
+            page = urllib.request.urlopen(base + "/").read().decode("utf-8")
+            for k in ('id="usage"', 'id="stt"', "position: sticky", "/api/pause", "setInterval(usageNow, 1000)"):
+                self.assertIn(k, page)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+class Protocol(unittest.TestCase):
+    def test_event_round_trip_and_check(self):
+        msg = tr.encode_event(b"\1\2\3")
+        heads, body = tr.decode_event(msg)
+        self.assertEqual((heads, body), (tr.AUDIO, b"\1\2\3"))
+        bad = msg[:-1] + bytes([msg[-1] ^ 1])
+        self.assertRaises(ValueError, tr.decode_event, bad)
+
+    def test_presign_has_settings_and_no_secret(self):
+        creds = {"AccessKeyId": "AKIDEXAMPLE", "SecretAccessKey": "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "SessionToken": "tok/en+="}
+        host, path = tr.presign(creds, dt.datetime(2026, 12, 22, 1, 2, 3, tzinfo=dt.timezone.utc))
+        self.assertEqual(host, "transcribestreaming.ap-northeast-2.amazonaws.com:8443")
+        for k in ("language-code=ko-KR", "sample-rate=16000", "media-encoding=pcm", "partial-results-stability=high",
+                  "enable-partial-results-stabilization=true", "X-Amz-Date=20261222T010203Z", "X-Amz-Security-Token=tok%2Fen%2B%3D"):
+            self.assertIn(k, path)
+        self.assertRegex(path, r"X-Amz-Signature=[0-9a-f]{64}$")
+        self.assertNotIn(creds["SecretAccessKey"], path)
+
+    def test_credentials_errors_are_kinds_only(self):
+        run = lambda code, out="", err="": (lambda *a, **k: subprocess.CompletedProcess(a, code, out, err))
+        with self.assertRaises(tr.AwsError) as e:
+            tr.credentials("p", run(255, err="Error when retrieving token from sso: Token has expired and refresh failed"))
+        self.assertEqual(e.exception.kind, tr.LOGIN)
+        with self.assertRaises(tr.AwsError) as e:
+            tr.credentials("p", run(255, err="Could not connect to the endpoint URL"))
+        self.assertEqual(e.exception.kind, tr.NETWORK)
+        ok = tr.credentials("p", run(0, json.dumps({"Version": 1, "AccessKeyId": "a", "SecretAccessKey": "b", "SessionToken": "c", "Expiration": "x"})))
+        self.assertEqual(ok, {"AccessKeyId": "a", "SecretAccessKey": "b", "SessionToken": "c", "Expiration": "x"})
+        self.assertEqual(tr._kind("ExpiredTokenException The security token included in the request is expired"), tr.LOGIN)
+        self.assertEqual(tr._kind("AccessDeniedException"), tr.DENIED)
+
+
+if __name__ == "__main__":
+    unittest.main()
