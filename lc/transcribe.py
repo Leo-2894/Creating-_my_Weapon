@@ -19,22 +19,26 @@ import time
 import zlib
 from urllib.parse import quote
 
+from .usage import BROKEN, LIMIT, UNSAVED
+
 REGION = "ap-northeast-2"
 SR, PIECE = 16000, 3200  # 16kHz 16비트 단일 채널, 0.1초 조각
 LINE_S = 3.0
 ENDERS = (".", "?", "!")
-LOGIN, DENIED, NETWORK, LIMIT = "로그인 만료", "권한 없음", "인터넷 끊김", "하루 한도 도달"
+LOGIN, DENIED, NETWORK = "로그인 만료", "권한 없음", "인터넷 끊김"
 MESSAGES = {LOGIN: "AWS 로그인이 만료됐거나 로그인 정보가 없습니다. AWS에 다시 로그인하세요",
             DENIED: "이 AWS 로그인으로는 Transcribe를 쓸 권한이 없습니다",
             NETWORK: "AWS와의 연결이 끊겼습니다. 인터넷 연결을 확인하세요",
-            LIMIT: "오늘 쓸 수 있는 금액 한도에 닿았습니다. Transcribe를 멈췄습니다"}
+            LIMIT: "오늘 쓸 수 있는 금액 한도에 닿았습니다. Transcribe를 멈췄습니다",
+            BROKEN: "금액 기록 파일을 읽지 못해 Transcribe를 멈췄습니다",
+            UNSAVED: "금액 기록을 저장하지 못해 Transcribe를 멈췄습니다"}
 AFTER = "받아쓰기를 멈췄습니다. Whisper로 바꿔 다시 재생하세요"
 
 
 class AwsError(Exception):
-    def __init__(self, kind):
+    def __init__(self, kind, sent_s=0.0):
         super().__init__(kind)
-        self.kind = kind
+        self.kind, self.sent_s = kind, sent_s  # sent_s: 이번 조각에서 끊기기 전에 보낸 초
 
 
 def credentials(profile, run=subprocess.run):
@@ -124,7 +128,11 @@ class WebSocket:
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
-        status = int(self.f.readline().split()[1])
+        first = self.f.readline().split()
+        if len(first) < 2 or not first[1].isdigit():  # 응답 없이 끊겼다
+            self.sock.close()
+            raise ConnectionError("응답 없음")
+        status = int(first[1])
         heads = {}
         while (line := self.f.readline().strip()):
             k, _, v = line.decode("latin-1").partition(":")
@@ -202,17 +210,17 @@ class Connection:
             self.ws = WebSocket(host, path)
         except HandshakeError as e:
             raise AwsError(_kind(e.body) if e.status in (400, 403) else DENIED if e.status == 401 else NETWORK) from None
-        except OSError:
+        except (OSError, ValueError):
             raise AwsError(NETWORK) from None
         self.on_result, self.on_close, self.ending = on_result, on_close, False
         threading.Thread(target=self._read, daemon=True).start()
 
     def send(self, pcm):
-        try:
-            for i in range(0, len(pcm), PIECE):
+        for i in range(0, len(pcm), PIECE):
+            try:
                 self.ws.send(encode_event(pcm[i:i + PIECE]))
-        except OSError:
-            raise AwsError(NETWORK) from None
+            except OSError:
+                raise AwsError(NETWORK, i / 2 / SR) from None
 
     def finish(self):
         """보낼 음성이 끝났다. AWS가 남은 결과를 확정해 보내고 닫는다."""
@@ -240,7 +248,7 @@ class Connection:
                 if heads.get(":event-type") == "TranscriptEvent":
                     for r in json.loads(body)["Transcript"]["Results"]:
                         self.on_result(r)
-        except (OSError, ValueError, KeyError):
+        except Exception:  # 어떤 오류든 끊긴 것으로 알린다: 받는 스레드가 말없이 끝나면 자막만 멈춘다
             why = None if self.ending else NETWORK
         else:
             why = why or (None if self.ending else NETWORK)
@@ -357,7 +365,7 @@ class Engine:
         self.label, self.device = service.label, service.place
         self.lines, self.q, self.lock = Lines(), collections.deque(), threading.RLock()
         self.conn, self.closing, self.pos, self.sent_s, self.reconnects = None, [], 0.0, 0.0, 0
-        self.error, self.gaps, self.notices, self.lost = "", [], [], None
+        self.error, self.gaps, self.notices, self.lost, self.opened = "", [], [], None, 0.0  # lost: 끊긴 이유, opened: 지금 연결이 시작된 시각
 
     def reset(self):
         pass
@@ -384,10 +392,21 @@ class Engine:
             else:
                 self.gaps.append([s, e])
 
+    def _lost_gap(self, at):
+        """끊긴 연결에서 받은 말을 모두 내고, 그 뒤(받은 말이 없으면 연결 시작)부터 at까지를 빠진 구간으로 남긴다."""
+        self.lines.flush()
+        self._gap(max(self.lines.last_end() or 0.0, self.opened), at)
+
     def _stop(self, kind, at):
-        self.error = kind
+        """받아쓰기를 멈춘다. 연결도 닫고, 이 뒤에 오는 연결 종료는 무시한다. 보낸 음성의 남은 자막은 받는다."""
+        with self.lock:
+            lost, self.lost = self.lost, None
+            self.error = kind
+            self.pause()
+        if lost:
+            self._lost_gap(at)
         self.notices.append(f"{MESSAGES[kind]}. {AFTER}")
-        self._gap(at, at)
+        self.usage.flush()
 
     def _closed(self, conn, why):  # 받는 스레드에서 불린다
         with self.lock:
@@ -397,7 +416,7 @@ class Engine:
                 return
             self.conn = None
             if why:
-                self.lost = (why, self.lines.last_end())
+                self.lost = why
 
     def _open(self, at):
         conn = None
@@ -413,24 +432,26 @@ class Engine:
             sec = len(pcm) // 2 / SR
             with self.lock:
                 lost, self.lost = self.lost, None
-            if lost:  # 연결이 끊겼다: 마지막으로 받은 말부터 끊긴 곳까지가 빠진 구간이다
-                self.lines.flush()
-                self._gap(lost[1] if lost[1] is not None else at, at)
-                if lost[0] != NETWORK or self.reconnects:
-                    self._stop(lost[0], at)
+                if lost:
+                    self.conn = None
+            if lost:
+                self._lost_gap(at)
+                if lost != NETWORK or self.reconnects:
+                    self._stop(lost, at)
                 else:
                     self.notices.append("AWS와의 연결이 끊겨 한 번 다시 연결합니다")
+            if not self.error and (why := self.usage.blocked(sec)):
+                self._stop(why, at)
             if self.error:
                 self._gap(at, at + sec)
                 continue
-            if self.usage.blocked(sec):
-                self._stop_broken(at) if self.usage.broken else self._stop(LIMIT, at)
-                self._gap(at, at + sec)
-                continue
+            with self.lock:
+                conn = self.conn
             try:
-                if self.conn is None:
+                if conn is None:
                     if lost:
                         self.reconnects += 1
+                    self.opened = at
                     try:
                         conn = self._open(at)
                     except AwsError as e:
@@ -440,21 +461,31 @@ class Engine:
                         conn = self._open(at)
                     with self.lock:
                         self.conn = conn
-                self.conn.send(pcm)
             except AwsError as e:
                 self._stop(e.kind, at)
                 self._gap(at, at + sec)
                 continue
+            try:
+                conn.send(pcm)
+            except AwsError as e:  # 보내는 도중 끊겼다: 보낸 만큼 세고, 나머지는 다시 연결해 보낸다
+                sec = e.sent_s
+                self.q.appendleft((at + sec, pcm[round(sec * SR) * 2:]))
+                self._drop(conn, e.kind)
             self.sent_s += sec
-            self.usage.add(sec)
+            if sec:
+                self.usage.add(sec)
         self.lines.tick(now)
         out, self.notices = self.notices, []
         return out
 
-    def _stop_broken(self, at):
-        self.error = "금액 기록 확인 불가"
-        self.notices.append(f"금액 기록 파일을 읽지 못해 Transcribe를 멈췄습니다. {AFTER}")
-        self._gap(at, at)
+    def _drop(self, conn, kind):
+        """보내기에 실패한 연결을 버린다. 끊긴 이유(로그인 만료 등)는 받는 스레드가 알려 주므로 잠깐 기다린다."""
+        end = time.monotonic() + 0.5
+        while conn is self.conn and time.monotonic() < end:
+            time.sleep(0.01)
+        with self.lock:
+            self.lost, self.conn = self.lost or kind, None
+        conn.abort()
 
     def finish(self, wait=5.0):
         """재생 끝: 연결을 닫고 남은 확정을 기다린 뒤 남은 단어를 모두 낸다."""
@@ -463,7 +494,7 @@ class Engine:
         with self.lock:
             lost, self.lost = self.lost, None
         if lost:
-            self._gap(lost[1] if lost[1] is not None else self.pos, self.pos)
+            self._lost_gap(self.pos)
         while self.closing and time.monotonic() - t0 < wait:
             time.sleep(0.05)
         with self.lock:
@@ -482,7 +513,8 @@ class Engine:
 class MockService:
     """보낸 음성 word_s초마다 단어 하나를 들은 것으로 친다. 단어 끝에서 stable_s초가 지나면 '안정'.
     final_s초마다(None이면 연결이 끝날 때만) 확정한다: 쉬지 않고 말하는 방송을 흉내 낸다.
-    fail: 연결할 때마다 하나씩 꺼내 쓰는 오류 종류(None이면 연결됨). drops: 연결마다 하나씩 꺼내 쓰는 (이만큼 보낸 뒤, 끊긴 이유)."""
+    fail: 연결할 때마다 하나씩 꺼내 쓰는 오류 종류(None이면 연결됨). drops: 연결마다 하나씩 꺼내 쓰는 (이만큼 보낸 뒤, 끊긴 이유).
+    실제 연결처럼 0.1초씩 보내므로 소리 조각 가운데에서도 끊긴다."""
 
     label, place = "모의", "모의(외부 전송 없음)"
     notice = "모의 Transcribe: 음성을 밖으로 보내지 않습니다. 금액은 모의 기록 파일에만 셉니다"
@@ -518,13 +550,16 @@ class _MockConn:
             self.base, self.rid = n, self.rid + 1
 
     def send(self, pcm):
+        for i in range(0, len(pcm), PIECE):
+            if not self.alive:
+                raise AwsError(NETWORK, i / 2 / SR)
+            sec = len(pcm[i:i + PIECE]) // 2 / SR
+            self.t += sec
+            self.svc.sent += sec
+            if self.drop and self.t >= self.drop[0] - 1e-9:
+                self.alive = False
+                self.on_close(self.drop[1])
         if not self.alive:
-            raise AwsError(NETWORK)
-        self.t += len(pcm) // 2 / SR
-        self.svc.sent += len(pcm) // 2 / SR
-        if self.drop and self.t >= self.drop[0] - 1e-9:
-            self.alive = False
-            self.on_close(self.drop[1])
             return
         f = self.svc.final_s
         self._emit(bool(f) and self.t + 1e-9 >= (self.rid + 1) * f)

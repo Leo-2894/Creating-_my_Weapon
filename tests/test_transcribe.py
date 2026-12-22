@@ -2,13 +2,16 @@
 import datetime as dt
 import io
 import json
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from lc import context, display, live, transcribe as tr, usage
 from lc.bench import SyncExecutor
@@ -124,7 +127,7 @@ class Pause(Base):  # T-3
         sent, today = svc.sent, use.today_s()
         time.sleep(0.3)  # 멈춘 동안
         self.assertEqual((svc.sent, use.today_s()), (sent, today))
-        self.assertEqual(sent, 2.0)
+        self.assertAlmostEqual(sent, 2.0)
         self.feed(s, 2, start=2.0)  # 다시 재생: 받은 음성 길이로 시각을 이어 센다
         s.end()
         self.assertEqual(svc.connects, 2)
@@ -180,6 +183,162 @@ class Errors(Base):  # T-4
         svc = tr.MockService(drops=[(1.0, tr.LOGIN)])
         self.run_with(svc)
         self.assertEqual((svc.connects, self.eng.error), (1, tr.LOGIN))
+
+
+    def test_limit_closes_connection_and_late_close_changes_nothing(self):  # R1-2
+        svc = tr.MockService()
+        s = self.session(svc, usage.Usage(self.ledger, RATE, RATE * 2.0))
+        self.feed(s, 2)
+        conn = self.eng.conn
+        self.feed(s, 1, start=2.0)
+        self.assertIsNone(self.eng.conn)
+        self.assertFalse(conn.alive)
+        before = self.eng.stats()
+        conn.on_close(tr.NETWORK)  # AWS가 뒤늦게 연결을 닫았다고 알려 온다
+        self.feed(s, 1, start=3.0)
+        s.finish()
+        notes = [e["text"] for e in s.events if e["type"] == "stt"]
+        self.assertEqual(notes, [f"{tr.MESSAGES[tr.LIMIT]}. {tr.AFTER}"])
+        self.assertEqual((before["error"], self.eng.error, svc.connects, self.eng.reconnects), (tr.LIMIT, tr.LIMIT, 1, 0))
+        self.assertEqual(self.eng.stats()["gaps"], [[2.0, 4.0]])
+        self.assertEqual([w for x in s.lines for w in x["text"].split()], [f"모의{i}" for i in range(1, 6)])  # 보낸 2초의 자막은 다 받는다
+
+    def test_drop_in_the_middle_of_a_chunk(self):  # R1-3
+        svc, use = tr.MockService(drops=[(1.2, tr.NETWORK)]), self.usage()
+        s, notes = self.run_with(svc, use, sec=4.0)
+        self.assertEqual((svc.connects, self.eng.reconnects, self.eng.error), (2, 1, ""))
+        self.assertEqual(notes, ["AWS와의 연결이 끊겨 한 번 다시 연결합니다"])
+        self.assertAlmostEqual(svc.sent, 4.0)  # 끊긴 조각의 나머지를 이어 보낸다: 빠지거나 두 번 보낸 소리가 없다
+        self.assertAlmostEqual(self.eng.sent_s, 4.0)
+        self.assertAlmostEqual(use.today_s(), 4.0)
+        self.assertTrue(any(x["start"] >= 1.2 for x in s.lines))
+        svc, use = tr.MockService(drops=[(1.2, tr.NETWORK), (1.0, tr.NETWORK)]), usage.Usage(self.dir / "u3.json", RATE, 1.0)
+        s, notes = self.run_with(svc, use, sec=4.0)
+        self.assertEqual((svc.connects, self.eng.error), (2, tr.NETWORK))
+        self.assertEqual(notes[-1], f"{tr.MESSAGES[tr.NETWORK]}. {tr.AFTER}")
+        self.assertAlmostEqual(svc.sent, 2.2)
+        self.assertAlmostEqual(use.today_s(), 2.2)
+        svc = tr.MockService(drops=[(1.2, tr.LOGIN)])  # 끊긴 이유가 로그인 만료면 다시 연결하지 않는다
+        self.run_with(svc)
+        self.assertEqual((svc.connects, self.eng.error), (1, tr.LOGIN))
+
+    def test_real_connection_reports_seconds_sent_before_the_drop(self):  # R1-3
+        class Ws:
+            n = 0
+
+            def send(self, data):
+                self.n += 1
+                if self.n == 4:
+                    raise ConnectionResetError
+        conn = tr.Connection.__new__(tr.Connection)
+        conn.ws = Ws()
+        with self.assertRaises(tr.AwsError) as e:
+            conn.send(silence(0.5))
+        self.assertEqual((e.exception.kind, round(e.exception.sent_s, 3)), (tr.NETWORK, 0.3))
+
+    def test_no_reply_to_handshake_is_network_error(self):  # R1-4 ㉢
+        srv = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            for _ in range(2):
+                c, _ = srv.accept()
+                c.recv(4096)
+                c.close()
+        threading.Thread(target=serve, daemon=True).start()
+        svc = tr.Service("p", lambda _: {"AccessKeyId": "a", "SecretAccessKey": "b"})
+        tls = mock.Mock(**{"wrap_socket.side_effect": lambda raw, server_hostname: raw})
+        try:
+            with mock.patch.object(tr, "presign", lambda *a: (f"127.0.0.1:{srv.getsockname()[1]}", "/")), \
+                    mock.patch.object(tr.ssl, "create_default_context", lambda: tls):
+                s, notes = self.run_with(svc, sec=1.0)
+        finally:
+            srv.close()
+        self.assertEqual((self.eng.error, self.eng.reconnects, self.eng.sent_s), (tr.NETWORK, 1, 0.0))
+        self.assertEqual(notes, [f"{tr.MESSAGES[tr.NETWORK]}. {tr.AFTER}"])
+
+    def test_gap_before_the_first_line(self):  # R1-5
+        s, _ = self.run_with(tr.MockService(word_s=9, drops=[(1.0, tr.NETWORK)]), sec=3.0)
+        self.assertEqual(self.eng.stats()["gaps"], [[0.0, 1.0]])
+        svc = tr.MockService(word_s=0.4)  # 다시 연결한 뒤에는 앞 연결의 마지막 줄이 아니라 새 연결의 시작부터
+        s = self.session(svc)
+        self.feed(s, 1)
+        s.pause()
+        self.wait(lambda: self.eng.conn is None)
+        svc.word_s, svc.drops = 9, [(1.0, tr.NETWORK)]
+        self.feed(s, 2, start=1.0)
+        s.finish()
+        self.assertEqual(self.eng.stats()["gaps"], [[1.0, 2.0]])
+
+
+class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 쓴다
+    def test_two_ledgers_add_up_and_see_each_other(self):
+        a, b = self.usage(), self.usage()
+        for _ in range(40):
+            a.add(0.5)
+        for _ in range(400):
+            b.add(0.5)
+        for _ in range(20):
+            a.add(0.5)
+        a.flush()
+        b.flush()
+        self.assertAlmostEqual(self.usage().today_s(), 230.0)
+        self.assertAlmostEqual(a.view()["today_usd"], 230 * RATE)
+        self.assertAlmostEqual(b.view()["today_usd"], 230 * RATE)
+
+    def test_two_ledgers_stop_at_one_limit(self):
+        a, b = (usage.Usage(self.ledger, RATE, RATE * 100) for _ in range(2))
+        sent = 0.0
+        for _ in range(400):
+            for u in (a, b):
+                if not u.blocked(0.5):
+                    u.add(0.5)
+                    sent += 0.5
+        self.assertGreaterEqual(sent, 100.0)
+        self.assertLessEqual(sent, 105.0)
+        self.assertEqual((a.blocked(0.5), b.blocked(0.5)), (tr.LIMIT, tr.LIMIT))
+
+    def test_two_processes_saving_at_once_lose_nothing(self):
+        code = ("import sys; from lc.usage import Usage\n"
+                "u = Usage(sys.argv[1], 0.0001, 1000.0)\n"
+                "for _ in range(60): u.add(4.0)\n"
+                "u.flush(); sys.exit(u.unsaved > 0)")
+        ps = [subprocess.Popen([sys.executable, "-c", code, str(self.ledger)], cwd=Path(__file__).parents[1]) for _ in range(3)]
+        self.assertEqual([p.wait(60) for p in ps], [0, 0, 0])
+        self.assertAlmostEqual(self.usage().today_s(), 720.0)
+
+    def test_file_broken_while_running_blocks_and_is_kept(self):
+        s = self.session(tr.MockService())
+        self.feed(s, 1)
+        self.ledger.write_text("{깨진", encoding="utf-8")
+        self.feed(s, 1, start=1.0)
+        s.finish()
+        self.assertEqual(self.eng.error, usage.BROKEN)
+        self.assertIsNone(self.eng.conn)
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), "{깨진")
+
+    def test_short_file_lock_is_retried(self):  # R1-4 ㉠
+        svc = tr.MockService()
+        s = self.session(svc)
+        with mock.patch.object(usage.os, "replace", side_effect=PermissionError):
+            self.feed(s, 4.5)
+            self.assertFalse(self.ledger.exists())
+        self.feed(s, 4, start=4.5)
+        s.finish()
+        self.assertEqual((self.eng.error, svc.connects), ("", 1))
+        self.assertAlmostEqual(self.usage().today_s(), 8.5)
+        self.assertGreaterEqual(s.lines[-1]["end"], 8.0)
+
+    def test_unwritable_folder_stops_within_five_seconds(self):  # R1-4 ㉡
+        (self.dir / "막힘").write_text("", encoding="utf-8")  # 폴더 자리에 파일이 있어 쓸 수 없다
+        svc, use = tr.MockService(), usage.Usage(self.dir / "막힘" / "u.json", RATE, 1.0)
+        s = self.session(svc, use)
+        self.feed(s, 8)
+        self.assertTrue(s._worker.is_alive())
+        s.finish()
+        self.assertEqual(self.eng.error, usage.UNSAVED)
+        self.assertLessEqual(svc.sent, 5.0 + 1e-6)
+        self.assertEqual([e["text"] for e in s.events if e["type"] == "stt"], [f"{tr.MESSAGES[usage.UNSAVED]}. {tr.AFTER}"])
+        self.assertEqual(use.blocked(), usage.UNSAVED)  # 다시 시작하는 것도 막는다
 
 
 class Money(Base):  # T-5, T-6
