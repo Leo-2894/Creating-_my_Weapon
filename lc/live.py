@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 from app import judge, transcribe, usage
 from app.model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
-from . import context, correct, display, edit, export, models, qa, stt
+from . import aws, context, correct, display, edit, export, models, qa, stt
 from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
 from .classifier import MockClassifier
 from .runner import UNKNOWN, load, percentile
@@ -393,7 +393,7 @@ class Session:
                 self._emit(type="stt", text=n)
             if eng.error and not told:  # 화면이 이것을 받으면 소리도 멈춘다(LC-40)
                 told = True
-                self._emit(type="stt_stop", lines=transcribe.guide(eng.error))
+                self._emit(type="stt_stop", lines=aws.guide(eng.error))
             now = "" if final else eng.lines.partial()
             if now != shown:
                 shown = now
@@ -598,19 +598,19 @@ class App:
         """재생을 시작할 수 없으면 [제목, 이유, 할 일], 시작할 수 있으면 []. AWS 로그인은 부를 때마다 확인해 다시 로그인하면 서버를 끄지 않아도 된다."""
         if self.engine:
             return []
-        kind = self.usage.blocked() if self.transcribe else transcribe.NO_PROFILE
+        kind = self.usage.blocked() if self.transcribe else aws.NO_PROFILE
         if not kind:
             try:
                 self.transcribe.login()
             except transcribe.AwsError as e:
                 kind = e.kind
-        return transcribe.guide(kind, transcribe.CANNOT) if kind else []
+        return aws.guide(kind, aws.CANNOT) if kind else []
 
     def stt_view(self):
         """화면의 음성 인식 줄."""
         if self.engine:
             return {"name": "whisper", "text": "Whisper (PC 안)", "notice": "음성이 이 PC 밖으로 나가지 않습니다(AWS 연결 없음)", "block": []}
-        return {"name": "transcribe", "text": "Transcribe (외부 전송)", "notice": (self.transcribe or transcribe.Service).notice, "block": self.stt_block()}
+        return {"name": "transcribe", "text": "Transcribe (외부 전송)", "notice": (self.transcribe or aws.Service).notice, "block": self.stt_block()}
 
     def usage_view(self):
         s = self.session
@@ -641,7 +641,7 @@ class App:
             gpu = self.gpu_factory() if self.gpu_factory else None
             if gpu:
                 gpu.__enter__()
-            engine = self.engine or transcribe.Engine(self.transcribe, self.usage)
+            engine = self.engine or aws.Engine(self.transcribe, self.usage)
             self.session = Session(engine, client, self.out_dir, self.private_dir,
                                    executor=self.executor_factory(), ai_executor=self.ai_executor_factory(), fix_executor=self.ai_executor_factory(), gpu=gpu,
                                    ctx_out=self.ctx_out, classifier=self.classifier if classifier_on else None, threshold=threshold,
@@ -865,7 +865,7 @@ def main(argv=None):
             print(f"자막: {display.device(engine.device)} · 모델 {engine.model_name}. 음성을 외부로 전송하지 않습니다.")
         print(f"AI 판정과 방송 상태(처음에는 꺼짐): {display.model_option(default)}. {display.model_notice(default, False)}. 화면에서 바꿀 수 있습니다.")
         print(f"방송 상태는 한 번 재생에 최대 {args.max_calls}회 호출합니다.")
-        service = transcribe.Service(args.aws_profile) if args.aws_profile and not whisper else None
+        service = aws.Service(args.aws_profile) if args.aws_profile and not whisper else None
         if not whisper:
             print("음성 인식: Amazon Transcribe. 재생하면 음성이 AWS(서울)로 전송됩니다.")
     else:
@@ -873,10 +873,10 @@ def main(argv=None):
         mocks = {"judge": lambda: MockLiveJudge(criteria, args.mock_judge_delay), "fix": lambda: correct.MockFixClient(args.mock_fix_delay),
                  "warm": correct.MockFixClient, "qa": qa.MockQaClient, "context": context.MockContextClient}
         make_client = lambda use, m: mocks[use]()
-        service = transcribe.MockService(words=[w for x in MockLiveEngine.PHRASES for w in (x + ".").split()])
+        service = aws.MockService(words=[w for x in MockLiveEngine.PHRASES for w in (x + ".").split()])
         print("모의 모드: 자막과 AI 답은 정해진 예시입니다. 외부로 보내는 것은 없습니다. 음성 인식도 모의입니다.")
     rate = usage.price()["usd_per_second"]
-    ledger = usage.Usage(args.aws_usage_file or Path.home() / ".lc-private" / ("aws-usage.json" if args.mode == "real" else "aws-usage-mock.json"),
+    ledger = aws.Usage(args.aws_usage_file or Path.home() / ".lc-private" / ("aws-usage.json" if args.mode == "real" else "aws-usage-mock.json"),
                          rate, args.aws_daily_limit)
     print(f"AWS 사용 금액(추정): 하루 한도 ${args.aws_daily_limit:.2f}" + (" · 기록 파일을 읽지 못해 확인 불가, Transcribe를 막습니다" if ledger.broken else ""))
     print(f"AI 판정: 동시에 {args.ai_parallel}건까지, 한 번 재생에 최대 {args.ai_max_calls}회. {args.ai_time_limit:g}초 안에 답이 없으면 "

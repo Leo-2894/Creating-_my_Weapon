@@ -28,7 +28,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from lc import correct, live, measure, stt, stt_vs  # noqa: E402
+from lc import aws, correct, live, measure, stt, stt_vs  # noqa: E402
 from app import transcribe  # noqa: E402
 from lc.bench import pct, write_csv  # noqa: E402
 from lc.compare import edit_distance, normalize  # noqa: E402
@@ -230,7 +230,7 @@ def set_fault(kind, home, rest):
         live.OllamaClient = functools.partial(OllamaClient, host=host)
         return [*rest, "--aws-usage-file", str(ledger)]
     fake = {"AccessKeyId": "AKIAFAKEFAKEFAKEFAKE", "SecretAccessKey": "fake", "SessionToken": None, "Expiration": None}
-    real = transcribe.Service
+    real = aws.Service
     if kind == "aws-login":  # 이 PC에 없는 프로필: AWS CLI가 로그인 정보를 주지 않는다
         make = lambda profile: real("lc-review-no-such-profile")
     elif kind == "aws-badkey":  # AWS가 가짜 키를 거절한다. 거절이 오기 전에 첫 조각(0.5초)이 나갈 수 있으니 합성 음성으로만 쓴다
@@ -243,13 +243,13 @@ def set_fault(kind, home, rest):
         use_fake_aws(fake_aws(kind))
         make = lambda profile: real(profile, lambda p: fake)
     elif kind == "aws-drop":  # 10초 뒤 끊기고, 다시 연결해 5초 뒤 또 끊긴다
-        make = lambda profile: transcribe.MockService(drops=[(10, transcribe.NETWORK), (5, transcribe.NETWORK)])
+        make = lambda profile: aws.MockService(drops=[(10, transcribe.NETWORK), (5, transcribe.NETWORK)])
     else:  # 하루 한도까지 음성 10초어치만 남긴 금액 파일
         rate = live.usage.price()["usd_per_second"]
         today = time.strftime("%Y-%m-%d")
         ledger.write_text(json.dumps({"days": {today: {"seconds": 1.0 / rate - 10, "usd": 1.0}}}), encoding="utf-8")
-        make = lambda profile: transcribe.MockService(punct_every=8)
-    live.transcribe.Service = make
+        make = lambda profile: aws.MockService(punct_every=8)
+    live.aws.Service = make
     return [*rest, "--aws-profile", "x", "--aws-usage-file", str(ledger)]
 
 

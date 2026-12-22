@@ -27,7 +27,6 @@ log = logging.getLogger(__name__)
 
 SAVE_EVERY_S = 4.0  # 저장하지 않은 음성이 이만큼 쌓이면 쓴다: 비정상 종료 때 빠지는 양을 5초 이하로
 MAX_UNSAVED_S = 5.0  # 저장하지 못한 음성이 이보다 많아지면 더 보내지 않는다
-WARN_AT = 0.8
 BROKEN, UNSAVED, LIMIT = "금액 기록 파일을 읽지 못함", "금액 기록을 저장하지 못함", "하루 한도 도달"
 
 
@@ -196,32 +195,3 @@ class Usage:
                 self.saved, self.pending = days, {}
         except OSError as e:
             log.warning("금액 기록 %.1f초 저장 실패: %s", self.unsaved, type(e).__name__)
-
-    def view(self, playback_s: float = 0.0) -> dict[str, Any]:
-        """화면 맨 위 줄. level: ok, warn(80%), stop(한도), broken."""
-        with self.lock:
-            self._refresh()
-            days, today_s = self._days(), self.today_s()
-        if self.broken:
-            return {
-                "text": "AWS 사용 금액(추정) · 확인 불가: "
-                "금액 기록 파일을 읽지 못했습니다. Transcribe를 쓸 수 없습니다",
-                "level": "broken",
-            }
-        today, total = today_s * self.rate, sum(days.values()) * self.rate
-        level = (
-            "stop"
-            if today >= self.limit - 1e-12
-            else "warn"
-            if today >= WARN_AT * self.limit
-            else "ok"
-        )
-        return {
-            "text": f"AWS 사용 금액(추정) · 이번 재생 ${playback_s * self.rate:.2f} · "
-            f"오늘 ${today:.2f} / 한도 ${self.limit:.2f} · "
-            f"누적 ${total:.2f} (음성 {sum(days.values()) / 60:.0f}분)",
-            "level": level,
-            "playback_usd": playback_s * self.rate,
-            "today_usd": today,
-            "total_usd": total,
-        }

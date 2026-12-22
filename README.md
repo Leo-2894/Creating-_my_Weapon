@@ -223,7 +223,7 @@ python -m lc.compare --mode mock                                                
 
 | 표시 | 뜻 |
 |---|---|
-| `[규칙] N번 자막 · 기준 이름 (C02) · 걸린 단어: …` | 규칙 단어 대조에 걸렸다. 규칙 단어는 `ai-engine/app/data/criteria.json`의 기준별 `rule_words`다. 각 기준 요지와 기존 모의 키워드에서 만들었다. 띄어쓰기는 무시하고, 부정·인용 문장도 걸린다. 법률 검토를 거치지 않은 시연용 목록이다 |
+| `[규칙] N번 자막 · 기준 이름 (C02) · 걸린 단어: …` | 규칙 단어 대조에 걸렸다. 규칙 단어는 `ai-engine/app/data/criteria.json`의 기준별 `rule_words`다. 각 기준 요지와 기존 모의 키워드에서 만들었다. 띄어쓰기는 무시하고, 부정·인용 문장도 걸린다. `rule_words_at_start`에도 적은 단어("공인", "고기능성")는 어절의 첫 글자에서 시작할 때만 걸린다. "주인공인"은 걸리지 않는다(LC-49). 법률 검토를 거치지 않은 시연용 목록이다 |
 | `[AI] N번 자막 · 기준 이름 (C02) · 설명` | AI 판정기가 검토 후보로 판정했다. 설명은 판정기가 쓴 판정 이유다. 화면과 `judgments.jsonl`에만 있고 CSV·요약에는 없다 |
 | `[AI 답 없음] N번 자막 (이유)` | 시간 초과, 호출 실패, 무효 응답, 예상 밖 오류, 또는 판정 왕복이 `--ai-time-limit`을 넘었다. 재시도는 없다 |
 | `[AI 호출 한도 도달] N번 자막` | 재생 1회 AI 판정 상한에 닿아 호출하지 않았다. 규칙 경고는 계속한다 |
@@ -483,7 +483,7 @@ python -m lc.stt_vs --mode mock
 ```
 
 - 백엔드와의 약속(팀 합의 전 제안): [AI 엔진 연동 형식 v0](docs/api/ai-engine-v0.md)
-- 판정, Transcribe, 금액 한도의 코드는 `ai-engine/app/`에 한 벌만 있다. 시연 페이지(`lc/`)가 이것을 불러 쓴다. 반대로 `ai-engine/`은 `lc/`를 부르지 않는다.
+- 판정, Transcribe, 금액 한도의 코드는 `ai-engine/app/`에 한 벌만 있다. 시연 페이지(`lc/`)가 이것을 불러 쓰고, 화면에 보일 글과 통계는 `lc/aws.py`가 덧붙인다(LC-48). 반대로 `ai-engine/`은 `lc/`를 부르지 않는다.
 - `app/main.py`는 연결과 헬스, `app/hub.py`는 설정과 방송 목록, `app/broadcast.py`는 방송 하나의 처리, `app/units.py`는 LLM에 보낼 줄 묶기, `app/outbox.py`는 Redis 전송, `app/events.py`는 이벤트 형식이다. 형식을 바꾸면 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든다.
 - **분류기는 연결되지 않았다.** 모든 이벤트에 `NOT_CONNECTED`로 적힌다. 붙일 때는 `score(글) -> 0~1`이 있는 객체와 기준 점수를 `Hub(Settings.from_env(), classifier=…, threshold=…)`로 넘겨 `app.main.app.state.hub`에 넣고 `app.main.run()`을 부른다.
 
@@ -574,7 +574,7 @@ PR을 올리면 GitHub Actions가 3.12에서 자동 테스트, `ai-engine/` 검�
 | 지금 상품을 알려 주는 방법 | 백엔드 | Redis 키 |
 | 다시 연결할 때의 `sessionId`, `capturedAt`, 순번 | 송출 | [형식 문서](docs/api/ai-engine-v0.md#다시-연결할-때)대로 |
 | 음성 연결 허가 | 백엔드·송출 | 방송마다 발급하는 짧은 허가값 |
-| 위반 유형의 영문 이름, C06의 자리, `LOW` 심각도 | 팀 | [형식 문서의 표](docs/api/ai-engine-v0.md#위반-유형) |
+| C06의 위반 유형, 1번 유형의 심각도를 기준마다 다르게 할지, `LOW` 심각도 | 팀 | [형식 문서의 표](docs/api/ai-engine-v0.md#위반-유형) |
 | `/stt-ws` 주소 | 인프라 | ADR-0007은 `/stt-ws`, ADR-0009는 `/stt-ws/*` |
 | 컨테이너를 하나로 할지 둘로 할지 | 인프라 | 하나. ADR-0009는 `stt-bridge`와 `ai-engine` 둘 |
 | 팀 CI와 Dockerfile의 패키지 설치 | 인프라 | 엔진을 옮길 때 설치 단계를 더한다. 없으면 테스트와 실행이 실패한다 |

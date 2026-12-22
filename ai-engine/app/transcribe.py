@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import quote
 
-from .usage import BROKEN, LIMIT, UNSAVED, Usage
+from .usage import Usage
 
 log = logging.getLogger(__name__)
 
@@ -49,41 +49,6 @@ SILENT_S = 5.0
 # 가장 길어도 첫 연결 실패 + 다시 연결 + 답 없음 = 5 + 5 + 5 = 15초다
 # (여기에 화면이 알아채는 1초 안팎이 더해진다).
 CONNECT_S = 5.0
-NO_PROFILE = "로그인 프로필 없음"
-LOGIN_HOW = "PowerShell에서 aws login --profile <프로필 이름> 을 실행해 로그인"
-# 종류 → (이유, 할 일)
-MESSAGES = {
-    LOGIN: ("AWS 로그인이 만료됐거나 로그인 정보가 없습니다", f"{LOGIN_HOW}한 뒤 ▶를 누르세요"),
-    DENIED: (
-        "이 AWS 로그인으로는 Transcribe를 쓸 권한이 없습니다",
-        "AWS 계정 관리자에게 Transcribe 권한을 받은 뒤 ▶를 누르세요",
-    ),
-    NETWORK: ("AWS와의 연결이 끊겼습니다", "인터넷 연결을 확인한 뒤 ▶를 누르세요"),
-    STALLED: ("AWS에서 답이 오지 않습니다", "인터넷 연결을 확인한 뒤 ▶를 누르세요"),
-    NO_PROFILE: (
-        "AWS 로그인 프로필을 정하지 않고 서버를 켰습니다",
-        f"{LOGIN_HOW}한 뒤, 서버를 끄고 --aws-profile <프로필 이름> 을 붙여 다시 켜세요",
-    ),
-    LIMIT: (
-        "오늘 쓸 수 있는 금액 한도에 닿았습니다",
-        "내일 다시 재생하거나, 서버를 끄고 --aws-daily-limit을 늘려 다시 켜세요",
-    ),
-    BROKEN: (
-        "금액 기록 파일을 읽지 못했습니다",
-        "서버를 끄고 금액 기록 파일(--aws-usage-file)을 확인한 뒤 다시 켜세요",
-    ),
-    UNSAVED: (
-        "금액 기록을 저장하지 못했습니다",
-        "디스크 공간과 기록 폴더의 쓰기 권한을 확인한 뒤 ▶를 누르세요",
-    ),
-}
-STOPPED, CANNOT = "자막과 경고가 멈췄습니다", "자막과 경고를 켤 수 없어 재생하지 않습니다"
-
-
-def guide(kind: str, title: str = STOPPED) -> list[str]:
-    """화면에 크게 보일 [제목, 이유, 할 일]."""
-    why, todo = MESSAGES[kind]
-    return [title, f"이유: {why}", f"할 일: {todo}"]
 
 
 class AwsError(Exception):
@@ -449,9 +414,6 @@ class Connection:
 class Service:
     """실제 Transcribe. 로그인 정보는 만료 2분 전까지 다시 쓴다."""
 
-    label, place = "실제", "AWS 서울(외부 전송)"
-    notice = "음성이 AWS(서울)로 전송됩니다. 보낸 음성 길이만큼 돈이 듭니다"
-
     def __init__(self, profile: str, get_credentials: Callable[[str], Creds] = credentials) -> None:
         self.profile, self.get, self.creds = profile, get_credentials, None
 
@@ -548,12 +510,6 @@ class Lines:
             out, self.stops = self.stops, []
             return out
 
-    def partial(self) -> str:
-        with self.lock:
-            return " ".join(
-                t for t in (_join(c["items"][c["done"] :]) for c in self.results.values()) if t
-            )
-
     def pending_spans(self) -> list[tuple[float, float]]:
         """아직 완성하지 않은 단어의 (시작, 끝). 첫 임시 자막 지연을 잴 때 쓴다."""
         with self.lock:
@@ -611,34 +567,25 @@ class Lines:
         self.out.append((part[0]["StartTime"], part[-1]["EndTime"], _join(part)))
 
 
-# 시연 페이지의 엔진 자리 ------------------------------------------------------------------
+# 연결과 줄 나누기를 묶은 것 ----------------------------------------------------------------
 class Engine:
-    """Session의 엔진 자리에 들어간다(streaming).
+    """음성을 받아 줄로 만든다.
 
     append()는 음성을 쌓기만 하고, 작업 스레드가 pump()로 보낸다.
     일시정지하면 연결을 닫고 다음 음성이 오면 새로 연다. 시각은 받은 음성 길이로 이어 센다.
     """
 
-    streaming, fallback, hotwords, model_name = True, "", None, "Amazon Transcribe"
-
     def __init__(self, service: "Service | MockService", usage: Usage) -> None:
         self.service, self.usage = service, usage
-        self.label, self.device = service.label, service.place
         self.lines, self.lock = Lines(), threading.RLock()
         self.q: collections.deque[tuple[float, bytes]] = collections.deque()
         self.conn: Connection | _MockConn | None = None
         self.closing: dict[Any, tuple[float, float]] = {}  # 끝 신호를 보낸 연결 → (시작, 끝)
         self.pos, self.sent_s, self.reconnects = 0.0, 0.0, 0
-        self.error, self.notices = "", []
+        self.error = ""
         self.gaps: list[list[float]] = []
         self.lost: str | None = None  # 끊긴 이유
         self.opened = 0.0  # 지금 연결이 시작된 시각
-
-    def reset(self) -> None:
-        pass
-
-    def set_min_silence(self, sec: float) -> None:
-        pass
 
     def append(self, pcm: bytes) -> None:
         self.q.append((self.pos, pcm))
@@ -729,8 +676,9 @@ class Engine:
             raise error
         return conn
 
-    def pump(self, now: float) -> list[str]:
-        """쌓인 음성을 보낸다. 반환: 새 알림 목록."""
+    def pump(self, now: float) -> bool:
+        """쌓인 음성을 보낸다. 끊긴 연결을 다시 이으려 했으면 True."""
+        retried = False
         while self.q:
             at, pcm = self.q.popleft()
             sec = len(pcm) // 2 / SR
@@ -743,7 +691,7 @@ class Engine:
                 if lost != NETWORK or self.reconnects:
                     self._stop(lost, at)
                 else:
-                    self.notices.append("AWS와의 연결이 끊겨 한 번 다시 연결합니다")
+                    retried = True
             if not self.error and (why := self.usage.blocked(sec)):
                 self._stop(why, at)
             if self.error:
@@ -783,8 +731,7 @@ class Engine:
             if sec:
                 self.usage.add(sec)
         self.lines.tick(now)
-        out, self.notices = self.notices, []
-        return out
+        return retried
 
     def _drop(self, conn: "Connection | _MockConn", kind: str) -> None:
         """보내기에 실패한 연결을 버린다.
@@ -816,18 +763,6 @@ class Engine:
         self.lines.flush()
         self.usage.flush()
 
-    def stats(self) -> dict[str, Any]:
-        return {
-            "engine": "Transcribe",
-            "sent_s": round(self.sent_s, 1),
-            "usd": round(self.sent_s * self.usage.rate, 4),
-            "revised_lines": len(self.lines.revised),
-            "reconnects": self.reconnects,
-            "error": self.error or "없음",
-            "gaps": [[round(s, 1), round(e, 1)] for s, e in self.gaps],
-            "gap_s": round(sum(e - s for s, e in self.gaps), 1),
-        }
-
 
 # 모의 Transcribe(자동 테스트와 모의 모드). AWS를 부르지 않는다 -----------------------------------
 class MockService:
@@ -839,10 +774,6 @@ class MockService:
     drops: 연결마다 하나씩 꺼내 쓰는 (이만큼 보낸 뒤, 끊긴 이유).
     실제 연결처럼 0.1초씩 보내므로 소리 조각 가운데에서도 끊긴다.
     """
-
-    label, place = "모의", "모의(외부 전송 없음)"
-    login_error = ""  # 로그인하지 않은 상황을 흉내 낼 때 오류 종류를 넣는다
-    notice = "모의 Transcribe: 음성을 밖으로 보내지 않습니다. 금액은 모의 기록 파일에만 셉니다"
 
     def __init__(
         self,
@@ -858,10 +789,6 @@ class MockService:
         self.final_s, self.punct = final_s, punct_every
         self.words = list(words)
         self.fail, self.drops, self.connects, self.sent = list(fail), list(drops), 0, 0.0
-
-    def login(self) -> None:
-        if self.login_error:
-            raise AwsError(self.login_error)
 
     def connect(self, on_result: OnResult, on_close: OnClose) -> "_MockConn":
         self.connects += 1

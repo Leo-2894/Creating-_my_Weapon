@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import stt_timing as st  # noqa: E402
 from app import transcribe as tr  # noqa: E402
+from lc import aws  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 
 
@@ -73,7 +74,7 @@ class Sending(unittest.TestCase):
 
     def test_recording_is_not_sent_without_the_opt_out(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(sys.modules, {"faster_whisper": mock.MagicMock()}) as mods, \
-                mock.patch.object(st, "opted_out", return_value=False), mock.patch.object(tr.Service, "connect") as connect:
+                mock.patch.object(st, "opted_out", return_value=False), mock.patch.object(aws.Service, "connect") as connect:
             pcm = mods["faster_whisper"].decode_audio.return_value.clip.return_value.__mul__.return_value.astype.return_value
             pcm.tobytes.return_value = b"\0\0" * 16000
             with self.assertRaisesRegex(SystemExit, "사용 거부"):

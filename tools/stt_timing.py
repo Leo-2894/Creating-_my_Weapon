@@ -17,8 +17,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from lc import live, stt, stt_vs  # noqa: E402
-from app import judge, transcribe as tr, usage  # noqa: E402
+from lc import aws, live, stt, stt_vs  # noqa: E402
+from app import judge, usage  # noqa: E402
 from lc.bench import pct, write_csv  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 from lc.runner import UNKNOWN, load, percentile  # noqa: E402
@@ -33,7 +33,7 @@ METHODS = {"ㄱ": "AWS 확정만", "ㄴ": "확정·문장 끝·3초(현재)", "�
 
 
 # 기록 -------------------------------------------------------------------------------------
-class Lines(tr.Lines):
+class Lines(aws.Lines):
     """이 도구의 기록은 LC-40이 문장부호만 있는 줄을 없애기 전에 받았다. 그때 규칙으로 다시 센다."""
 
     bare_punct = True
@@ -184,12 +184,12 @@ def send(a):
         raise SystemExit("이미 보낸 기록이 있다. 다시 보내지 않는다")
     if a.mock:
         pcm, clock = b"\0\0" * stt.SR * 20, stt.VirtualClock()
-        service, ledger = tr.MockService(punct_every=6, final_s=7.0), usage.Usage(a.home / "usage-mock.json", usage.price()["usd_per_second"], 1.0)
+        service, ledger = aws.MockService(punct_every=6, final_s=7.0), aws.Usage(a.home / "usage-mock.json", usage.price()["usd_per_second"], 1.0)
     else:
         from faster_whisper import decode_audio
         pcm = (decode_audio(str(a.audio / f"{sound}.wav"), sampling_rate=stt.SR).clip(-1, 1) * 32767).astype("<i2").tobytes()
-        clock, service = stt.RealClock(), tr.Service(a.aws_profile)
-        ledger = usage.Usage(a.aws_usage_file, usage.price()["usd_per_second"], 1.0)
+        clock, service = stt.RealClock(), aws.Service(a.aws_profile)
+        ledger = aws.Usage(a.aws_usage_file, usage.price()["usd_per_second"], 1.0)
     seconds = len(pcm) / 2 / stt.SR
     if budget(a.home) + seconds > BUDGET_S:
         raise SystemExit("A가 보낼 수 있는 음성을 넘는다. 보내지 않는다")
@@ -200,7 +200,7 @@ def send(a):
         raise SystemExit("음성 사용 거부 설정을 확인하지 못했다. 보내지 않는다")
     log = Log(path)
     log.write(["start", 0.0, {"sound": sound, "step": step, "seconds": seconds, "opt_out": sound == "rec" and not a.mock}])
-    eng = tr.Engine(timed_service(service, log.write, clock.now), ledger)
+    eng = aws.Engine(timed_service(service, log.write, clock.now), ledger)
     if isinstance(clock, stt.RealClock):
         clock.t0 = time.perf_counter()  # 재생을 누른 때
     eng.lines = Recorder(log.write, clock.now)
@@ -243,10 +243,10 @@ def serve(a):
     """시연 페이지를 그대로 켜고, 받은 결과와 화면에 그린 시각만 옆에서 적는다. 재생은 이 도구의 확인(/timing/check) 직후에만 된다."""
     runs, state = a.home / "runs", {"ok_until": 0.0, "log": None, "engine": None}
     runs.mkdir(parents=True, exist_ok=True)
-    make_handler, base_engine, base_service = live.make_handler, tr.Engine, tr.Service
+    make_handler, base_engine, base_service = live.make_handler, aws.Engine, aws.Service
     if a.mock:
         name = "screen-mock"
-        tr.Service = lambda profile: tr.MockService(punct_every=8)
+        aws.Service = lambda profile: aws.MockService(punct_every=8)
         check = lambda: ""
     else:
         name = SCREEN
@@ -260,7 +260,7 @@ def serve(a):
                 raise ValueError("이 도구에서는 timing.run()으로만 재생한다")
             state["ok_until"] = 0.0
             state["log"] = log = Log(runs / f"{name}.jsonl")
-            fresh = base_service(a.aws_profile) if not a.mock else tr.MockService(punct_every=8)
+            fresh = base_service(a.aws_profile) if not a.mock else aws.MockService(punct_every=8)
             super().__init__(timed_service(fresh, log.write, time.time), ledger)
             self.lines, state["engine"], self.before = Recorder(log.write, time.time), self, ledger.today_s()
             log.write(["start", time.time(), {"sound": "rec", "step": "화면", "opt_out": not a.mock}])
@@ -293,7 +293,7 @@ def serve(a):
                     return self._send(200, {"ok": True})
                 super().do_POST()
         return Handler
-    live.make_handler, live.transcribe.Engine = wrapped, Engine
+    live.make_handler, live.aws.Engine = wrapped, Engine
     live.main(["--mode", "mock" if a.mock else "real", "--port", str(a.port), "--private-dir", str(a.home / "live"), "--out", str(a.home / "out"),
                *(["--aws-usage-file", str(a.home / "usage-mock.json")] if a.mock else ["--aws-profile", a.aws_profile, "--aws-usage-file", str(a.aws_usage_file)])])
 

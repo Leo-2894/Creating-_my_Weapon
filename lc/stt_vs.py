@@ -14,8 +14,8 @@ import re
 import time
 from pathlib import Path
 
-from app import judge, transcribe as tr, usage
-from . import overlap, stt
+from app import judge, usage
+from . import aws, overlap, stt
 from .bench import pct, write_csv
 from .compare import cer, normalize, window_text, word_recall
 from .runner import UNKNOWN, load
@@ -101,7 +101,7 @@ def run_whisper(engine, duration, clock, buf, ov):
 
 def run_aws(pcm, clock, service, ledger, step=0.1):
     """소리를 0.1초씩 실제 시간 속도로 보낸다. 자막 시각과 화면 시각은 모두 소리 위치(초)다."""
-    eng, subs, partials, n = tr.Engine(service, ledger), [], [], int(step * stt.SR) * 2
+    eng, subs, partials, n = aws.Engine(service, ledger), [], [], int(step * stt.SR) * 2
     notes = []
     for i in range(0, len(pcm), n):
         t = (i + len(pcm[i:i + n])) / 2 / stt.SR
@@ -204,13 +204,13 @@ def main(argv=None):
     if real:
         engine = stt.WhisperEngine(args.audio, args.start, args.duration or 600.0, args.stt_model, args.device, args.compute_type, args.cpu_model)
         pcm = (engine.audio.clip(-1, 1) * 32767).astype("<i2").tobytes()
-        service, ledger = tr.Service(args.aws_profile), usage.Usage(args.aws_usage_file, rate, 1.0)
+        service, ledger = aws.Service(args.aws_profile), aws.Usage(args.aws_usage_file, rate, 1.0)
         if ledger.broken:
             raise SystemExit("금액 기록 파일을 읽지 못했다. Transcribe를 보내지 않는다")
     else:
         engine = stt.MockEngine(stt.VirtualClock(), args.duration or 30.0)
         pcm = b"\0\0" * int(engine.duration * stt.SR)
-        service, ledger = tr.MockService(punct_every=6), usage.Usage(work / "usage-mock.json", rate, 1.0)
+        service, ledger = aws.MockService(punct_every=6), aws.Usage(work / "usage-mock.json", rate, 1.0)
     duration = engine.duration
     sent_p = work.parent.parent / "sent.json"  # 실제 모드: 이 작업 전체에서 보낸 초
     spent = json.loads(sent_p.read_text(encoding="utf-8"))["seconds"] if sent_p.exists() else 0.0
