@@ -1,0 +1,5 @@
+﻿source,method,run,cer,cer_raw,word_hits,word_total,line_p50_ms,line_p95_ms,first_p50_ms,first_p95_ms,sentences,sentence_missed,gaps,gap_s,sent_s,usd,revised_lines,rule_warn_lines,rule_hits
+합성,Whisper 2초,1,0.135,0.1377,19,21,1181.1,2013.2,384.7,1491.2,24,0,0,0,0.0,0.0,0,9,12
+합성,Whisper 3초(1초 겹침),1,0.0386,0.0413,18,21,1344.5,누락 포함 산출 불가(inf),660.5,1473.4,24,2,0,0,0.0,0.0,0,9,11
+합성,Transcribe,1,0.0193,0.022,17,21,840.8,1060.8,1440.8,1660.7,24,0,0,0,101.9,0.017,0,10,11
+합성,Transcribe,2,0.0193,0.022,17,21,840.7,1061.1,1412.7,1661.0,24,0,0,0,101.9,0.017,0,10,11

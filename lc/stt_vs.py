@@ -8,6 +8,7 @@
 """
 import argparse
 import datetime as dt
+import hashlib
 import json
 import re
 import time
@@ -29,7 +30,7 @@ SMALL, BIG = {"십": 10, "백": 100, "천": 1000}, {"만": 10_000, "억": 100_00
 NATIVE = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
 UNITS = "원|개|병|통|세트|박스|가지|퍼센트|프로|%|ml|g|kg|밀리|그램|번|분|초|시간|일|달|개월|년|명|배|장|팩|포"
 NUM = re.compile(rf"(₩\s*)?((?:\d[\d,.]*|[일이삼사오육칠팔구십백천만억])(?:\s?(?:\d[\d,.]*|[일이삼사오육칠팔구십백천만억]))*)(?=\s?(?:{UNITS})|[\s.,?!]|$)")
-NATIVE_NUM = re.compile(rf"(?<![가-힣])(열\s?)?(한|두|세|네|다섯|여섯|일곱|여덟|아홉)(?=\s?(?:개|병|통|세트|박스|가지|번|분|시간|달|명|배|장|팩|포)(?![가-힣]))")
+NATIVE_NUM = re.compile(rf"(?<![가-힣])(열\s?)?(한|두|세|네|다섯|여섯|일곱|여덟|아홉)(?=\s?(?:개|병|통|세트|박스|가지|번|분|시간|주|달|명|배|장|팩|포)(?![가-힣]))")
 
 
 def _value(tok):
@@ -124,13 +125,14 @@ def score(rec, sentences, ref, window, words, criteria, rate):
     lat = [r["latency_s"] for r in rows]
     first = []
     for s, e, _ in sentences:
-        seen = [t for t, spans in rec["partials"] if any(a < e and b > s for a, b in spans)]
-        seen += [x["confirmed_at"] for x in subs if x["start"] < e and x["end"] > s]
+        # 문장이 시작된 뒤에 뜬 것만 센다: Whisper는 무음에서 아직 오지 않은 시각까지 뻗은 자막을 지어내기도 한다
+        seen = [t for t, spans in rec["partials"] if t >= s and any(a < e and b > s for a, b in spans)]
+        seen += [x["confirmed_at"] for x in subs if x["confirmed_at"] >= s and x["start"] < e and x["end"] > s]
         first.append(min(seen) - s if seen else float("inf"))
     hyp = window_text(subs, *window) if window else ""
     c_raw, c = (cer(ref, hyp), cer(numbers(ref), numbers(hyp))) if ref else (None, None)
     hits = [judge.rule_hits(x["text"], criteria) for x in subs]
-    w = word_recall(words, numbers(ref), numbers(hyp)) if ref and words else (UNKNOWN, UNKNOWN)
+    w = word_recall(words, ref, hyp) if ref and words else (UNKNOWN, UNKNOWN)  # LC-12와 같은 셈: 숫자 표기를 맞추지 않은 글로 센다
     r4 = lambda v: UNKNOWN if v is None else round(v, 4)
     return {"cer": r4(c), "cer_raw": r4(c_raw), "word_hits": w[0], "word_total": w[1],
             "line_p50_ms": pct(lat, 50), "line_p95_ms": pct(lat, 95), "first_p50_ms": pct(first, 50), "first_p95_ms": pct(first, 95),
@@ -237,6 +239,8 @@ def main(argv=None):
                     sent_p.write_text(json.dumps({"seconds": round(spent, 1)}), encoding="utf-8")
                 for note in rec.get("notes", []):
                     print(f"  알림: {note}")
+                if real and rec["error"] != "없음":
+                    raise SystemExit("Transcribe가 중간에 멈췄다. 이 실행은 결과로 남기지 않고, 다시 시도하지도 않는다")
             else:
                 print(f"[{METHODS[m]}] 실행 중(약 {duration / 60:.0f}분)" if real else f"[{METHODS[m]}] 모의")
                 rec = run_whisper(engine, duration, clock, 2.0 if m == "w2" else 3.0, 0.0 if m == "w2" else 1.0)
@@ -251,7 +255,8 @@ def main(argv=None):
     name = f"stt-vs-{args.mode}-{'rec' if args.source == '녹음' else 'syn'}"
     write_csv(out / f"{name}.csv", FIELDS, rows)
     summary = {"mode": args.mode, "source": args.source, "segment_s": round(duration, 1), "sentences": len(sentences),
-               "reference": {"given": ref is not None, "words_given": words is not None, "window_s": [round(x, 1) for x in window]},
+               "reference": {"given": ref is not None, "words_given": words is not None, "window_s": [round(x, 1) for x in window],
+                             "words_sha256_16": hashlib.sha256(Path(args.words).read_bytes()).hexdigest()[:16] if args.words else None},
                "rows": rows, "verdict": verdict(rows), "aws_sent_s_this_task": round(spent, 1) if real else 0.0, "ollama_calls": 0,
                "number_rule": "채점 전에 정답과 자막의 숫자 표기를 같은 규칙(lc/stt_vs.py numbers)으로 맞춘다. cer_raw는 맞추기 전 값",
                "note": "같은 소리 1건을 방식마다 실제 시간 속도로 돌렸다. 자막 원문은 작업 폴더에만 있다."}

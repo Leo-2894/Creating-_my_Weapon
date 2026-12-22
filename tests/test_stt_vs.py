@@ -15,6 +15,7 @@ class Numbers(unittest.TestCase):
         self.assertEqual(forms, {"30000원에드려요"})
         self.assertEqual(normalize(stt_vs.numbers("이만 사천 원")), normalize(stt_vs.numbers("24,000원")))
         self.assertEqual(stt_vs.numbers("열두 개"), "12 개")
+        self.assertEqual(normalize(stt_vs.numbers("두 주 만에")), normalize(stt_vs.numbers("2주 만에")))
 
     def test_words_that_are_not_numbers_stay(self):
         for t in ("오늘만 드려요", "천연 성분", "이 크림", "일반 제품", "한정 판매", "이거 세트"):
@@ -23,7 +24,7 @@ class Numbers(unittest.TestCase):
 
 class Scoring(unittest.TestCase):
     def test_first_shown_and_line_latency(self):
-        rec = {"subs": [{"start": 1.0, "end": 2.0, "text": "가나", "confirmed_at": 3.5}], "partials": [(1.4, [(1.0, 1.3)])],
+        rec = {"subs": [{"start": 1.0, "end": 2.0, "text": "가나", "confirmed_at": 3.5}], "partials": [(0.5, [(0.2, 2.2)]), (1.4, [(1.0, 1.3)])],  # 앞의 것은 문장 전에 지어낸 자막
                "gaps": [], "sent_s": 10.0, "revised_lines": 0}
         r = stt_vs.score(rec, [(1.0, 2.0, "가나")], "가나", (0, 5), ["가나"], [], 0.0001667)
         self.assertEqual((r["first_p95_ms"], r["line_p95_ms"], r["cer"], r["word_hits"], r["usd"]), (400.0, 1500.0, 0.0, 1, 0.0017))
