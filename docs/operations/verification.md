@@ -15,7 +15,7 @@
 | 제어 문자 | `git grep -nP "[\x00-\x08\x0b\x0c\x0e-\x1f]" <제출 SHA>` (0건) | 모든 PR의 제출 SHA |
 | 자동 테스트 | `.venv/Scripts/python -m unittest discover -s tests` (Python 3.12, `ai-engine/requirements.txt` 설치) | `lc/`, `ai-engine/`, `tools/`, `tests/`, 실행 환경 파일을 바꾼 PR |
 | `ai-engine/` 검사 | `ai-engine/`에서 `ruff format --check .`, `ruff check .`, `ruff check --select ANN .`, `python -m unittest discover -s tests` (`requirements-dev.txt` 설치) | `ai-engine/`, `docs/api/`, 실행 환경 파일을 바꾼 PR |
-| Docker 이미지 | `docker compose up --build --wait` 뒤 `curl http://127.0.0.1:8000/health`와 `/stt-health` | `ai-engine/`, `docker-compose.yml`을 바꾼 PR |
+| Docker 이미지 | `ENGINE_MODE=mock`으로 `docker compose up --build --wait` 뒤 `curl http://127.0.0.1:8000/health`와 `/stt-health`. 처리까지 보려면 `devtools`의 두 도구([README](../../README.md#ai-엔진-lc-44-lc-45-lc-46-lc-47)) | `ai-engine/`, `docker-compose.yml`을 바꾼 PR |
 
 ## 검증 종류
 

@@ -473,14 +473,54 @@ python -m lc.stt_vs --mode mock
 - 브라우저 창이 가려지거나 최소화되면 조회 타이머가 느려질 수 있다. 그러면 지연이 실제보다 크게 잡힌다.
 - GPU 메모리는 프로세스별이 아니라 GPU 전체 사용량이다.
 
-# AI 엔진 (LC-44, LC-45, LC-47)
+# AI 엔진 (LC-44, LC-45, LC-46, LC-47)
 
-방송 음성을 판정해 결과를 백엔드로 보낼 서버다. 코드는 [ai-engine/](ai-engine/)에 있고 폴더, 헬스 주소, 환경변수, 검사 방법을 팀 저장소 형식에 맞췄다. **지금 서버는 켜졌는지만 답한다.** 음성 받기와 판정은 LC-46에서 넣는다.
+방송 음성을 받아 판정하고 결과를 Redis Streams로 백엔드에 보내는 서버다. 코드는 [ai-engine/](ai-engine/)에 있고 폴더, 헬스 주소, 환경변수, 검사 방법을 팀 저장소 형식에 맞췄다.
 
-- 판정, Transcribe, 금액 한도의 코드는 `ai-engine/app/`에 한 벌만 있다. 시연 페이지(`lc/`)가 이것을 불러 쓴다. 반대로 `ai-engine/`은 `lc/`를 부르지 않는다.
+```text
+음성(/stt-ws) → Transcribe → 완성된 자막 줄 → 규칙(바로 전송) → 분류기 자리 → LLM → 전송
+```
 
 - 백엔드와의 약속(팀 합의 전 제안): [AI 엔진 연동 형식 v0](docs/api/ai-engine-v0.md)
-- 이벤트를 만드는 코드: `ai-engine/app/events.py`. 형식을 바꾸면 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든다.
+- 판정, Transcribe, 금액 한도의 코드는 `ai-engine/app/`에 한 벌만 있다. 시연 페이지(`lc/`)가 이것을 불러 쓴다. 반대로 `ai-engine/`은 `lc/`를 부르지 않는다.
+- `app/main.py`는 연결과 헬스, `app/hub.py`는 설정과 방송 목록, `app/broadcast.py`는 방송 하나의 처리, `app/outbox.py`는 Redis 전송, `app/events.py`는 이벤트 형식이다. 형식을 바꾸면 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든다.
+- **분류기는 연결되지 않았다.** 모든 이벤트에 `NOT_CONNECTED`로 적힌다. 붙일 때는 `score(글) -> 0~1`이 있는 객체와 기준 점수를 `Hub(Settings.from_env(), classifier=…, threshold=…)`로 넘겨 `app.main.app.state.hub`에 넣고 `app.main.run()`을 부른다.
+
+## 엔진 실행
+
+Docker Desktop을 켠 뒤 모의로 띄운다. 모의는 AWS와 LLM을 부르지 않고 결과를 `stream:analysis:results:mock`으로만 보낸다.
+
+```powershell
+$env:ENGINE_TOKEN = "아무 값"; $env:ENGINE_MODE = "mock"
+docker compose up --build --wait
+cd ai-engine
+..\.venv\Scripts\python -m devtools.send_audio <16kHz 단일 채널 WAV> --broadcast broadcast-1
+..\.venv\Scripts\python -m devtools.read_events --mock --seconds 5   # 읽고 스키마와 맞춰 본다
+```
+
+실제로 돌리려면 Ollama를 켜고, `ENGINE_MODE`를 지우고, AWS 임시 키를 셸에만 넣은 뒤 다시 띄운다. **음성이 AWS로, 자막이 Ollama Cloud로 나가고 돈이 든다.**
+
+```powershell
+Remove-Item Env:ENGINE_MODE
+aws configure export-credentials --profile <프로필 이름> --format powershell | Invoke-Expression
+docker compose up --wait
+```
+
+끝나면 `docker compose down`으로 끈다. `-v`를 붙이면 오늘 쓴 금액 기록도 지워진다.
+
+| 환경변수 | 기본 | 뜻 |
+|---|---|---|
+| `ENGINE_TOKEN` | 없음 | 음성 연결의 **개발용** 허가값. 비어 있으면 모두 거절한다 |
+| `ENGINE_MODE` | `real` | `mock`이면 모의 |
+| `AI_ENGINE_PORT`, `REDIS_HOST`, `REDIS_PORT` | `8000`, `127.0.0.1`, `6379` | 팀과 같은 이름. Compose에서는 이 PC에서만 접속된다 |
+| `LLM_URL` | `http://127.0.0.1:11434` | Ollama 주소. Compose에서는 이 PC의 Ollama(`host.docker.internal`) |
+| `LLM_MAX_CALLS` | `1000` | 방송 하나의 LLM 호출 한도 |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | 없음 | 임시 키. 없으면 `AWS_PROFILE`로 AWS CLI에 묻는다(컨테이너에는 CLI가 없다) |
+| `USAGE_DIR` | `~/.lc-private`, 이미지에서는 `/data` | 오늘 쓴 Transcribe 금액 기록. 하루 $1에 닿으면 자막을 멈춘다. 컨테이너와 시연 페이지는 기록이 따로라 한도도 따로 센다 |
+
+키는 `.env`에도 적을 수 있지만(`.env.example`을 복사) AWS 키는 셸로만 넘긴다. `.env`는 저장소와 이미지에 들어가지 않는다.
+
+## 엔진 검사
 
 `ai-engine/`을 고쳤으면 그 폴더에서 아래를 모두 통과시킨다. 앞의 셋은 형식과 타입 표기, 마지막은 테스트다.
 
@@ -492,14 +532,34 @@ cd ai-engine
 ..\.venv\Scripts\python -m unittest discover -s tests
 ```
 
-Docker Desktop을 켠 뒤 엔진과 Redis를 함께 띄운다.
+PR을 올리면 GitHub Actions가 3.12에서 자동 테스트, `ai-engine/` 검사, 링크 검사, 이미지 만들기, 모의로 끝까지 보내기를 확인한다. 비밀 값을 쓰지 않고 외부 AI와 AWS를 부르지 않는다.
 
-```bash
-docker compose up --build --wait
-curl http://127.0.0.1:8000/health        # /stt-health도 같은 답을 한다
-docker compose down
-```
+## 엔진 측정값과 한계
 
-- 엔진(8000)과 Redis(6379)는 이 PC에서만 접속된다. 포트는 `.env`의 `AI_ENGINE_PORT`, `REDIS_PORT`로 바꾼다.
-- 키는 `.env`에만 적는다(`.env.example`을 복사). `.env`는 저장소와 이미지에 들어가지 않는다.
-- PR을 올리면 GitHub Actions가 3.12에서 자동 테스트, `ai-engine/` 검사, 링크 검사, 이미지 만들기와 실행을 확인한다. 비밀 값을 쓰지 않고 외부 AI와 AWS를 부르지 않는다.
+2026-12-22, 이 PC의 Docker에서 합성 음성 102초 1건을 실제 Transcribe와 실제 LLM(`gpt-oss:120b-cloud`)으로 처리한 값이다. 목표가 아니라 측정값이고, 화면까지의 전체 지연이 아니다.
+
+| 말 끝 → 이벤트를 받을 때까지 | 보통(p50) | 느림(p95) | 표본 |
+|---|---|---|---|
+| 규칙 | 1.61초 | 2.10초 | 11 |
+| LLM | 1.88초 | 2.84초 | 30 |
+
+- 모든 발언을 LLM에 보내므로 방송 1시간에 약 2,800회(추정)다. 한도 1,000회면 약 20분 뒤 AI 판정이 멈추고 규칙만 남는다.
+- 서버가 다시 켜지면 처리 중이던 말, 못 보낸 이벤트, 방송별 LLM 호출 수가 사라진다. 갑자기 꺼지면 금액 기록에서 마지막 5초까지 빠질 수 있다.
+- Transcribe는 실제 방송 녹음에서 문장의 14.2%를 빠뜨렸다(T05). 빠진 말은 판정할 수 없다.
+- 실제 백엔드, 브라우저 송출, 실제 방송 녹음으로는 확인하지 않았다.
+
+## 팀과 합의할 것
+
+| 합의할 것 | 상대 | 제안 |
+|---|---|---|
+| 스트림, 소비자 그룹 이름, 보관 길이 | 백엔드 | Redis Streams, 약 10,000개 |
+| 위반을 목록으로, 문제없는 발언도 보내기 | 백엔드 | 보낸다 |
+| 규칙은 걸렸지만 LLM은 괜찮다고 할 때 | 백엔드 | 규칙 경고 유지 |
+| 같은 `sessionId`의 `STARTED`가 다시 올 때 | 백엔드 | 빠진 말이 있을 수 있다고 표시 |
+| 지금 상품을 알려 주는 방법 | 백엔드 | Redis 키 |
+| 다시 연결할 때의 `sessionId`, `capturedAt`, 순번 | 송출 | [형식 문서](docs/api/ai-engine-v0.md#다시-연결할-때)대로 |
+| 음성 연결 허가 | 백엔드·송출 | 방송마다 발급하는 짧은 허가값 |
+| 위반 유형의 영문 이름, C06의 자리, `LOW` 심각도 | 팀 | [형식 문서의 표](docs/api/ai-engine-v0.md#위반-유형) |
+| `/stt-ws` 주소 | 인프라 | ADR-0007은 `/stt-ws`, ADR-0009는 `/stt-ws/*` |
+| 컨테이너를 하나로 할지 둘로 할지 | 인프라 | 하나. ADR-0009는 `stt-bridge`와 `ai-engine` 둘 |
+| 팀 CI와 Dockerfile의 패키지 설치 | 인프라 | 엔진을 옮길 때 설치 단계를 더한다. 없으면 테스트와 실행이 실패한다 |

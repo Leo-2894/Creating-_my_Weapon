@@ -21,9 +21,16 @@ jobs:
           ruff check --select ANN .
           python -m unittest discover -s tests
       - run: node tools/check-links.js
-      - name: Docker 이미지를 만들고 Redis와 함께 띄우기
+      - name: Docker 이미지를 만들고 Redis와 함께 띄워 모의로 끝까지 보내기
+        env:
+          ENGINE_MODE: mock  # 외부 AI와 AWS를 부르지 않는다
+          ENGINE_TOKEN: ci
         run: |
           docker compose up --build --wait --wait-timeout 120
           docker compose exec -T engine python -V
           curl -fsS http://127.0.0.1:8000/health
           curl -fsS http://127.0.0.1:8000/stt-health
+          cd ai-engine
+          python -c "import wave; w = wave.open('/tmp/silent.wav', 'wb'); w.setparams((1, 2, 16000, 0, 'NONE', '')); w.writeframes(bytes(32000 * 8)); w.close()"
+          python -m devtools.send_audio /tmp/silent.wav
+          python -m devtools.read_events --mock --seconds 5

@@ -15,10 +15,17 @@ services:
       AI_ENGINE_PORT: 8000
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      # 아래는 .env나 셸의 값을 넘긴다
+      ENGINE_TOKEN: ${ENGINE_TOKEN:-}
+      ENGINE_MODE: ${ENGINE_MODE:-real}
+      LLM_URL: ${LLM_URL:-http://host.docker.internal:11434}  # 컨테이너의 127.0.0.1은 이 PC가 아니다
+      LLM_MAX_CALLS: ${LLM_MAX_CALLS:-1000}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["usage:/data"]  # 오늘 쓴 AWS 금액
     ports: ["127.0.0.1:${AI_ENGINE_PORT:-8000}:8000"]
-    env_file:
-      - path: .env
-        required: false
     depends_on:
       redis:
         condition: service_healthy
@@ -26,3 +33,5 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health')"]
       interval: 2s
       retries: 15
+volumes:
+  usage:
