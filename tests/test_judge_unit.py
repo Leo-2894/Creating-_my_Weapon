@@ -1,5 +1,6 @@
 """판정 단위 비교 도구(LC-42). 모의 Transcribe와 LLM만 쓴다."""
 import collections
+import argparse
 import contextlib
 import io
 import json
@@ -132,6 +133,17 @@ class Tool(unittest.TestCase):
                 self.run_tool(d, "judge", "--mock")
             call.assert_not_called()
             self.assertFalse((Path(d) / "h" / "calls.jsonl").exists())
+
+    def test_asking_stops_while_the_model_cannot_be_reached(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = argparse.Namespace(home=Path(d), dry_run=False, mock=True)
+            with mock.patch.object(ju.MockClient, "complete", return_value=ju.judge.CallResult(ju.UNREACHABLE)) as call, self.assertRaisesRegex(SystemExit, "멈췄다"):
+                self.quiet(a)
+            self.assertLessEqual(call.call_count, ju.DOWN + ju.LLM_PARALLEL)
+
+    def quiet(self, a):
+        with contextlib.redirect_stdout(io.StringIO()):
+            ju.ask(a, "단위", [(i, "가") for i in range(40)], ju.load("criteria.json")["criteria"], 100)
 
     def test_a_question_without_an_answer_is_not_asked_again(self):
         with tempfile.TemporaryDirectory() as d:

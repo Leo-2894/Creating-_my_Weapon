@@ -32,16 +32,17 @@ from lc.runner import load  # noqa: E402
 from app import judge, transcribe as tr, usage  # noqa: E402
 from app.broadcast import LLM_PARALLEL, LLM_S  # noqa: E402
 from app.events import utterance_id  # noqa: E402
-from app.model_client import OK, MockClient, OllamaClient  # noqa: E402
+from app.model_client import ERROR, OK, UNREACHABLE, MockClient, OllamaClient  # noqa: E402
 from app.units import Units  # noqa: E402
 
 HOME = Path.home() / ".lc-private" / "judge-unit"
 SENTENCES = Path(__file__).resolve().parent / "data" / "judge-unit"  # sentences.csv(문장), answers-a.csv(확정된 정답), answers-b.csv(B가 따로 단 정답)
-BUDGET, RECHECK_MAX = 700, 60  # 실제 LLM 호출: A의 전체 한도, 원문으로 다시 묻기의 한도
+BUDGET, RECHECK_MAX = 777, 60  # 실제 LLM 호출: A의 전체 한도(가 전체 800회 중 B 몫 23회), 원문으로 다시 묻기의 한도
 SEND_MAX_S = 20 * 60.0
 GROUP, NEAR_S, FAR_S = 5, 0.2, 1.5  # 다섯 문장씩 0.2초만 쉬고, 그 사이는 1.5초 쉰다
 TOUCH_S = 0.2  # 이보다 짧게 겹치면 옆 문장의 시각이 조금 밀린 것으로 본다(짧은 줄은 길이의 절반)
 P95_MAX_S = 5.0
+DOWN = 8  # 연결 실패나 서버 오류가 이만큼 이어지면 더 묻지 않는다: 재시도가 없어 한도만 쓴다
 METHODS = {"ㄱ": "완성된 줄마다(현재)", "ㄴ": "문장 단위로 묶어서"}
 WITH, WITHOUT, NEG = "규칙 단어 있는 위반", "규칙 단어 없는 위반", "부정·인용·정정"
 SLOW = "시간 초과"
@@ -246,7 +247,7 @@ def ask(a, use, items, criteria, most):
     if a.dry_run or not todo:
         return
     client = MockClient(criteria) if a.mock else OllamaClient(timeout=LLM_S)
-    lock = threading.Lock()
+    lock, bad = threading.Lock(), []
     with (a.home / "calls.jsonl").open("a", encoding="utf-8") as f:
         def write(row):
             with lock:
@@ -254,13 +255,18 @@ def ask(a, use, items, criteria, most):
                 f.flush()
 
         def one(item):
+            if len(bad) >= DOWN:
+                return
             key = {"use": use, "id": item[0], "text": item[1]}
             write({"kind": "ask", **key})
             call, status, data, reason = judge.judge({"id": str(item[0]), "text": item[1]}, client, criteria)
+            bad.append(1) if call.status in (UNREACHABLE, ERROR) else bad.clear()
             write({"kind": "answer", **key, "status": status if call.status == OK else call.status, "criteria": data["criterion_ids"] if data else [],
                    "rtt_s": (call.rtt_ms or 0.0) / 1000, "tokens": [call.prompt_tokens or 0, call.completion_tokens or 0], "why": reason or (data or {}).get("explanation", "")})
         with ThreadPoolExecutor(LLM_PARALLEL) as pool:
             list(pool.map(one, todo))
+    if len(bad) >= DOWN:
+        raise SystemExit("연결 실패나 서버 오류가 이어져 멈췄다. 물은 것은 다시 묻지 않는다")
 
 
 def judge_all(a):
