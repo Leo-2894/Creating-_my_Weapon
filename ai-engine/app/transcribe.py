@@ -502,6 +502,7 @@ class Lines:
 
     def __init__(self, line_s: float = LINE_S) -> None:
         self.line_s, self.results, self.out, self.revised, self.n = line_s, {}, [], set(), 0
+        self.stops: list[float] = []  # 줄이 나간 뒤에 온 문장 끝(마침표)의 시각. units.py가 쓴다
         self.lock = threading.Lock()
 
     def update(self, r: dict[str, Any], offset: float) -> None:
@@ -540,6 +541,11 @@ class Lines:
     def take(self) -> list[tuple[float, float, str]]:
         with self.lock:
             out, self.out = self.out, []
+            return out
+
+    def take_stops(self) -> list[float]:
+        with self.lock:
+            out, self.stops = self.stops, []
             return out
 
     def partial(self) -> str:
@@ -594,6 +600,8 @@ class Lines:
         cur["done"] = k
         # 앞줄이 끝난 뒤에 온 마침표. 이것만으로 줄을 만들지 않는다
         while part and part[0]["Type"] == "punctuation" and not self.bare_punct:
+            if part[0]["Content"] in ENDERS:
+                self.stops.append(part[0]["StartTime"])
             part = part[1:]
             cur["line_of"] = cur["line_of"] + [0]
         if not part:
