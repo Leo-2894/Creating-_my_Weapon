@@ -1,0 +1,159 @@
+{
+  "records": {
+    "syn-0.1": {
+      "lines_live": 40,
+      "lines_replayed": 40,
+      "same": true,
+      "sent_s": 101.9,
+      "error": "없음",
+      "reconnects": 0,
+      "gap_s": 0,
+      "ledger_s": [
+        1858.044,
+        1959.981
+      ],
+      "opt_out_checked": false,
+      "results": 143
+    },
+    "syn-0.5": {
+      "lines_live": 47,
+      "lines_replayed": 47,
+      "same": true,
+      "sent_s": 101.9,
+      "error": "없음",
+      "reconnects": 0,
+      "gap_s": 0,
+      "ledger_s": [
+        1959.981,
+        2061.918
+      ],
+      "opt_out_checked": false,
+      "results": 143
+    },
+    "silent": {
+      "lines_live": 0,
+      "lines_replayed": 0,
+      "same": true,
+      "sent_s": 10.0,
+      "error": "없음",
+      "reconnects": 0,
+      "gap_s": 0,
+      "ledger_s": [
+        1848.044,
+        1858.044
+      ],
+      "opt_out_checked": false,
+      "results": 0,
+      "note": "소리 없는 파일. 줄이 나오면 지어낸 자막이다"
+    },
+    "rec-0.1": {
+      "lines_live": 445,
+      "lines_replayed": 445,
+      "same": true,
+      "sent_s": 600.0,
+      "error": "없음",
+      "reconnects": 0,
+      "gap_s": 0,
+      "ledger_s": [
+        2061.918,
+        2661.918
+      ],
+      "opt_out_checked": true,
+      "results": 1213
+    },
+    "rec-0.5": {
+      "lines_live": 512,
+      "lines_replayed": 512,
+      "same": true,
+      "sent_s": 600.0,
+      "error": "없음",
+      "reconnects": 0,
+      "gap_s": 0,
+      "ledger_s": [
+        3261.982,
+        3861.982
+      ],
+      "opt_out_checked": true,
+      "results": 1213
+    },
+    "screen-rec": {
+      "lines_live": 511,
+      "lines_replayed": 511,
+      "same": true,
+      "sent_s": 600.1,
+      "error": "없음",
+      "reconnects": 0,
+      "gap_s": 0,
+      "ledger_s": [
+        2661.918,
+        3261.982
+      ],
+      "opt_out_checked": true,
+      "results": 1216,
+      "screen": {
+        "hidden": false,
+        "max_gap_ms": 43,
+        "timer_gap_ms": 257,
+        "page_errors": 0,
+        "shown": 511
+      }
+    }
+  },
+  "choice": {
+    "steps": {
+      "0.1": {
+        "checks": {
+          "ㄱ": {
+            "1 인식률": true,
+            "2 시간": false,
+            "3 경고": true,
+            "4 빠짐": true
+          },
+          "ㄴ": {
+            "1 인식률": true,
+            "2 시간": false,
+            "3 경고": true,
+            "4 빠짐": false
+          },
+          "ㄷ": {
+            "1 인식률": true,
+            "2 시간": false,
+            "3 경고": true,
+            "4 빠짐": false
+          }
+        },
+        "picked": null,
+        "p95_ms": null
+      },
+      "0.5": {
+        "checks": {
+          "ㄱ": {
+            "1 인식률": true,
+            "2 시간": false,
+            "3 경고": true,
+            "4 빠짐": true
+          },
+          "ㄴ": {
+            "1 인식률": true,
+            "2 시간": false,
+            "3 경고": true,
+            "4 빠짐": false
+          },
+          "ㄷ": {
+            "1 인식률": true,
+            "2 시간": false,
+            "3 경고": true,
+            "4 빠짐": false
+          }
+        },
+        "picked": null,
+        "p95_ms": null
+      }
+    },
+    "send_step": null,
+    "method": null,
+    "note": "고른 방식이 없으면(null) 멈추고 사용자에게 묻는다"
+  },
+  "sent_s": 2013.9,
+  "ollama_calls": 0
+}
