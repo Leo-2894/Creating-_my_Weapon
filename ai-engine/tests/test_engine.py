@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from app import events, main, resources
 from app.judge import rule_hits
+from devtools.read_events import valid
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "ai-engine"
@@ -52,65 +53,6 @@ def versions(files: dict[str, str]) -> dict[str, str | None]:
         == ["          python-version-file: .python-version"]
         else None,
     }
-
-
-def valid(value: object, schema: dict[str, Any], root: dict[str, Any]) -> bool:
-    """우리 스키마가 쓰는 만큼만 아는 JSON Schema 검사기. 모르는 낱말이 나오면 멈춘다."""
-    known = {"$schema", "$defs", "title", "description", "default"}
-    is_a = {
-        "object": dict,
-        "array": list,
-        "string": str,
-        "number": (int, float),
-        "integer": int,
-        "null": type(None),
-    }
-    has, ok = lambda key, kind: key in schema and isinstance(value, kind), []
-    for key, arg in schema.items():
-        if key in known or key in ("then", "else"):
-            continue
-        elif key == "$ref":
-            ok.append(valid(value, root["$defs"][arg.removeprefix("#/$defs/")], root))
-        elif key == "allOf":
-            ok += [valid(value, s, root) for s in arg]
-        elif key == "anyOf":
-            ok.append(any(valid(value, s, root) for s in arg))
-        elif key == "if":
-            ok.append(
-                valid(value, schema.get("then" if valid(value, arg, root) else "else", {}), root)
-            )
-        elif key == "type":
-            ok.append(isinstance(value, is_a[arg]) and not isinstance(value, bool))
-        elif key == "const":
-            ok.append(value == arg)
-        elif key == "enum":
-            ok.append(value in arg)
-        elif key == "properties":
-            ok += [
-                valid(value[k], s, root) for k, s in arg.items() if has(key, dict) and k in value
-            ]
-        elif key == "required":
-            ok.append(not has(key, dict) or all(k in value for k in arg))
-        elif key == "additionalProperties" and arg is False:
-            ok.append(not has(key, dict) or set(value) <= set(schema["properties"]))
-        elif key == "items":
-            ok += [valid(v, arg, root) for v in value] if has(key, list) else []
-        elif key in ("minItems", "maxItems"):
-            ok.append(
-                not has(key, list)
-                or (len(value) >= arg if key == "minItems" else len(value) <= arg)
-            )
-        elif key == "minLength":
-            ok.append(not has(key, str) or len(value) >= arg)
-        elif key == "pattern":
-            ok.append(not has(key, str) or bool(re.search(arg, value)))
-        elif key in ("minimum", "maximum"):
-            ok.append(
-                not has(key, (int, float)) or (value >= arg if key == "minimum" else value <= arg)
-            )
-        else:
-            raise AssertionError(f"검사기가 모르는 낱말: {key}")
-    return all(ok)
 
 
 class Python312(unittest.TestCase):

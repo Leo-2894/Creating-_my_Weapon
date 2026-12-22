@@ -130,6 +130,21 @@ def credentials(
         raise AwsError(LOGIN) from None
 
 
+def env_credentials(profile: str) -> Creds:
+    """환경변수의 임시 키(컨테이너에는 AWS CLI가 없다). 없으면 profile로 AWS CLI에 묻는다(LC-46)."""
+    env = os.environ
+    if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
+        return {
+            "AccessKeyId": env["AWS_ACCESS_KEY_ID"],
+            "SecretAccessKey": env["AWS_SECRET_ACCESS_KEY"],
+            "SessionToken": env.get("AWS_SESSION_TOKEN") or None,
+            "Expiration": None,  # 만료되면 AWS가 거절해 로그인 만료로 알게 된다
+        }
+    if not profile:
+        raise AwsError(LOGIN)
+    return credentials(profile)
+
+
 def presign(
     creds: Creds, now: dt.datetime, region: str = REGION, expires: int = 300
 ) -> tuple[str, str]:
