@@ -5,6 +5,9 @@
   "sessionId": "session-1",
   "productId": "product-1",
   "utteranceId": 15600,
+  "lineIds": [
+    15600
+  ],
   "spokenAt": "2027-01-05T11:00:15.600Z",
   "spokenEndAt": "2027-01-05T11:00:17.300Z",
   "transcript": "바르면 촉촉함이 오래 가요.",

@@ -5,6 +5,9 @@
   "sessionId": "session-1",
   "productId": null,
   "utteranceId": 3000,
+  "lineIds": [
+    3000
+  ],
   "spokenAt": "2027-01-05T11:00:03.000Z",
   "spokenEndAt": "2027-01-05T11:00:05.200Z",
   "transcript": "안녕하세요, 오늘 라이브 시작합니다.",

@@ -32,10 +32,11 @@ AI 엔진이 방송 발언을 판정한 결과를 백엔드로 보내는 형식(
 | `broadcastId` | 문자열 | 방송 ID |
 | `sessionId` | 문자열 | 음성 연결 ID. 끊겼다 다시 연결해도, 서버가 다시 켜져도 같다. 방송마다 새로 만든다 |
 | `productId` | 문자열 또는 `null` | 발언한 시각에 소개 중이던 상품. 모르면 `null` |
-| `utteranceId` | 0 이상의 정수 | 발언 번호. 방송의 첫 소리부터 발언 시작까지의 밀리초다(12.4초에 시작했으면 `12400`). 규칙 결과와 LLM 결과를 묶는다 |
-| `spokenAt` | 시각 | 발언을 시작한 시각. 자막이 나온 시각이 아니다 |
+| `utteranceId` | 0 이상의 정수 | 발언 번호. 방송의 첫 소리부터 발언 시작까지의 밀리초다(12.4초에 시작했으면 `12400`). `LLM`과 `CLASSIFIER`는 함께 판정한 줄 가운데 첫 줄의 번호다 |
+| `lineIds` | 정수 목록 | 판정에 쓴 자막 줄의 번호. 작은 것부터 적고 첫 값은 `utteranceId`와 같다. `RULE`은 그 줄 하나, `LLM`과 `CLASSIFIER`는 함께 판정한 모든 줄 |
+| `spokenAt` | 시각 | 발언(여러 줄이면 첫 줄)을 시작한 시각. 자막이 나온 시각이 아니다 |
 | `spokenEndAt` | 시각 | 발언이 끝난 시각 |
-| `transcript` | 문자열 | 자막 |
+| `transcript` | 문자열 | 자막. 여러 줄이면 빈칸으로 이어 붙인 것 |
 | `stage` | `RULE` / `LLM` / `CLASSIFIER` | 판정한 단계. `CLASSIFIER`는 분류기를 붙인 뒤에만 나온다 |
 | `verdict` | `VIOLATION_CANDIDATE` / `CLEAR` / `UNJUDGED` | 검토 후보 / 후보 아님 / 판정하지 못함 |
 | `violations` | 목록 | 걸린 기준마다 하나. `VIOLATION_CANDIDATE`일 때만 있다 |
@@ -66,8 +67,14 @@ AI 엔진이 방송 발언을 판정한 결과를 백엔드로 보내는 형식(
 보내는 때:
 
 - 규칙에 걸리면 `RULE` 이벤트를 LLM을 기다리지 않고 바로 보낸다. 걸리지 않으면 `RULE` 이벤트는 없다.
-- `LLM` 이벤트는 발언마다 하나다. 문제없는 발언도 `CLEAR`로 보내므로, 이 이벤트만 모으면 모든 자막이 된다.
-- 분류기를 붙인 뒤에는, 분류기가 LLM에 보내지 않은 발언을 `LLM` 대신 `CLASSIFIER`, `CLEAR`로 보낸다.
+- 규칙은 자막 줄마다 검사한다. LLM은 이어지는 줄을 문장 단위로 묶어 한 번만 판정한다([왜 그런지](../adr/0002-judge-routing.md)). 문장이 끝나거나, 1초 넘게 쉬거나, 첫 줄이 시작된 때부터 6초가 되면 묶음을 닫는다. 소리가 빠지거나, 소개 중인 상품이 바뀌거나, 방송이 끝나면 바로 닫는다.
+- `LLM` 이벤트는 묶음마다 하나다. 한 줄은 묶음 하나에만 들어간다. 문제없는 묶음도 `CLEAR`로 보낸다.
+- 분류기를 붙인 뒤에는, 분류기가 LLM에 보내지 않은 묶음을 `LLM` 대신 `CLASSIFIER`, `CLEAR`로 보낸다. `LLM`과 `CLASSIFIER` 이벤트를 모으면 모든 자막이 된다.
+
+규칙 경고와 LLM 결과를 묶는 방법:
+
+- **`RULE` 이벤트의 `utteranceId`가 들어 있는 `lineIds`를 찾는다.** `utteranceId`가 같은 것끼리만 묶으면 둘째 줄부터의 규칙 경고가 짝을 잃는다.
+- LLM 결과 하나에 규칙 경고가 여러 개 묶일 수 있다. 예: `lineIds`가 `[12400, 14100, 15800]`이면 `12400`과 `15800`의 규칙 경고가 모두 이 결과의 것이다.
 
 주의할 점:
 
@@ -80,7 +87,7 @@ AI 엔진이 방송 발언을 판정한 결과를 백엔드로 보내는 형식(
 
 방송 시작, 상태가 바뀔 때, 방송 끝에 보낸다.
 
-**같은 `sessionId`로 `STARTED`가 다시 오면 서버가 다시 켜진 것이다.** 앞의 마지막 이벤트부터 지금까지 빠진 말이 있을 수 있다. 서버는 어디까지 처리했는지 모르므로 `gap`으로 알리지 못한다.
+**같은 `sessionId`로 `STARTED`가 다시 오면 서버가 다시 켜진 것이다.** 앞의 마지막 이벤트부터 지금까지 빠진 말이 있을 수 있다. LLM 결과를 받지 못한 규칙 경고가 있을 수도 있다. 서버는 어디까지 처리했는지 모르므로 `gap`으로 알리지 못한다.
 
 | 필드 | 형식 | 뜻 |
 |---|---|---|
@@ -141,7 +148,7 @@ T18 후보는 팀 저장소의 T18 안건(2026-12-22 확인)이다.
 | `violationType`, `severity` | 이벤트에 하나씩 | `violations` 목록 안으로 옮김 | 한 발언이 두 유형에 걸릴 수 있다 |
 | `violations`의 나머지 필드 | 없음 | `criterionId`, `criterionName`, `source`, `matchedWords` 추가 | 왜 걸렸는지 화면에 보여 주기 위해 |
 | `schemaVersion` | 없음 | 추가 | 형식이 바뀐 것을 알기 위해 |
-| `sessionId`, `utteranceId` | 없음 | 추가 | 다시 연결한 방송과, 같은 발언의 두 결과를 묶기 위해 |
+| `sessionId`, `utteranceId`, `lineIds` | 없음 | 추가 | 다시 연결한 방송과, 같은 발언의 두 결과를 묶기 위해 |
 | `spokenEndAt`, `judgedAt` | 없음 | 추가 | 지연을 재기 위해 |
 | `transcript` | 없음 | 추가 | 백엔드가 자막을 받을 다른 길이 없다 |
 | `stage`, `verdict` | 없음 | 추가 | 규칙과 LLM을 나눠 보내고, 문제없음과 판정 못 함을 구별하기 위해 |
@@ -190,4 +197,4 @@ WebSocket `/stt-ws`. 소리는 16kHz, 16비트(리틀 엔디언), 단일 채널�
 
 ## 형식을 바꿀 때
 
-[ai-engine/app/events.py](../../ai-engine/app/events.py)를 고치고 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든 뒤 이 문서와 예시를 맞춘다. 넷이 어긋나면 `ai-engine/tests/test_engine.py`가 실패한다. 발언 시각의 앞뒤, `gap`의 앞뒤, `eventId`의 구성은 스키마로 표현할 수 없어 엔진만 확인한다.
+[ai-engine/app/events.py](../../ai-engine/app/events.py)를 고치고 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든 뒤 이 문서와 예시를 맞춘다. 넷이 어긋나면 `ai-engine/tests/test_engine.py`가 실패한다. 발언 시각의 앞뒤, `gap`의 앞뒤, `eventId`의 구성, `lineIds`의 순서와 첫 값은 스키마로 표현할 수 없어 엔진만 확인한다.

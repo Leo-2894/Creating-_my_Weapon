@@ -47,6 +47,7 @@ Time = Annotated[
     Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$"),
     AfterValidator(_real_time),
 ]
+UtteranceId = Annotated[int, Field(ge=0)]
 State = Literal["OK", "UNAVAILABLE"]
 ClassifierState = Literal["NOT_CONNECTED", "OK", "UNAVAILABLE"]
 
@@ -120,7 +121,11 @@ class Judgment(Model):
                 when(
                     "stage",
                     "RULE",
-                    {"verdict": {"const": "VIOLATION_CANDIDATE"}, "violations": _words(minItems=1)},
+                    {
+                        "verdict": {"const": "VIOLATION_CANDIDATE"},
+                        "violations": _words(minItems=1),
+                        "lineIds": {"maxItems": 1},
+                    },
                     {"violations": _words(maxItems=0)},
                 ),
                 when(
@@ -145,7 +150,8 @@ class Judgment(Model):
     broadcastId: Text
     sessionId: Text
     productId: Text | None
-    utteranceId: Annotated[int, Field(ge=0)]
+    utteranceId: UtteranceId
+    lineIds: Annotated[list[UtteranceId], Field(min_length=1)]
     spokenAt: Time
     spokenEndAt: Time
     transcript: Text
@@ -163,6 +169,9 @@ class Judgment(Model):
         found, c = self.verdict == "VIOLATION_CANDIDATE", self.classifier
         ok = {
             "eventId": self.eventId == judgment_id(self.sessionId, self.utteranceId, self.stage),
+            "lineIds": self.lineIds == sorted(set(self.lineIds))
+            and self.lineIds[0] == self.utteranceId
+            and (self.stage != "RULE" or len(self.lineIds) == 1),
             "발언 시각": self.spokenAt <= self.spokenEndAt,
             "violations": found == bool(self.violations),
             "matchedWords": all(

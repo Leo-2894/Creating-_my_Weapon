@@ -56,6 +56,20 @@ class UnitsTest(unittest.TestCase):
         self.assertEqual(self.step(Said(2.1, 4, "나"), now=5.9, coming=4.1), [])
         self.assertEqual(self.step(now=6.0, coming=4.1), [["가", "나"]])
 
+    def test_a_line_starting_six_seconds_after_the_first_is_not_joined(self) -> None:
+        """줄이 늦게 완성돼 6초가 지난 것을 새 줄과 함께 알게 될 때. 쉬지는 않았다."""
+        for start, want in ((5.9, []), (6.0, [["가", "나"]])):
+            self.units = Units()
+            self.step(Said(0, 3, "가"), Said(3.1, 5.8, "나"), now=5.9, coming=5.9)
+            got = self.units.step([Said(start, 6.5, "다")], (), 5.95, 6.6)
+            self.assertEqual(texts(got), want)
+
+    def test_lines_that_must_not_be_joined(self) -> None:
+        self.units = Units(lambda last, line: last.text[0] == line.text[0])
+        got = self.step(Said(0, 1, "a1"), Said(1, 2, "a2"), Said(2, 3, "b1"), now=3, coming=3.1)
+        self.assertEqual(got, [["a1", "a2"]])
+        self.assertEqual(texts(self.units.close()), [["b1"]])
+
     def test_lines_in_the_wrong_order_are_not_joined(self) -> None:
         self.step(Said(5, 6, "새 연결"), now=6.5, coming=6.1)
         got = self.step(Said(4, 5, "앞 연결"), now=6.6, coming=6.1)

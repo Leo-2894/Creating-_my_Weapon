@@ -181,7 +181,10 @@ class Contract(unittest.TestCase):
             (rule, {"extra": 1}),
             (rule, {"schemaVersion": "1"}),
             (rule, {"utteranceId": "2"}),
-            (rule, {"utteranceId": -1, "eventId": "session-1:-1:RULE"}),
+            (rule, {"utteranceId": -1, "eventId": "session-1:-1:RULE", "lineIds": [-1]}),
+            (rule, {"lineIds": [12400, 14000]}),
+            (clear, {"lineIds": []}),
+            (clear, {"lineIds": [3000, "3500"]}),
             (rule, {"broadcastId": ""}),
             (rule, {"alternative": "촉촉한 크림"}),
             (rule, {"violations": []}),
@@ -219,16 +222,20 @@ class Contract(unittest.TestCase):
         )
 
     def test_first_word_at_zero_is_accepted(self) -> None:
-        first = {"utteranceId": 0, "eventId": "session-1:0:RULE"}
+        first = {"utteranceId": 0, "eventId": "session-1:0:RULE", "lineIds": [0]}
         self.assertEqual(
             self.both("judgment", self.examples["judgment-rule"] | first), (True, True)
         )
 
     def test_engine_rejects_what_the_schema_cannot_say(self) -> None:
         rule, gap = self.examples["judgment-rule"], self.examples["engine-status-gap-closed"]
+        clear = self.examples["judgment-llm-clear"]
         for name, payload in (
             ("judgment", rule | {"spokenEndAt": "2027-01-05T10:00:00.000Z"}),
             ("judgment", rule | {"eventId": "x"}),
+            ("judgment", clear | {"lineIds": [3500, 4000]}),
+            ("judgment", clear | {"lineIds": [3000, 4000, 3500]}),
+            ("judgment", clear | {"lineIds": [3000, 3500, 3500]}),
             ("judgment", rule | {"judgedAt": "2027-02-30T11:00:00.000Z"}),
             ("engine-status", gap | {"eventId": "session-1:STATUS:1"}),
             ("engine-status", gap | {"sessionId": "session-2"}),

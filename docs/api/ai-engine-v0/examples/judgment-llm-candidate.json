@@ -5,6 +5,9 @@
   "sessionId": "session-1",
   "productId": "product-1",
   "utteranceId": 12400,
+  "lineIds": [
+    12400
+  ],
   "spokenAt": "2027-01-05T11:00:12.400Z",
   "spokenEndAt": "2027-01-05T11:00:14.900Z",
   "transcript": "아토피 치료에 최고인 크림이에요.",
