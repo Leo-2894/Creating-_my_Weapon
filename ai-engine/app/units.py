@@ -1,6 +1,6 @@
 """완성된 줄을 LLM에 보낼 단위로 묶는다(LC-42의 ㄴ). 규칙 검사는 묶음을 기다리지 않는다."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 from .judge import JOIN_GAP_S
@@ -23,15 +23,17 @@ class Said(Protocol):
 class Units[T: Said]:
     """시각은 모두 방송 소리의 위치(초)다."""
 
-    def __init__(self) -> None:
+    def __init__(self, joins: Callable[[T, T], bool] = lambda last, line: True) -> None:
+        """joins: 앞줄과 새 줄을 이어도 되는가."""
         self.open: list[T] = []
+        self.joins = joins
 
     def step(
         self, lines: Sequence[T], stops: Sequence[float], now: float, coming: float | None
     ) -> list[list[T]]:
         """새로 완성된 줄을 더하고, 이번에 닫힌 묶음을 돌려준다. 줄이 없어도 시간이 가면 부른다.
 
-        stops: 줄이 나간 뒤에 온 마침표의 시각(Lines.take_stops).
+        stops: 넘어서 이으면 안 되는 시각. 줄이 나간 뒤에 온 마침표(Lines.take_stops) 등.
         coming: 아직 줄이 되지 않은 첫 단어의 시작(Lines.pending_spans). 없으면 None.
         """
         out = []
@@ -64,4 +66,5 @@ class Units[T: Said]:
             or line.start - last.end > JOIN_GAP_S
             or line.start - first.start >= UNIT_S
             or any(last.start < s <= line.start + 1e-3 for s in stops)
+            or not self.joins(last, line)
         )

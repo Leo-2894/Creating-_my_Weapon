@@ -1,4 +1,6 @@
-"""방송 하나의 처리(LC-46): 음성 → Transcribe → 완성된 줄 → 규칙 → 분류기 자리 → LLM → 이벤트.
+"""방송 하나의 처리(LC-46): 음성 → Transcribe → 완성된 줄 → 규칙 → 이벤트.
+
+LLM에는 줄을 문장 단위로 묶어 보낸다(LC-43): 줄 → 묶음(units.py) → 분류기 자리 → LLM → 이벤트.
 
 방송마다 스레드, 자막, 앞줄, 상품, 한도를 따로 둔다. 로그에는 ID, 시간, 상태만 적는다.
 """
@@ -35,17 +37,19 @@ from .events import (
 from .judge import INVALID, joined_hits, judge, rule_hits
 from .model_client import OK, TIMEOUT, Client
 from .transcribe import NETWORK, STALLED, Engine, MockService, Service
+from .units import Units
 from .usage import Usage
 
 log = logging.getLogger(__name__)
 
-LLM_S = 5.0  # 줄이 완성된 때부터 분류기와 LLM의 답을 기다리는 시간
+LLM_S = 5.0  # 묶음을 닫은 때부터 분류기와 LLM의 답을 기다리는 시간
 LLM_PARALLEL = 3  # 방송 하나가 동시에 부르는 수(LC-20과 같다)
 LLM_FAILS = 3  # 연속으로 이만큼 실패하면 RULE_ONLY
 QUIET_S = 3.0  # 이만큼 음성이 오지 않으면 Transcribe를 닫고 NOT_ANALYZING으로 알린다
 KEEP_S = 300.0  # 이만큼 음성이 오지 않으면 방송이 끝난 것으로 본다
 # Transcribe가 멈춘 뒤 다시 해 보기까지. 로그인, 권한, 한도는 금방 풀리지 않는다
 RETRY_S, RETRY_LONG_S = 1.0, 30.0
+STOP_S = 2.0  # 서버가 꺼질 때 마지막 묶음의 답을 기다리는 시간. Hub.close는 3초를 기다린다
 SLOW, FAILED, LIMITED = "시간 초과", "오류", "한도"  # events.UNJUDGED_REASONS
 
 
@@ -86,13 +90,31 @@ class Parts:
 
 @dataclass
 class Line:
-    id: int
+    """완성된 줄 하나, 또는 LLM에 함께 보낼 줄의 묶음."""
+
+    ids: list[int]
     start: float
     end: float
     text: str
     product: str | None
     rules: list[tuple[str, str]]
-    due: float  # 이때까지 답이 없으면 시간 초과
+    due: float = 0.0  # 이때까지 답이 없으면 시간 초과. 묶음에만 쓴다
+
+    @property
+    def id(self) -> int:
+        return self.ids[0]
+
+
+def joined(lines: list[Line]) -> Line:
+    return Line(
+        [i for x in lines for i in x.ids],
+        lines[0].start,
+        max(x.end for x in lines),
+        " ".join(x.text for x in lines),
+        lines[0].product,
+        [r for x in lines for r in x.rules],
+        time.monotonic() + LLM_S,
+    )
 
 
 @dataclass
@@ -133,6 +155,7 @@ class Broadcast:
         # 자막
         self.last: int | None = None
         self.prev: dict[str, Any] | None = None
+        self.units: Units[Line] = Units(lambda a, b: a.product == b.product)
         self.products: list[tuple[str, str | None]] = []
         self.product_raw: bytes | None = None
         # 상태. 여러 스레드가 바꾸므로 lock 안에서만 만진다
@@ -184,6 +207,9 @@ class Broadcast:
                 pass
             if self.stopped:
                 self.stream.pause()
+                self._to_llm(self.units.close())
+                with self.idle:
+                    self.idle.wait_for(lambda: not self.pending, STOP_S)
             else:
                 self._finish()
                 with self.idle:
@@ -203,6 +229,8 @@ class Broadcast:
             self._report()
         except Exception as e:
             log.error("남은 자막을 내다가 난 오류: %r %s", self.session, type(e).__name__)
+        finally:
+            self._to_llm(self.units.close())
 
     def _step(self) -> bool:
         """0.1초마다 한 번. 끝났으면 True."""
@@ -254,8 +282,13 @@ class Broadcast:
 
     # 자막과 판정 ---------------------------------------------------------------------------
     def _lines(self) -> None:
-        criteria = self.parts.criteria["criteria"]
-        for start, end, said in self.stream.lines.take():
+        """완성된 줄은 규칙을 바로 검사하고, 닫힌 묶음은 LLM으로 보낸다."""
+        criteria, s, new = self.parts.criteria["criteria"], self.stream, []
+        # 줄은 다른 스레드에서도 완성된다. 줄을 맨 뒤에 꺼내야 경계만 보이고 줄은 없는 때가 없다.
+        # 빠진 구간의 끝도 경계다. 1ms는 이은 뒤 첫 줄이 계산 오차로 앞 구간에 들지 않게 한다
+        cuts = [*s.lines.take_stops(), *(end - 1e-3 for _, end in list(s.gaps))]
+        coming = min((a for a, _ in s.lines.pending_spans()), default=None)
+        for start, end, said in s.lines.take():
             # 짝 없는 유니코드 조각은 이벤트로 보낼 수 없다: '?'로 바꿔 줄이 빠지지 않게 한다
             text = said.encode("utf-8", "replace").decode()
             self.last = utterance_id(start, self.last)
@@ -264,16 +297,24 @@ class Broadcast:
             prev = self.prev if self.prev and self.prev["start"] <= start else None
             hits = rule_hits(text, criteria) + joined_hits(prev, now, criteria)
             self.prev = now
-            due = time.monotonic() + LLM_S
-            line = Line(self.last, start, end, text, self._product(start), hits, due)
+            line = Line([self.last], start, end, text, self._product(start), hits)
+            new.append(line)
             if hits:
                 words = ", ".join(dict.fromkeys(w for _, w in hits))
                 state = Classifier(status=self.classifier)
                 rule = Answer("RULE", "VIOLATION_CANDIDATE", f"규칙 단어: {words}", state, [])
                 self._send(line, rule)
+        self._to_llm(self.units.step(new, cuts, s.pos, coming))
+        # 음성이 멈췄거나 소개 중인 상품이 바뀌었으면 이어질 줄이 없다
+        last = self.units.open[-1:]
+        if last and (not self.flowing or last[0].product != self._product(s.pos)):
+            self._to_llm(self.units.close())
+
+    def _to_llm(self, units: list[list[Line]]) -> None:
+        for unit in map(joined, units):
             with self.lock:
                 self.pending += 1
-            threading.Thread(target=self._judge, args=(line,), daemon=True).start()
+            threading.Thread(target=self._judge, args=(unit,), daemon=True).start()
 
     def _product(self, start: float) -> str | None:
         at = self._at(start)
@@ -362,6 +403,7 @@ class Broadcast:
                 sessionId=self.session,
                 productId=line.product,
                 utteranceId=line.id,
+                lineIds=line.ids,
                 spokenAt=self._at(line.start),
                 spokenEndAt=self._at(line.end),
                 transcript=line.text,

@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import logging
 import os
+import random
 import socket
 import tempfile
 import threading
@@ -145,6 +146,11 @@ def at(sec: float) -> str:
     return events.utc(FIRST + dt.timedelta(seconds=sec))
 
 
+def line_ids(got: Iterable[Event]) -> list[int]:
+    """이벤트의 줄 번호를 모두 모은 것."""
+    return sorted(i for e in got for i in e["lineIds"])
+
+
 def rules(text: str, final_s: float = 0.4) -> Callable[[str], MockService]:
     """final_s초마다 한 줄이 완성된다. 기본값이면 단어 하나가 한 줄이다."""
     return lambda _: MockService(final_s=final_s, words=text.split())
@@ -196,6 +202,126 @@ class Flow(Base):
         self.assertEqual([e["utteranceId"] for e in self.judged(stage="RULE")], [400])
 
 
+class OneSentence(Base):
+    """LC-43: 여러 줄로 나뉜 문장은 LLM에 한 번만 간다. 단어 하나가 한 줄이다."""
+
+    def test_two_warnings_in_one_sentence_are_tied_by_line_ids(self) -> None:
+        """T6-4, T6-5: 규칙 경고는 묶음이 닫히기 전에 나간다."""
+        b = self.open(self.hub(rules("아토피에 좋고 최고예요.")))
+        self.feed(b, range(8))
+        wait(lambda: self.judged(stage="RULE"))
+        self.assertEqual((self.llm.texts, self.judged()), ([], []))
+        self.feed(b, range(8, 12))
+        wait(self.judged)
+        self.assertEqual(self.llm.texts, ["아토피에 좋고 최고예요."])
+        (llm,), warned = self.judged(), self.judged(stage="RULE")
+        self.assertEqual([e["utteranceId"] for e in warned], [0, 800])
+        self.assertEqual([e["lineIds"] for e in warned], [[0], [800]])
+        self.assertEqual((llm["utteranceId"], llm["lineIds"]), (0, [0, 400, 800]))
+        self.assertEqual((llm["spokenAt"], llm["spokenEndAt"]), (at(0), at(1.16)))
+        self.finish(b)
+
+    def test_five_seconds_start_when_the_sentence_closes(self) -> None:
+        """묶는 데 LLM의 기한보다 오래 걸려도 답을 받는다."""
+        self.llm.reply = lambda: time.sleep(0.2)
+        with mock.patch.object(broadcast, "LLM_S", 0.6):
+            b = self.open(self.hub(rules("이 크림은 좋아요.")))
+            self.feed(b, range(8))
+            time.sleep(0.8)
+            self.feed(b, range(8, 12))
+            wait(self.judged)
+        self.assertEqual(self.judged()[0]["verdict"], "CLEAR")
+
+    def test_missing_sound_closes_at_once(self) -> None:
+        """T6-6: 0.3초만 빠져도 앞뒤를 잇지 않는다. 쉼(1초)보다 짧다."""
+        b = self.open(self.hub(rules("가")))
+        self.feed(b, range(8))
+        wait(lambda: len(b.units.open) == 2)
+        self.feed(b, [11])
+        wait(self.judged, 1.0)
+        self.feed(b, range(12, 20))
+        self.finish(b)
+        got = sorted(self.judged(), key=lambda e: e["utteranceId"])
+        self.assertEqual([e["lineIds"] for e in got], [[0, 400], [1100, 1500]])
+
+    def test_new_product_closes_at_once(self) -> None:
+        """T6-6: 다음 줄이 오기 전이라도 닫는다."""
+        b = self.open(self.hub(rules("가")))
+        b.see_product(json.dumps({"productId": "a", "changedAt": at(0)}).encode())
+        self.feed(b, range(8))
+        wait(lambda: len(b.units.open) == 2)
+        b.see_product(json.dumps({"productId": "b", "changedAt": at(0.8)}).encode())
+        wait(self.judged, 1.0)  # 음성이 멈춰서(QUIET_S) 닫힌 것이 아니다
+        self.feed(b, range(8, 16))
+        self.finish(b)
+        got = sorted(self.judged(), key=lambda e: e["utteranceId"])
+        self.assertEqual(
+            [(e["productId"], e["lineIds"]) for e in got], [("a", [0, 400]), ("b", [800, 1200])]
+        )
+
+    def test_lines_that_came_together_are_split_by_product(self) -> None:
+        b = self.open(self.hub())
+        for name, sec in (("a", 0), ("b", 0.4)):
+            b.see_product(json.dumps({"productId": name, "changedAt": at(sec)}).encode())
+        b.stream.lines.out += [(0, 0.3, "가"), (0.4, 0.7, "나")]
+        self.feed(b, [0])
+        self.finish(b)
+        got = {(e["productId"], *e["lineIds"]) for e in self.judged()}
+        self.assertEqual(got, {("a", 0), ("b", 400)})
+
+    def test_lines_waiting_are_sent_even_if_the_end_fails(self) -> None:
+        b = self.open(self.hub(rules("가")))
+        self.feed(b, range(8))
+        wait(lambda: len(b.units.open) == 2)
+        with mock.patch.object(b.stream, "finish", side_effect=RuntimeError):
+            self.finish(b)
+        self.assertEqual([e["lineIds"] for e in self.judged()], [[0, 400]])
+        self.assertEqual(self.statuses()[-1]["phase"], "ENDED")
+
+    def test_no_line_is_lost_or_sent_twice(self) -> None:
+        """T6-6: 소리 빠짐, 끊김, 상품 변경, 문장 끝, 재시작을 섞는다. 모든 줄이 규칙에 걸린다.
+
+        두 번 간 줄과 겹친 eventId는 tearDown이 본다.
+        """
+        for seed in range(12):
+            pick = random.Random(seed)
+            self.redis.items.clear()
+            seq, before = 0, None
+            for _ in range(2):  # 두 번째는 다시 켜진 서버다
+                drops = [(pick.uniform(0.3, 6), NETWORK) for _ in range(4)]
+                words = [f"아토피{pick.choice(['', '', '.'])}" for _ in range(9)]
+                stt = MockService(final_s=pick.choice([0.4, 0.8, 2.0]), drops=drops, words=words)
+                h = self.hub(lambda _, stt=stt: stt)
+                b = self.open(h)
+                for _ in range(15):
+                    if pick.random() < 0.3:
+                        seq += pick.randint(1, 15)
+                    if pick.random() < 0.3:
+                        value = {"productId": pick.choice("ab"), "changedAt": at(seq / 10)}
+                        b.see_product(json.dumps(value).encode())
+                    n = pick.randint(1, 12)
+                    self.feed(b, range(seq, seq + n))
+                    seq += n
+                    time.sleep(pick.choice([0, 0.01]))
+                wait(b.inbox.empty)
+                if before is None:
+                    h.close()
+                    before = seq * 100
+                else:
+                    self.finish(b)
+            warned = {e["utteranceId"]: e for e in self.judged(stage="RULE")}
+            self.assertGreater(len(warned), 5, seed)
+            self.assertEqual(line_ids(self.judged()), sorted(warned), seed)
+            for e in self.judged():
+                mine = [warned[i] for i in e["lineIds"]]
+                self.assertEqual(e["transcript"], " ".join(x["transcript"] for x in mine), seed)
+                self.assertEqual({x["productId"] for x in mine}, {e["productId"]}, seed)
+                self.assertEqual(len({i < before for i in e["lineIds"]}), 1, seed)
+                for gap in [s["gap"] for s in self.statuses() if s["gap"]]:
+                    after = {x["spokenAt"] >= gap["endAt"] for x in mine}
+                    self.assertEqual(len(after), 1, (seed, gap, e["lineIds"]))
+
+
 class Sound(Base):
     """E-7: 모의 자막의 단어는 연결을 연 때부터 0.4초마다 하나씩 나온다."""
 
@@ -213,7 +339,7 @@ class Sound(Base):
         self.assertEqual(gaps, [{"startAt": at(2), "endAt": at(5)}])
 
     def test_repeated_sound_is_dropped(self) -> None:
-        b = self.open(self.hub())
+        b = self.open(self.hub(lambda _: MockService(final_s=2.0, punct_every=5)))
         self.feed(b, [*range(20), *range(10), *range(15, 40)])
         self.finish(b)
         self.assert_times([0, 2])
@@ -260,15 +386,22 @@ class Sound(Base):
         wait(lambda: self.statuses()[-1]["phase"] == "ENDED")
 
     def test_restarted_server_does_not_reuse_ids(self) -> None:
-        """E-18: 새 서버는 앞의 상태를 모르고 순번만 이어 받는다(겹침은 tearDown이 본다)."""
+        """E-18: 새 서버는 앞의 상태를 모르고 순번만 이어 받는다(겹침은 tearDown이 본다).
+
+        T6-6: 문장 가운데에서 꺼도 완성된 줄은 LLM으로 가고, 두 서버의 줄은 섞이지 않는다.
+        """
         for seqs in (range(33), range(34, 90)):
-            h = self.hub()
+            h = self.hub(rules("아토피", 0.4))
             self.feed(self.open(h), seqs)
             wait(lambda h=h, last=seqs[-1]: h.broadcasts["s1"].next == last + 1)
-            wait(lambda: self.judged())
+            wait(lambda h=h: h.broadcasts["s1"].inbox.empty())
             h.close()
         self.assertEqual([e["phase"] for e in self.statuses()], ["STARTED", "STARTED"])
-        self.assertGreater(len(self.judged()), 2)
+        ruled = line_ids(self.judged(stage="RULE"))
+        self.assertEqual(line_ids(self.judged()), ruled)
+        self.assertEqual((ruled[0], ruled[7:9]), (0, [2800, 3400]))
+        for e in self.judged():
+            self.assertEqual(max(e["lineIds"]) < 3400, e["lineIds"][0] < 3400)
 
 
 class Classifiers(Base):
@@ -384,8 +517,8 @@ class Many(Base):
             self.feed(b, range(24))
             self.finish(b)
         for name, want in (("s1", ["앞"] * 3 + ["뒤"] * 3), ("s2", ["a"] * 3 + ["b"] * 3)):
-            got = sorted(self.judged(name), key=lambda e: e["utteranceId"])
-            self.assertEqual([e["productId"] for e in got], want)
+            got = {i: e["productId"] for e in self.judged(name) for i in e["lineIds"]}
+            self.assertEqual([got[i] for i in sorted(got)], want)
 
     def test_product_thread_survives_unexpected_errors(self) -> None:
         h = self.hub()
@@ -603,7 +736,7 @@ class Server(Base):
         hello = {"broadcastId": "b1", "sessionId": "s1", "capturedAt": at(0), "token": "t"}
         with connect(f"ws://{address}/stt-ws", proxy=None) as ws:
             ws.send(json.dumps(hello))
-            for seq in range(20):
+            for seq in range(70):
                 ws.send(seq.to_bytes(4, "big") + PCM)
             wait(self.judged)
             for path in ("health", "stt-health"):

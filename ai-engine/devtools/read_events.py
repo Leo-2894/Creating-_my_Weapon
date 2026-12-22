@@ -2,7 +2,8 @@
 
     python -m devtools.read_events --mock          # ai-engine/에서. Ctrl+C나 --seconds로 끝낸다
 
-자막은 화면에 적지 않는다. 틀린 이벤트나 겹친 eventId가 있으면 종료 코드가 1이다.
+자막은 화면에 적지 않는다.
+틀린 이벤트, 겹친 eventId, LLM으로 두 번 간 줄이 있으면 종료 코드가 1이다.
 지연은 말이 끝난 때(spokenEndAt)부터 이 도구가 받은 때까지다.
 음성을 보내는 것과 같은 PC에서 재야 맞다.
 """
@@ -98,6 +99,8 @@ class Reader:
         self.seen: collections.Counter[str] = collections.Counter()
         self.kinds: collections.Counter[str] = collections.Counter()
         self.wrong = 0
+        self.judged: collections.Counter[tuple[str, int]] = collections.Counter()  # LLM에 간 줄
+        self.ruled: set[tuple[str, int]] = set()
         self.delays: dict[str, list[float]] = {}
 
     def take(self, item: dict[str, str], now: dt.datetime) -> str:
@@ -121,6 +124,11 @@ class Reader:
             delay = (now - end).total_seconds()
             what = f"{e['verdict']} 상품={e['productId']} {delay:.2f}초"
             self.kinds[f"{e['stage']} {e['verdict']}"] += 1
+            lines = [(e["sessionId"], i) for i in e["lineIds"]]
+            if e["stage"] == "RULE":
+                self.ruled.update(lines)
+            elif not again:
+                self.judged.update(lines)
             if e["verdict"] != "UNJUDGED":
                 self.delays.setdefault(e["stage"], []).append(delay)
         return f"{e['eventId']} {what}{again}"
@@ -129,6 +137,8 @@ class Reader:
         total, repeated = sum(self.seen.values()), sum(n - 1 for n in self.seen.values())
         lines = [
             f"이벤트 {total}개, 형식이 틀린 것 {self.wrong}개, 겹친 것 {repeated}개",
+            f"LLM에 간 줄 {len(self.judged)}개, 두 번 간 줄 {self.twice()}개, "
+            f"LLM 결과와 묶이지 않은 규칙 경고 {len(self.ruled - set(self.judged))}개",
             *(f"  {k}: {n}" for k, n in sorted(self.kinds.items())),
             *(
                 f"  말 끝 → {k} 이벤트: p50 {p(v, 0.5):.2f}초, p95 {p(v, 0.95):.2f}초 ({len(v)}개)"
@@ -137,8 +147,11 @@ class Reader:
         ]
         return "\n".join(lines)
 
+    def twice(self) -> int:
+        return sum(n > 1 for n in self.judged.values())
+
     def bad(self) -> bool:
-        return bool(self.wrong) or any(n > 1 for n in self.seen.values())
+        return bool(self.wrong or self.twice()) or any(n > 1 for n in self.seen.values())
 
 
 def read(redis: Redis, args: argparse.Namespace, reader: Reader) -> None:
