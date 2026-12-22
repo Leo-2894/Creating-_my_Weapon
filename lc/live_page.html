@@ -17,6 +17,8 @@
   #export_msg { overflow-wrap: anywhere; min-height: 1.4em; }
   fieldset { margin: 8px 0; } fieldset label { display: inline-block; white-space: nowrap; margin-right: 8px; } fieldset input { width: 5em; }
   #edit_msg { min-height: 1.4em; }
+  mark { background: #fe9; } .before { font-weight: normal; font-size: 90%; color: #666; }
+  #qa_list { max-height: 40vh; overflow-y: auto; } #qa_list > div { border-top: 1px solid #ccc; padding: 4px 0; } #question { width: 60%; }
   #summary { padding-left: 18px; }
 </style>
 </head>
@@ -46,6 +48,13 @@
     <span id="pos">0.0초</span> <span id="status">대기</span>
   </div>
   <div id="export_msg" aria-live="polite"></div>
+  <form id="ask">
+    <label>방송 내용 질문 <input id="question" maxlength="500" autocomplete="off" placeholder="예: 지금 소개하는 상품은 얼마야?"></label>
+    <button id="ask_go">묻기</button>
+    <button id="export_qa" type="button">질문·답 추출</button>
+    <div id="qa_msg" aria-live="polite"></div>
+  </form>
+  <div id="qa_list" aria-live="polite"></div>
   <div id="subs" aria-live="polite"><div id="partial"></div></div>
   <audio id="audio"></audio>
 </main>
@@ -72,6 +81,16 @@
   <label>기준 <input id="cls_at" type="number" min="0" max="1" step="0.05" value="0.5" style="width: 4em"></label>
   <div class="help">의심 점수가 기준보다 낮은 줄은 AI에 묻지 않습니다. AI 판정을 켰을 때만 씁니다. 모델과 분류기는 다음 재생부터 바뀝니다.</div>
   <div>분류기: <span id="cls_n">꺼짐</span></div>
+  <h2>자막 정정</h2>
+  <label><input type="checkbox" id="fix"> 켜기(자막이 뜬 뒤 1초 안에 고침)</label>
+  <label>정정 방법 <select id="m_fix"></select></label>
+  <div class="help" id="n_fix"></div>
+  <div class="help">늦거나 숫자, 부정하는 말, 위반 단어를 바꾸는 정정은 버립니다. 경고는 원래 자막으로 합니다. 방법은 다음 재생부터 바뀝니다.</div>
+  <div>정정: <span id="fix_n">꺼짐</span></div>
+  <h2>질문에 답하는 모델</h2>
+  <label>모델 <select id="m_qa"></select></label>
+  <div class="help" id="n_qa"></div>
+  <div class="help">물을 때만 지금까지의 자막과 질문을 이 모델에 보냅니다. 답은 틀릴 수 있으니 근거 자막을 확인하세요.</div>
   <h2>방송 상태</h2>
   <label>방송 상태 모델 <select id="m_context"></select></label>
   <div class="help" id="n_context"></div>
@@ -208,12 +227,18 @@ async function pollNow() {
 async function handle(ev) {
   if (ev.type === "partial") { $("partial").textContent = ev.text; }
   else if (ev.type === "line") {
-    const div = document.createElement("div"); div.className = "line"; div.textContent = `${ev.id}. ${ev.text}`;
+    const div = document.createElement("div"); div.className = "line"; div.id = `line${ev.id}`;
+    const text = document.createElement("span"); text.textContent = `${ev.id}. ${ev.text}`; div.appendChild(text);
     const lat = document.createElement("span"); lat.className = "lat"; div.appendChild(lat);
     $("subs").insertBefore(div, $("partial"));
+    shownAt[ev.id] = performance.now();
     $("subs").scrollTop = $("subs").scrollHeight;
     const r = await api("/api/shown", { sid, id: ev.id, clock: ctx.currentTime });  // 줄을 그린 직후의 재생 시계
     lat.textContent = r.view;
+  } else if (ev.type === "fix") {  // 줄이 뜬 때부터 잰다. 1초가 넘었으면 그리지 않는다. 일시정지와 관계없는 실제 시간이다
+    const ms = performance.now() - shownAt[ev.line_id];
+    if (ms <= ev.limit_ms) drawFix(ev);
+    await api("/api/fixed", { sid, fix: ev.fid, ms });
   } else if (ev.type === "warn") {
     const cls = { "규칙": "w-rule", "AI": "w-ai", "AI 공백": "w-gap", "상한 초과": "w-cap", "정지 취소": "w-cap" }[ev.kind];
     const div = document.createElement("div"); div.className = cls;
@@ -228,8 +253,20 @@ async function handle(ev) {
   }
 }
 
+let shownAt = {};
+function drawFix(ev) {
+  const div = $(`line${ev.line_id}`), text = div.firstChild;
+  text.replaceChildren(`${ev.line_id}. `, ...ev.parts.flatMap(([w, changed]) => {
+    const m = document.createElement(changed ? "mark" : "span"); m.textContent = w; return [m, " "];
+  }));
+  if (div.querySelector("details")) return;
+  const d = document.createElement("details"), s = document.createElement("summary"); d.className = "before";
+  s.textContent = "고친 자막 · 원래 자막 보기"; d.append(s, ev.before); div.appendChild(d);
+}
+
 // 모델 안내: 재생 중에는 고른 모델이 아니라 지금 쓰는 모델을 알린다. using은 재생 중이 아니면 null이다
-let models = [], using = null;
+const USES = ["judge", "context", "fix", "qa"];
+let models = [], fixModels = [], using = null, qaUsing = null;  // qaUsing: 정지 뒤에도 다음 재생 전까지 질문은 이 모델이 답한다
 function modelNote(models, selected, using) {
   const find = id => models.find(m => m.model === id);
   if (!using) return [find(selected).notice];
@@ -238,23 +275,25 @@ function modelNote(models, selected, using) {
 }
 function showNotes() {
   if (!models.length) return;
-  for (const use of ["judge", "context"]) {
-    $("n_" + use).replaceChildren(...modelNote(models, $("m_" + use).value, using?.[use]).map(t => {
+  for (const use of USES) {
+    $("n_" + use).replaceChildren(...modelNote(use === "fix" ? fixModels : models, $("m_" + use).value, use === "qa" ? qaUsing : using?.[use]).map(t => {
       const d = document.createElement("div"); d.textContent = t; return d;
     }));
   }
 }
 
 async function start(edit) {
-  using = { judge: $("m_judge").value, context: $("m_context").value }; showNotes();  // 답을 기다리는 동안 선택을 바꿔도 보낸 값을 알린다
+  using = Object.fromEntries(USES.map(use => [use, $("m_" + use).value])); showNotes();  // 답을 기다리는 동안 선택을 바꿔도 보낸 값을 알린다
   try {
     const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked, judge_model: using.judge || null,
-      context_model: using.context || null, classifier: $("cls").checked, threshold: $("cls_at").valueAsNumber, edit });
+      context_model: using.context || null, classifier: $("cls").checked, threshold: $("cls_at").valueAsNumber, edit,
+      fix: $("fix").checked, fix_model: using.fix || null, qa_model: using.qa || null });
     if (r.error) throw new Error(r.error);
-    sid = lastSid = r.sid; since = 0; using = r.using; showNotes();
+    sid = lastSid = r.sid; since = 0; using = r.using; qaUsing = using.qa; showNotes();
     $("info").textContent = r.view;
   } catch (e) { using = null; showNotes(); throw e; }
   document.querySelectorAll(".line").forEach(x => x.remove()); $("warns").textContent = ""; $("partial").textContent = ""; $("summary").textContent = ""; $("export_msg").textContent = "";
+  shownAt = {}; $("qa_list").textContent = ""; $("qa_msg").textContent = "";
   poll = setInterval(pollOnce, 200);
 }
 
@@ -286,6 +325,33 @@ $("export").onclick = async () => {
   } catch { $("export_msg").textContent = "저장하지 못했습니다: 서버에 연결하지 못했습니다"; }
 };
 
+// 질문(LC-34): 재생 중, 일시정지, 정지 뒤 다음 재생 전까지. 답은 서버가 근거를 확인한 뒤 보낸다
+$("ask").onsubmit = async e => {
+  e.preventDefault();
+  const question = $("question").value.trim(), to = lastSid;
+  if (!to) { $("qa_msg").textContent = "재생을 시작한 뒤에 물어 주세요"; return; }
+  if (!question) { $("qa_msg").textContent = "질문을 적어 주세요"; return; }
+  $("ask_go").disabled = true; $("qa_msg").textContent = "답을 찾는 중입니다";
+  try {
+    const r = await api("/api/ask", { sid: to, question });
+    if (to !== lastSid) return;  // 그사이 새로 재생했다
+    if (r.error) { $("qa_msg").textContent = r.error === "session" ? "서버에 이 재생이 없습니다" : r.error; return; }
+    const div = document.createElement("div");
+    div.append(...[`질문: ${question}`, `답: ${r.view.answer}`, r.view.notes.join(" · ")].map((x, i) => {
+      const p = document.createElement("div"); p.textContent = x; if (i === 2) p.className = "help"; return p;
+    }));
+    $("qa_list").prepend(div); $("question").value = ""; $("qa_msg").textContent = "";
+  } catch { $("qa_msg").textContent = "답을 받지 못했습니다: 서버에 연결하지 못했습니다"; }
+  finally { $("ask_go").disabled = false; }
+};
+$("export_qa").onclick = async () => {
+  if (!lastSid) { $("qa_msg").textContent = "추출할 질문이 없습니다"; return; }
+  try {
+    const r = await api("/api/export_qa", { sid: lastSid });
+    $("qa_msg").textContent = r.view || "저장하지 못했습니다: 서버에 이 재생이 없습니다";
+  } catch { $("qa_msg").textContent = "저장하지 못했습니다: 서버에 연결하지 못했습니다"; }
+};
+
 async function play() {
   await ctx.resume(); await audio.play(); playing = true;
   $("status").textContent = "재생 중"; setButtons();
@@ -301,10 +367,10 @@ $("play").onclick = async () => {
 
 (async () => {  // 모델 목록과 편집 범위는 서버가 정한다
   const c = await (await fetch("/api/config")).json();
-  models = c.models;
-  for (const use of ["judge", "context"]) {
+  models = c.models; fixModels = c.fix_models;
+  for (const use of USES) {
     const sel = $("m_" + use);
-    sel.replaceChildren(...models.map(m => new Option(m.text, m.model))); sel.value = c.default; sel.onchange = showNotes;
+    sel.replaceChildren(...(use === "fix" ? fixModels : models).map(m => new Option(m.text, m.model))); sel.value = use === "fix" ? c.default_fix : c.default; sel.onchange = showNotes;
   }
   showNotes();
   for (const [k, [low, high]] of Object.entries(c.limits)) { $("e_" + k).min = low; $("e_" + k).max = high; $("e_" + k).title = `${low}~${high}`; }
@@ -318,6 +384,7 @@ $("restart").onclick = async () => { await stopAll(); audio.currentTime = 0; $("
 audio.onended = async () => { await stopAll(); };
 audio.ontimeupdate = () => { $("pos").textContent = audio.currentTime.toFixed(1) + "초"; };
 $("ai").onchange = () => { if (sid) api("/api/ai", { sid, on: $("ai").checked }); };
+$("fix").onchange = () => { if (sid) api("/api/fix", { sid, on: $("fix").checked }); };
 $("ctx").onchange = () => { if (sid) api("/api/context", { sid, on: $("ctx").checked }); };
 </script>
 </body>

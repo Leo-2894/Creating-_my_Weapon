@@ -25,11 +25,14 @@ class OllamaClient:
     label = "실제"
     # localhost로 두면 Windows가 IPv6(::1)를 먼저 시도해 접속마다 약 2초가 더 걸린다
 
-    def __init__(self, model="gpt-oss:120b-cloud", host="http://127.0.0.1:11434", timeout=60.0, think="low"):
+    def __init__(self, model="gpt-oss:120b-cloud", host="http://127.0.0.1:11434", timeout=60.0, think="low", options=None):
         self.model, self.host, self.timeout, self.think = model, host.rstrip("/"), timeout, think
+        self.options = options
 
     def complete(self, prompt, utterance):
         opts = {} if self.think is None else {"think": self.think}  # 추론을 못 하는 모델은 이 항목을 받으면 오류(HTTP 400)를 낸다
+        if self.options:
+            opts["options"] = self.options
         body = json.dumps({
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],

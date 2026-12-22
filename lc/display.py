@@ -109,7 +109,7 @@ def model_option(m):
 def model_notice(m, mock):
     if mock:
         return "모의 모드: 정해진 예시로 답하고 외부로 보내지 않습니다"
-    return "켜면 자막이 이 PC 밖(Ollama Cloud)으로 나갑니다" if m["place"] == "외부 전송" else "이 PC 안에서 답합니다. 자막이 밖으로 나가지 않습니다"
+    return "쓰면 자막이 이 PC 밖(Ollama Cloud)으로 나갑니다" if m["place"] == "외부 전송" else "이 PC 안에서 답합니다. 자막이 밖으로 나가지 않습니다"
 
 
 def classifier_text(c):
@@ -121,6 +121,32 @@ def classifier_text(c):
     ms = c["time_ms"]["p50"]
     took = "" if ms is None else f" · 한 줄 처리 보통 {ms:g}밀리초"
     return f"{c['label']} · {c['lines']}줄 중 AI로 {c['to_ai']}줄{share} · 분류기 통과 {c['skipped']}줄{failed}{took}"
+
+
+def fix_text(f):
+    """Session._fix_stats() → 화면 글자."""
+    if not f or not (f["on"] or f["lines"]):
+        return "꺼짐"
+    took = f" · 자막이 뜬 뒤 {usual_slow(f['p50_ms'], f['p95_ms'])}" if f["applied"] else ""
+    return f"{f['lines']}줄 확인 · {f['applied']}줄 고침 · {f['dropped']}줄에서 정정 버림{took}"
+
+
+def qa_view(r):
+    """Qa.ask()의 한 줄 → {"answer": 답, "notes": [덧붙일 말]}."""
+    if r["status"] == "버림":
+        answer = "답을 버렸습니다: " + ("없는 자막을 근거로 들었습니다" if "없는 자막" in r["reason"] else "답 형식이 맞지 않습니다")
+    elif r["status"] == "실패":
+        answer = f"답을 받지 못했습니다: {gap_reason(r['reason'])}"
+    else:
+        answer = r["answer"]
+    notes = []
+    if r["evidence"]:
+        notes.append("근거: " + ", ".join(f"{i}번 자막({duration(t)})" for i, t in r["evidence"]))
+    if r["words"]:
+        notes.append("답에 규칙 단어가 있습니다: " + ", ".join(r["words"]))
+    if r["dropped"]:
+        notes.append(f"자막이 길어 앞의 {r['dropped']}줄은 빼고 답했습니다")
+    return {"answer": answer, "notes": notes + [f"걸린 시간 {secs(r['took_ms'])}"]}
 
 
 def state_text(tick_s, s):
@@ -144,7 +170,7 @@ def stats_view(s):
             "gap_n": f"{s['ai_gaps']}줄", "cap_n": f"{s['ai_caps']}줄", "stop_n": f"{s['ai_stops']}줄",
             "ai_calls": f"{s['ai_calls']}회 (최대 {s['ai_max']}회)", "ai_pending": f"{s['ai_pending']}줄",
             "calls": f"{s['context_calls']}회 (최대 {s['context_max']}회)", "clast": last,
-            "cls_n": classifier_text(s.get("classifier"))}
+            "cls_n": classifier_text(s.get("classifier")), "fix_n": fix_text(s.get("fix"))}
 
 
 def summary_view(s):
@@ -179,6 +205,8 @@ def summary_view(s):
     ]
     if s["classifier"]["on"]:
         out.append(f"분류기: {classifier_text(s['classifier'])}")
+    if s["fix"]["lines"]:
+        out.append(f"자막 정정({s['models']['fix']}): {fix_text(s['fix'])}")
     if edit_text(s["edit"]) != "없음":
         out.append(f"음원 편집: {edit_text(s['edit'])}")
     if w["ai_calls"]:

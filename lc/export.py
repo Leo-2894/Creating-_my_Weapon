@@ -8,7 +8,9 @@ from . import display
 
 FIELDS = ["줄 번호", "시작", "끝", "대사", "자막 걸린 시간(초)", "규칙 경고", "걸린 단어", "규칙 경고 걸린 시간(초)",
           "AI 결과", "AI 기준", "AI 설명", "AI 경고 걸린 시간(초)", "맞는 대사", "실제 위반 여부",
-          "원본 시작", "원본 끝", "자막 모델", "AI 판정 모델", "방송 상태 모델", "편집 설정"]  # 새 열은 뒤에만 더한다
+          "원본 시작", "원본 끝", "자막 모델", "AI 판정 모델", "방송 상태 모델", "편집 설정",
+          "고친 대사", "정정 방법", "정정 걸린 시간(초)", "적용하지 않은 이유"]  # 새 열은 뒤에만 더한다
+QA_FIELDS = ["번호", "물은 위치", "질문", "결과", "답", "근거 자막 번호", "근거 시각", "걸린 시간(초)", "걸린 단어", "길어서 뺀 자막 줄 수", "답한 모델", "버리거나 실패한 이유"]
 AI_RESULTS = {"AI": "경고", "AI 공백": "답 없음", "상한 초과": "호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
 ASKED = ("경고", "통과", "답 없음", "확인 대기")  # AI에 물은 줄(대기 포함)
 
@@ -34,7 +36,7 @@ def took(item):
     return display.UNKNOWN if item.get("latency_s") is None else f"{item['latency_s']:.1f}"
 
 
-def rows(lines, warns, ai_rows, names, source, models, edit_text):
+def rows(lines, warns, ai_rows, names, source, models, edit_text, fixes=None):
     """source(초)는 원본 파일의 시각, models는 실제로 쓴 모델 이름(stt, judge, context)이다. warns는 줄마다 규칙 1건, AI(답 없음·한도·취소 포함) 1건 이하다."""
     rule = {w["line_id"]: w for w in warns if w["kind"] == "규칙"}
     ai = {w["line_id"]: w for w in warns if w["kind"] != "규칙"}
@@ -55,18 +57,33 @@ def rows(lines, warns, ai_rows, names, source, models, edit_text):
                     result, safe(display.criteria_text(a["criteria"], names)) if a else "", safe(note),
                     took(a) if a and a["kind"] == "AI" else "", "", "",
                     clock2(source(x["start"])), clock2(source(x["end"])), safe(models["stt"]),
-                    safe(models["judge"]) if result in ASKED else "", safe(models["context"]), edit_text])
+                    safe(models["judge"]) if result in ASKED else "", safe(models["context"]), edit_text, *fixed(x, (fixes or {}).get(x["id"], []))])
     return out
 
 
-def save(folder, run_id, table):
+def fixed(line, tries):
+    """정정(LC-33) 네 칸. 두 단계를 모두 적용했으면 방법을 함께 적고, 글과 시간은 나중 것을 적는다."""
+    done = [t for t in tries if t["status"] == "적용"]
+    why = [f"{t['method']}: {t['reason'] or '화면에 떴는지 확인 못 함'}" for t in tries if t["status"] in ("버림", "확인 대기")]
+    if tries and not done and not why:
+        why = ["고칠 것 없음"]
+    return [safe(line.get("fixed", "")), " + ".join(t["method"] for t in done), f"{done[-1]['ms'] / 1000:.2f}" if done else "", ", ".join(why)]
+
+
+def qa_rows(asked):
+    return [[r["id"], clock(r["asked_at"]), safe(r["question"]), r["status"], safe(r["answer"]), ", ".join(str(i) for i, _ in r["evidence"]),
+             ", ".join(clock(t) for _, t in r["evidence"]), f"{r['took_ms'] / 1000:.1f}", safe(", ".join(r["words"])), r["dropped"],
+             safe(r["model"]), r["reason"]] for r in asked]
+
+
+def save(folder, run_id, table, name="대사", fields=FIELDS):
     """새 파일에만 쓴다. 이미 있는 번호는 건너뛰므로 사용자가 고친 이전 파일을 덮어쓰지 않는다."""
     buf = io.StringIO(newline="")
-    csv.writer(buf).writerows([FIELDS, *table])
+    csv.writer(buf).writerows([fields, *table])
     data = buf.getvalue().encode("utf-8-sig")  # BOM이 있어야 엑셀이 한글을 바로 읽는다
     n = 1
     while True:
-        path = folder.resolve() / f"대사-{run_id}-{n}.csv"
+        path = folder.resolve() / f"{name}-{run_id}-{n}.csv"
         try:
             f = path.open("xb")
             break

@@ -1,0 +1,17 @@
+{
+  "questions": 12,
+  "known": 8,
+  "known_right": 6,
+  "absent": 4,
+  "absent_refused": 4,
+  "within_5s": 12,
+  "took_ms": {
+    "p50": 739.0,
+    "max": 1210.3
+  },
+  "verdict": {
+    "답할 수 있는 8개 중 7개 이상": false,
+    "방송에 없는 4개 모두 확인되지 않음": true,
+    "12개 중 11개 이상이 5초 안": true
+  }
+}

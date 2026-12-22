@@ -2,6 +2,7 @@
 from .runner import load
 
 LOCAL, EXTERNAL = "PC 안", "외부 전송"
+WORDS_ONLY = {"name": "단어 목록만", "model": "words", "place": LOCAL}  # 자막 정정(LC-33)에서 AI를 쓰지 않는 선택
 
 
 def read(data=None):

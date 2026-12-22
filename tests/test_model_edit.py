@@ -106,21 +106,21 @@ class ModelServer(Server):  # 나-1, 나-2의 기록. Server의 기존 시험도
 
     def test_chosen_models_are_used_and_recorded(self):
         summary, rows = self.play(ai=True, context=True, judge_model="b:1b", context_model="c:2b")
-        self.assertEqual(self.made, [("context", "c:2b"), ("judge", "b:1b")])
-        self.assertEqual(summary["models"], {"stt": "모의", "judge": "모의(b:1b)", "context": "모의(c:2b)"})
+        self.assertEqual(self.made, [("context", "c:2b"), ("judge", "b:1b"), ("qa", "a:cloud"), ("fix", "b:1b")])
+        self.assertEqual(summary["models"], {"stt": "모의", "judge": "모의(b:1b)", "context": "모의(c:2b)", "fix": "모의(b:1b)", "qa": "모의(a:cloud)"})
         self.assertEqual([rows[0][k] for k in ("AI 결과", "자막 모델", "AI 판정 모델", "방송 상태 모델", "편집 설정")],
                          ["경고", "모의", "모의(b:1b)", "모의(c:2b)", "없음"])
         self.assertIn("AI 판정 모델: 모의(b:1b)", summary["view"])
         self.made.clear()
         self.play()  # 고르지 않으면 기본 모델
-        self.assertEqual(self.made, [("context", "a:cloud"), ("judge", "a:cloud")])
+        self.assertEqual(self.made, [("context", "a:cloud"), ("judge", "a:cloud"), ("qa", "a:cloud"), ("fix", "b:1b")])
 
     def test_start_tells_the_models_in_use(self):  # 페이지의 전송 안내는 이 값을 따른다(R1-1)
         d = self.post("/api/start", {"judge_model": "b:1b"})[1]
-        self.assertEqual(d["using"], {"judge": "b:1b", "context": "a:cloud"})
+        self.assertEqual(d["using"], {"judge": "b:1b", "context": "a:cloud", "fix": "b:1b", "qa": "a:cloud"})
         self.assertEqual(self.post("/api/start", {"judge_model": "z"})[0], 400)
         self.assertEqual(self.app.using, d["using"])  # 거절된 시작은 바꾸지 않는다
-        self.assertEqual(self.post("/api/start", {})[1]["using"], {"judge": "a:cloud", "context": "a:cloud"})
+        self.assertEqual(self.post("/api/start", {})[1]["using"], {"judge": "a:cloud", "context": "a:cloud", "fix": "b:1b", "qa": "a:cloud"})
 
     def test_unused_models_are_blank(self):  # 부르지 않은 모델을 쓴 것처럼 적지 않는다
         _, rows = self.play()
