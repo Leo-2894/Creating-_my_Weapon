@@ -3,7 +3,6 @@
 결과는 검토 후보이며 법적 위반 판정이 아니다.
 """
 
-import itertools
 import json
 from collections.abc import Collection
 from typing import Any
@@ -72,9 +71,12 @@ def judge(
 
 
 def _flat(text: str) -> tuple[str, set[int]]:
-    """띄어쓰기를 없앤 글과, 그 글에서 어절이 시작하는 위치."""
-    words = text.split()
-    return "".join(words), {0, *itertools.accumulate(map(len, words))}
+    """띄어쓰기를 없앤 글과, 어절의 첫 글자 위치(맨 앞의 따옴표, 괄호 같은 기호는 건너뛴다)."""
+    flat, starts = "", set()
+    for word in text.split():
+        starts.add(len(flat) + next((i for i, ch in enumerate(word) if ch.isalnum()), 0))
+        flat += word
+    return flat, starts
 
 
 def _found(word: str, criterion: dict[str, Any], flat: str, starts: set[int]) -> bool:

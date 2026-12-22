@@ -66,6 +66,10 @@ class RuleTest(unittest.TestCase):
             ("고기능성 원료", ["C05"]),
             ("피부재생", ["C02"]),
             ("국내최고", ["C07"]),
+            ('"공인" 받은 제품', ["C06"]),
+            ("‘고기능성’ 원료", ["C05"]),
+            ("(공인 기관)", ["C06"]),
+            ('"주인공인" 크림', []),
         ):
             got = [c for c, _ in rule_hits(text, CRITERIA)]
             self.assertEqual(list(dict.fromkeys(got)), want, text)
@@ -79,6 +83,8 @@ class RuleTest(unittest.TestCase):
             ("이 고", "기능성 크림", [("C05", "고기능성")]),
             ("국가공", "인 제품", [("C06", "국가공인")]),
             ("피부재", "생 크림", [("C02", "재생")]),
+            ('"공', '인" 기관', [("C06", "공인")]),
+            ('"주인공', '인" 크림', []),
         ):
             first = {"start": 0.0, "end": 1.0, "text": a}
             line = {"start": 1.2, "end": 2.0, "text": b}
