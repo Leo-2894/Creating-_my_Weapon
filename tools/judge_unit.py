@@ -36,7 +36,7 @@ from app.model_client import OK, MockClient, OllamaClient  # noqa: E402
 from app.units import Units  # noqa: E402
 
 HOME = Path.home() / ".lc-private" / "judge-unit"
-SENTENCES = Path(__file__).resolve().parent / "data" / "judge-sentences.csv"
+SENTENCES = Path(__file__).resolve().parent / "data" / "judge-unit"  # sentences.csv(문장), answers-a.csv(확정된 정답), answers-b.csv(B가 따로 단 정답)
 BUDGET, RECHECK_MAX = 700, 60  # 실제 LLM 호출: A의 전체 한도, 원문으로 다시 묻기의 한도
 SEND_MAX_S = 20 * 60.0
 GROUP, NEAR_S, FAR_S = 5, 0.2, 1.5  # 다섯 문장씩 0.2초만 쉬고, 그 사이는 1.5초 쉰다
@@ -62,10 +62,15 @@ $s.Dispose()
 """
 
 
-def sentences(path):
-    """채점용 문장. 첫 줄은 '채점 전용' 안내다."""
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        return list(csv.DictReader(x for x in f if not x.startswith("#")))
+def sentences(folder):
+    """채점용 문장과 확정된 정답. 파일의 첫 줄은 '채점 전용' 안내다."""
+    def rows(name):
+        with (folder / name).open(encoding="utf-8-sig", newline="") as f:
+            return list(csv.DictReader(x for x in f if not x.startswith("#")))
+    text, answer = rows("sentences.csv"), rows("answers-a.csv")
+    if [r["id"] for r in text] != [r["id"] for r in answer]:
+        raise SystemExit("문장과 정답의 번호가 다르다")
+    return [t | r for t, r in zip(text, answer)]
 
 
 def trim(pcm, quiet=200):

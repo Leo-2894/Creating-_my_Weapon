@@ -1,6 +1,6 @@
 """판정 단위 비교 도구(LC-42). 모의 Transcribe와 LLM만 쓴다."""
+import collections
 import contextlib
-import csv
 import io
 import json
 import sys
@@ -69,11 +69,24 @@ class Grade(unittest.TestCase):
             self.assertEqual(sum(ju.checks(a, {**a, **bad}).values()), 2, bad)
 
 
+class Answers(unittest.TestCase):
+    def test_two_hundred_sentences_with_the_agreed_mix(self):
+        rows, criteria = ju.sentences(ju.SENTENCES), ju.load("criteria.json")["criteria"]
+        for f in ju.SENTENCES.iterdir():
+            self.assertIn("채점 전용. 학습에 쓰지 말 것", f.read_text(encoding="utf-8-sig").splitlines()[0])
+        kinds = collections.Counter(r["kind"] for r in rows)
+        self.assertEqual((len(rows), kinds[ju.WITH], kinds[ju.WITHOUT], kinds[ju.NEG], sum(r["label"] == "위반" for r in rows)), (200, 35, 35, 40, 70))
+        self.assertEqual(set(collections.Counter(r["criterion"] for r in rows if r["label"] == "위반").values()), {10})
+        for r in rows:
+            if r["kind"] in (ju.WITH, ju.WITHOUT):
+                self.assertEqual(bool(judge.rule_hits(r["text"], criteria)), r["kind"] == ju.WITH, r["id"])
+
+
 class Tool(unittest.TestCase):
     def run_tool(self, d, *args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            ju.main([*args, "--home", f"{d}/h", "--sentences", f"{d}/s.csv", "--out", f"{d}/out"])
+            ju.main([*args, "--home", f"{d}/h", "--sentences", d, "--out", f"{d}/out"])
         return out.getvalue()
 
     def make(self, d):
@@ -82,11 +95,10 @@ class Tool(unittest.TestCase):
         (Path(d) / "h").mkdir()
         ju.write_wav(Path(d) / "h" / "voice.wav", pcm)
         (Path(d) / "h" / "spans.json").write_text(json.dumps({f"S{i}": s for i, s in enumerate(spans)}), encoding="utf-8")
-        with (Path(d) / "s.csv").open("w", encoding="utf-8-sig", newline="") as f:
-            f.write("# 채점 전용. 학습에 쓰지 말 것\n")
-            w = csv.writer(f)
-            w.writerow(["id", "text", "label", "criterion", "kind"])
-            w.writerows([[f"S{i}", f"문장 {i}, 치료", "위반" if i % 2 else "정상", "C01" if i % 2 else "", ju.WITH if i % 2 else ju.NEG] for i in range(6)])
+        head = "# 채점 전용. 학습에 쓰지 말 것\n"
+        (Path(d) / "sentences.csv").write_text(head + "id,text\n" + "".join(f"S{i},문장 {i} 치료\n" for i in range(6)), encoding="utf-8-sig")
+        (Path(d) / "answers-a.csv").write_text(
+            head + "id,label,criterion,kind\n" + "".join(f"S{i},위반,C01,{ju.WITH}\n" if i % 2 else f"S{i},정상,,{ju.NEG}\n" for i in range(6)), encoding="utf-8-sig")
 
     def test_mock_from_sound_to_the_same_numbers_twice(self):
         with tempfile.TemporaryDirectory() as d:
