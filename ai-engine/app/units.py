@@ -1,0 +1,67 @@
+"""완성된 줄을 LLM에 보낼 단위로 묶는다(LC-42의 ㄴ). 규칙 검사는 묶음을 기다리지 않는다."""
+
+from collections.abc import Sequence
+from typing import Protocol
+
+from .judge import JOIN_GAP_S
+from .transcribe import ENDERS
+
+UNIT_S = 6.0  # 첫 줄이 시작된 때부터 이만큼 지나면 문장이 끝나지 않았어도 보낸다
+# 말한 단어가 임시 자막에 나타나기까지. 녹음과 합성에서 p95가 1.9초 이하였다(ADR 0001의 ②)
+WORD_LATE_S = 2.0
+
+
+class Said(Protocol):
+    @property
+    def start(self) -> float: ...
+    @property
+    def end(self) -> float: ...
+    @property
+    def text(self) -> str: ...
+
+
+class Units[T: Said]:
+    """시각은 모두 방송 소리의 위치(초)다."""
+
+    def __init__(self) -> None:
+        self.open: list[T] = []
+
+    def step(
+        self, lines: Sequence[T], stops: Sequence[float], now: float, coming: float | None
+    ) -> list[list[T]]:
+        """새로 완성된 줄을 더하고, 이번에 닫힌 묶음을 돌려준다. 줄이 없어도 시간이 가면 부른다.
+
+        stops: 줄이 나간 뒤에 온 마침표의 시각(Lines.take_stops).
+        coming: 아직 줄이 되지 않은 첫 단어의 시작(Lines.pending_spans). 없으면 None.
+        """
+        out = []
+        for line in lines:
+            if self.open and self._apart(line, stops):
+                out += self.close()
+            self.open.append(line)
+            if line.text.endswith(ENDERS):
+                out += self.close()
+        if self.open:
+            last = self.open[-1]
+            quiet = now - WORD_LATE_S if coming is None else coming
+            if (
+                any(s > last.start for s in stops)
+                or now - self.open[0].start >= UNIT_S
+                or quiet - last.end > JOIN_GAP_S
+            ):
+                out += self.close()
+        return out
+
+    def close(self) -> list[list[T]]:
+        """남은 줄을 기다리지 않고 닫는다."""
+        out, self.open = [self.open] if self.open else [], []
+        return out
+
+    def _apart(self, line: T, stops: Sequence[float]) -> bool:
+        first, last = self.open[0], self.open[-1]
+        return (
+            line.start < last.start  # 닫힌 연결의 줄이 늦게 왔다: 뒤집힌 순서로 잇지 않는다
+            or line.start - last.end > JOIN_GAP_S
+            or line.start - first.start >= UNIT_S
+            or any(last.start < s <= line.start + 1e-3 for s in stops)
+        )

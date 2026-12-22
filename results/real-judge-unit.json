@@ -1,0 +1,134 @@
+{
+  "sentences": 200,
+  "violations": 70,
+  "stt": {
+    "sent_s": 798.4,
+    "error": "없음",
+    "reconnects": 0,
+    "gap_s": 0,
+    "revised_lines": 0
+  },
+  "rule_ms": {
+    "p50": 0.0,
+    "p95": 0.0,
+    "max": 0.064
+  },
+  "methods": {
+    "ㄱ": {
+      "missed": 12,
+      "missed_with_rule_word": 0,
+      "missed_without_rule_word": 12,
+      "missed_no_caption": 0,
+      "missed_no_answer": 0,
+      "missed_by_llm": 20,
+      "missed_if_rule_only_to_llm": 36,
+      "wrong_llm_warnings": 33,
+      "wrong_llm_sentences": 31,
+      "wrong_llm_neg_warnings": 24,
+      "wrong_llm_neg_sentences": 24,
+      "wrong_rule_sentences": 30,
+      "wrong_rule_neg_sentences": 28,
+      "mixed_units": 2,
+      "mixed_units_warned": 0,
+      "llm_calls": 520,
+      "llm_calls_if_rule_only": 68,
+      "no_answer": 0,
+      "prompt_tokens": 288310,
+      "completion_tokens": 62162,
+      "no_caption": 0,
+      "llm_p50_ms": 2480.8,
+      "llm_p95_ms": 3298.3,
+      "lines": 520,
+      "units": 520,
+      "wait_p50_ms": 0.0,
+      "wait_p95_ms": 0.0,
+      "wait_max_ms": 0.0
+    },
+    "ㄴ": {
+      "missed": 0,
+      "missed_with_rule_word": 0,
+      "missed_without_rule_word": 0,
+      "missed_no_caption": 0,
+      "missed_no_answer": 0,
+      "missed_by_llm": 0,
+      "missed_if_rule_only_to_llm": 36,
+      "wrong_llm_warnings": 12,
+      "wrong_llm_sentences": 12,
+      "wrong_llm_neg_warnings": 4,
+      "wrong_llm_neg_sentences": 4,
+      "wrong_rule_sentences": 30,
+      "wrong_rule_neg_sentences": 28,
+      "mixed_units": 4,
+      "mixed_units_warned": 3,
+      "llm_calls": 225,
+      "llm_calls_if_rule_only": 64,
+      "no_answer": 0,
+      "prompt_tokens": 126651,
+      "completion_tokens": 32880,
+      "no_caption": 0,
+      "llm_p50_ms": 3016.0,
+      "llm_p95_ms": 3978.1,
+      "lines": 520,
+      "units": 225,
+      "wait_p50_ms": 1300.1,
+      "wait_p95_ms": 3000.0,
+      "wait_max_ms": 3499.7
+    }
+  },
+  "checks": {
+    "1 놓친 위반": true,
+    "2 잘못 울린 LLM 경고": true,
+    "3 LLM까지 p95 5초": true
+  },
+  "any_overlap": {
+    "ㄱ": {
+      "missed": 12,
+      "wrong_llm_warnings": 33,
+      "wrong_llm_sentences": 31,
+      "llm_p95_ms": 3309.2
+    },
+    "ㄴ": {
+      "missed": 0,
+      "wrong_llm_warnings": 11,
+      "wrong_llm_sentences": 12,
+      "llm_p95_ms": 4056.9
+    }
+  },
+  "llm_asked": 767,
+  "same_prompt_units": 28,
+  "choice": "ㄴ",
+  "recording": {
+    "rec-0.1": {
+      "ㄱ": {
+        "lines": 404,
+        "units": 404,
+        "wait_p50_ms": 0.0,
+        "wait_p95_ms": 0.0,
+        "wait_max_ms": 0.0
+      },
+      "ㄴ": {
+        "lines": 404,
+        "units": 191,
+        "wait_p50_ms": 1299.5,
+        "wait_p95_ms": 3000.4,
+        "wait_max_ms": 4497.9
+      }
+    },
+    "rec-0.5": {
+      "ㄱ": {
+        "lines": 463,
+        "units": 463,
+        "wait_p50_ms": 0.0,
+        "wait_p95_ms": 0.0,
+        "wait_max_ms": 0.0
+      },
+      "ㄴ": {
+        "lines": 463,
+        "units": 190,
+        "wait_p50_ms": 1198.0,
+        "wait_p95_ms": 3000.6,
+        "wait_max_ms": 4308.8
+      }
+    }
+  }
+}
