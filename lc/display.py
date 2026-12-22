@@ -50,10 +50,13 @@ def settings(max_buffer, min_silence, hint):
     return f"{min_silence:g}초 쉬거나 {max_buffer:g}초가 차면 자막 확정 · 단어 힌트 {hint}"
 
 
+TRANSCRIBE_SETTINGS = "Transcribe: AWS가 확정하거나, 안정된 말이 문장 끝까지 오거나, 줄이 3초 차면 자막 완성"
+
+
 def stt_settings(s):
     """시작 안내의 자막 설정. Transcribe는 줄 나누기 규칙을 적는다."""
     if s.streaming:
-        return "Transcribe: AWS가 확정하거나, 안정된 말이 문장 끝까지 오거나, 줄이 3초 차면 자막 완성"
+        return TRANSCRIBE_SETTINGS
     return settings(s.max_buffer, s.min_silence, "켬" if s.engine.hotwords else "끔")
 
 

@@ -375,7 +375,7 @@ class Session:
 
     def _run_stream(self):
         """Transcribe(LC-35): 쌓인 음성을 보내고, 완성된 줄을 받아 Whisper와 같은 길로 낸다."""
-        eng, shown = self.engine, ""
+        eng, shown, told = self.engine, "", False
         while True:
             with self.cond:
                 self.cond.wait_for(lambda: self.ended or eng.q or self._pause_req, timeout=0.2)
@@ -390,6 +390,9 @@ class Session:
                 self._add_line(s, e, x, t)
             for n in notes:
                 self._emit(type="stt", text=n)
+            if eng.error and not told:  # 화면이 이것을 받으면 소리도 멈춘다(LC-40)
+                told = True
+                self._emit(type="stt_stop", lines=transcribe.guide(eng.error))
             now = "" if final else eng.lines.partial()
             if now != shown:
                 shown = now
@@ -563,8 +566,17 @@ class _StateTap:
         self.s._emit(type="state", tick_s=d["tick_s"], state=d["state"], view=display.state_text(d["tick_s"], d["state"]))
 
 
+class SttBlocked(ValueError):
+    """음성 인식을 쓸 수 없어 재생을 시작하지 않는다. lines: 화면에 크게 보일 [제목, 이유, 할 일]."""
+
+    def __init__(self, lines):
+        super().__init__(" · ".join(lines))
+        self.lines = lines
+
+
 class App:
-    """서버 상태: 엔진·모델 호출부는 한 번 만들고, 재생마다 Session을 새로 만든다(한 번에 하나)."""
+    """서버 상태: 엔진·모델 호출부는 한 번 만들고, 재생마다 Session을 새로 만든다(한 번에 하나).
+    음성 인식은 서버를 켤 때 정한다. engine(Whisper)을 주면 그것을, None이면 재생마다 새 Transcribe 엔진을 쓴다."""
 
     def __init__(self, engine, client, executor_factory, out_dir, private_dir, gpu_factory=None, ctx_out=None,
                  ai_executor_factory=None, make_client=None, model_list=None, default_model=None, classifier=None,
@@ -579,31 +591,41 @@ class App:
         self.out_dir, self.private_dir, self.gpu_factory, self.ctx_out, self.opts = out_dir, private_dir, gpu_factory, ctx_out, opts
         self.session, self.lock = None, threading.Lock()
         self.transcribe, self.usage = transcribe_service, aws_usage
+        self.mock = getattr(engine or transcribe_service, "label", "") == "모의"
 
-    def transcribe_block(self):
-        """Transcribe를 고를 수 없는 이유. 고를 수 있으면 ''."""
-        if not self.transcribe:
-            return "서버를 --aws-profile 없이 켜서 쓸 수 없습니다"
-        why = self.usage.blocked()
-        return f"{why}: Transcribe를 시작할 수 없습니다" if why else ""
+    def stt_block(self):
+        """재생을 시작할 수 없으면 [제목, 이유, 할 일], 시작할 수 있으면 []. AWS 로그인은 부를 때마다 확인해 다시 로그인하면 서버를 끄지 않아도 된다."""
+        if self.engine:
+            return []
+        kind = self.usage.blocked() if self.transcribe else transcribe.NO_PROFILE
+        if not kind:
+            try:
+                self.transcribe.login()
+            except transcribe.AwsError as e:
+                kind = e.kind
+        return transcribe.guide(kind, transcribe.CANNOT) if kind else []
+
+    def stt_view(self):
+        """화면의 음성 인식 줄."""
+        if self.engine:
+            return {"name": "whisper", "text": "Whisper (PC 안)", "notice": "음성이 이 PC 밖으로 나가지 않습니다(AWS 연결 없음)", "block": []}
+        return {"name": "transcribe", "text": "Transcribe (외부 전송)", "notice": (self.transcribe or transcribe.Service).notice, "block": self.stt_block()}
 
     def usage_view(self):
         s = self.session
         return self.usage.view(s.engine.sent_s if s and s.streaming else 0.0)
 
     def start(self, context_on=False, ai_on=False, judge_model=None, context_model=None, classifier_on=False, threshold=0.5, edits=None,
-              fix_on=False, fix_model=None, qa_model=None, stt_choice="whisper"):
+              fix_on=False, fix_model=None, qa_model=None):
         # 잘못된 값은 지금 재생을 건드리기 전에 거절한다
-        if stt_choice not in ("whisper", "transcribe"):
-            raise ValueError("음성 인식은 whisper 또는 transcribe입니다")
-        if stt_choice == "transcribe" and self.transcribe_block():
-            raise ValueError(self.transcribe_block())
         picked = {"judge": models.pick(self.models, judge_model or self.default_model),
                   "context": models.pick(self.models, context_model or self.default_model),
                   "fix": models.pick([models.WORDS_ONLY, *self.models], fix_model or self.default_fix), "qa": models.pick(self.models, qa_model or self.default_model)}
         edits = edit.check(edits)
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1:
             raise ValueError("분류기 기준은 0~1 사이로 적어 주세요")
+        if block := self.stt_block():
+            raise SttBlocked(block)
         opts, client = dict(self.opts), self.client
         if self.make_client:
             client, opts["judge_client"] = self.make_client("context", picked["context"]), self.make_client("judge", picked["judge"])
@@ -618,12 +640,11 @@ class App:
             gpu = self.gpu_factory() if self.gpu_factory else None
             if gpu:
                 gpu.__enter__()
-            engine = transcribe.Engine(self.transcribe, self.usage) if stt_choice == "transcribe" else self.engine
+            engine = self.engine or transcribe.Engine(self.transcribe, self.usage)
             self.session = Session(engine, client, self.out_dir, self.private_dir,
                                    executor=self.executor_factory(), ai_executor=self.ai_executor_factory(), fix_executor=self.ai_executor_factory(), gpu=gpu,
                                    ctx_out=self.ctx_out, classifier=self.classifier if classifier_on else None, threshold=threshold,
-                                   model_names={k: m["name"] if m is models.WORDS_ONLY else f"모의({m['model']})" if self.engine.label == "모의" else m["model"] for k, m in picked.items()}, edits=edits, **opts)
-            self.session.stt_choice = stt_choice
+                                   model_names={k: m["name"] if m is models.WORDS_ONLY else f"모의({m['model']})" if self.mock else m["model"] for k, m in picked.items()}, edits=edits, **opts)
             self.using = {k: m["model"] for k, m in picked.items()}
             self.session.set_context(context_on)
             self.session.warner.on = ai_on
@@ -687,14 +708,11 @@ def make_handler(app, port_check=True):
             if u.path == "/":
                 return self._send(200, page, "text/html; charset=utf-8")
             if u.path == "/api/config":
-                mock = app.engine.label == "모의"
-                shown = [{"model": m["model"], "text": display.model_option(m), "notice": display.model_notice(m, mock)} for m in app.models]
+                shown = [{"model": m["model"], "text": display.model_option(m), "notice": display.model_notice(m, app.mock)} for m in app.models]
                 words = {**models.WORDS_ONLY, "text": "단어 목록만", "notice": "이 PC 안에서 단어 목록만으로 고칩니다. 자막이 밖으로 나가지 않습니다"}
                 return self._send(200, {"models": shown, "default": app.default_model, "fix_models": [words, *shown],
                                         "default_fix": app.default_fix, "limits": edit.LIMITS,
-                                        "stt": {"default": "whisper", "transcribe_block": app.transcribe_block() if app.usage else "서버를 --aws-profile 없이 켜서 쓸 수 없습니다",
-                                                "transcribe_notice": app.transcribe.notice if app.transcribe else "",
-                                                "whisper_notice": "음성이 이 PC 밖으로 나가지 않습니다(AWS 연결 없음)"}})
+                                        "stt": app.stt_view()})
             if u.path == "/api/usage":  # 금액 줄은 재생하지 않을 때도 1초마다 가져간다(LC-36)
                 return self._send(200, app.usage_view() if app.usage else {"text": "AWS 사용 금액(추정) · 확인 불가", "level": "broken"})
             if u.path == "/api/events":
@@ -727,11 +745,11 @@ def make_handler(app, port_check=True):
                 if u.path == "/api/start":
                     s = app.start(bool(body.get("context")), bool(body.get("ai")), body.get("judge_model"), body.get("context_model"),
                                   bool(body.get("classifier")), body.get("threshold", 0.5), body.get("edit"),
-                                  bool(body.get("fix")), body.get("fix_model"), body.get("qa_model"), body.get("stt", "whisper"))
-                    return self._send(200, {"sid": s.id, "mode": s.engine.label, "device": s.engine.device, "stt": s.stt_choice,
+                                  bool(body.get("fix")), body.get("fix_model"), body.get("qa_model"))
+                    return self._send(200, {"sid": s.id, "mode": s.engine.label, "device": s.engine.device,
                                             "model": s.engine.model_name, "using": app.using, "settings": {
                                                 "max_buffer_s": s.max_buffer, "min_silence_s": s.min_silence,
-                                                "partial_interval_s": s.partial_interval, "hint": "켬" if app.engine.hotwords else "끔",
+                                                "partial_interval_s": s.partial_interval, "hint": "켬" if s.engine.hotwords else "끔",
                                                 "period_s": s.ctx.period, "max_calls": s.ctx.max_calls,
                                                 "ai_max_calls": s.warner.max_calls, "ai_time_limit_s": s.warner.time_limit},
                                             "view": " · ".join([s.engine.label, display.device(s.engine.device), display.stt_settings(s)])})
@@ -774,6 +792,8 @@ def make_handler(app, port_check=True):
                     return self._send(200, {**summary, "view": display.summary_view(summary)})
             except KeyError:
                 return self._send(404, {"error": "session"})
+            except SttBlocked as e:
+                return self._send(400, {"error": str(e), "stt_stop": e.lines})
             except (ValueError, TypeError, IndexError) as e:
                 return self._send(400, {"error": str(e)[:100]})
             self._send(404, {"error": "not found"})
@@ -794,6 +814,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="로컬 시연 페이지: 재생 중인 소리를 실시간 자막으로")
     ap.add_argument("--mode", choices=["mock", "real"], default="mock")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--stt", choices=["transcribe", "whisper"], default="transcribe", help="음성 인식. whisper는 이 인자로만 쓸 수 있고, 그때만 모델을 불러온다")
     ap.add_argument("--max-buffer", type=float, default=2.0, help="강제 받아쓰기 버퍼(초). PR #6 결과 기본 2")
     ap.add_argument("--min-silence", type=float, default=0.3, help="발화를 닫는 무음 길이(초). PR #6 결과 기본 0.3")
     ap.add_argument("--partial-interval", type=float, default=1.0, help="확정 전 자막 갱신 간격(초)")
@@ -817,7 +838,7 @@ def main(argv=None):
     ap.add_argument("--cpu-model", default="small")
     ap.add_argument("--out", default="results")
     ap.add_argument("--private-dir", default=str(Path.home() / ".lc-private" / "live"), help="자막·방송 상태 원문 폴더(저장소 밖)")
-    ap.add_argument("--aws-profile", help="Transcribe에 쓸 이 PC의 AWS 로그인 프로필 이름. 안 주면 Transcribe를 고를 수 없다")
+    ap.add_argument("--aws-profile", help="Transcribe에 쓸 이 PC의 AWS 로그인 프로필 이름. 실제 모드의 Transcribe에 필요하다")
     ap.add_argument("--aws-daily-limit", type=float, default=1.0, help="하루 Transcribe 금액 한도(달러). 닿으면 Transcribe를 멈춘다")
     ap.add_argument("--aws-usage-file", help="금액 기록 파일(저장소 밖). 기본: 실제 ~/.lc-private/aws-usage.json, 모의 aws-usage-mock.json")
     args = ap.parse_args(argv)
@@ -832,32 +853,34 @@ def main(argv=None):
     except ValueError as e:
         ap.error(f"모델 목록(lc/data/models.json): {e}")
     criteria = load("criteria.json")["criteria"]
+    whisper = args.stt == "whisper"
     if args.mode == "real":
-        engine = stt.WhisperEngine(None, 0, 0, args.stt_model, args.device, args.compute_type, args.cpu_model)
+        engine = stt.WhisperEngine(None, 0, 0, args.stt_model, args.device, args.compute_type, args.cpu_model) if whisper else None
         executor_factory, gpu_factory = lambda: ThreadPoolExecutor(1), stt.GpuMemPeak
         limits = {"judge": args.ai_time_limit, "fix": correct.LIMIT_S}
         make_client = lambda use, m: OllamaClient(m["model"], timeout=limits.get(use, args.timeout), think=m.get("think"),
                                                   options={"temperature": 0} if use == "fix" else None)
-        print(f"자막: {display.device(engine.device)} · 모델 {engine.model_name}")
+        if whisper:
+            print(f"자막: {display.device(engine.device)} · 모델 {engine.model_name}. 음성을 외부로 전송하지 않습니다.")
         print(f"AI 판정과 방송 상태(처음에는 꺼짐): {display.model_option(default)}. {display.model_notice(default, False)}. 화면에서 바꿀 수 있습니다.")
         print(f"방송 상태는 한 번 재생에 최대 {args.max_calls}회 호출합니다.")
-        service = transcribe.Service(args.aws_profile) if args.aws_profile else None
-        print("음성 인식은 처음에 Whisper(PC 안)입니다. Whisper로는 음성을 외부로 전송하지 않습니다.")
-        print("Transcribe를 고르면 음성이 AWS(서울)로 전송됩니다." if service else "Transcribe: --aws-profile을 주지 않아 고를 수 없습니다.")
+        service = transcribe.Service(args.aws_profile) if args.aws_profile and not whisper else None
+        if not whisper:
+            print("음성 인식: Amazon Transcribe. 재생하면 음성이 AWS(서울)로 전송됩니다.")
     else:
-        engine, executor_factory, gpu_factory = MockLiveEngine(), SyncExecutor, None
+        engine, executor_factory, gpu_factory = MockLiveEngine() if whisper else None, SyncExecutor, None
         mocks = {"judge": lambda: MockLiveJudge(criteria, args.mock_judge_delay), "fix": lambda: correct.MockFixClient(args.mock_fix_delay),
                  "warm": correct.MockFixClient, "qa": qa.MockQaClient, "context": context.MockContextClient}
         make_client = lambda use, m: mocks[use]()
-        service = transcribe.MockService(punct_every=8)
-        print("모의 모드: 자막과 AI 답은 정해진 예시입니다. 외부로 보내는 것은 없습니다. Transcribe도 모의입니다.")
+        service = transcribe.MockService(words=[w for x in MockLiveEngine.PHRASES for w in (x + ".").split()])
+        print("모의 모드: 자막과 AI 답은 정해진 예시입니다. 외부로 보내는 것은 없습니다. 음성 인식도 모의입니다.")
     rate = usage.price()["usd_per_second"]
     ledger = usage.Usage(args.aws_usage_file or Path.home() / ".lc-private" / ("aws-usage.json" if args.mode == "real" else "aws-usage-mock.json"),
                          rate, args.aws_daily_limit)
     print(f"AWS 사용 금액(추정): 하루 한도 ${args.aws_daily_limit:.2f}" + (" · 기록 파일을 읽지 못해 확인 불가, Transcribe를 막습니다" if ledger.broken else ""))
     print(f"AI 판정: 동시에 {args.ai_parallel}건까지, 한 번 재생에 최대 {args.ai_max_calls}회. {args.ai_time_limit:g}초 안에 답이 없으면 "
           "'AI 답 없음'으로 표시하고 다시 묻지 않습니다.")
-    if args.words:
+    if args.words and engine:
         engine.hotwords = " ".join(read_words(args.words)) or None
     fix_words = read_words(args.fix_words or args.words) if args.fix_words or args.words else []
     print(f"자막 정정(처음에는 꺼짐): 단어 목록 {len(fix_words)}개. 화면에서 켭니다." + ("" if fix_words else " 목록은 --fix-words로 줍니다."))
@@ -869,7 +892,9 @@ def main(argv=None):
               ai_max_calls=args.ai_max_calls, ai_time_limit=args.ai_time_limit,
               fix_words=fix_words, fix_max_calls=args.fix_max_calls, qa_max=args.qa_max, transcribe_service=service, aws_usage=ledger)
     httpd = serve(app, args.port)
-    print(f"자막 설정: {display.settings(args.max_buffer, args.min_silence, '켬' if engine.hotwords else '끔')}")
+    print(f"자막 설정: {display.settings(args.max_buffer, args.min_silence, '켬' if engine.hotwords else '끔') if engine else display.TRANSCRIBE_SETTINGS}")
+    for x in app.stt_block():
+        print(f"[확인 필요] {x}")
     print(f"브라우저에서 열기: http://{HOST}:{httpd.server_address[1]}/  (끝내려면 Ctrl+C)", flush=True)
     try:
         httpd.serve_forever()

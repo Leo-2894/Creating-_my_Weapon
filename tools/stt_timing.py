@@ -32,7 +32,13 @@ METHODS = {"ㄱ": "AWS 확정만", "ㄴ": "확정·문장 끝·3초(현재)", "�
 
 
 # 기록 -------------------------------------------------------------------------------------
-class Recorder(tr.Lines):
+class Lines(tr.Lines):
+    """이 도구의 기록은 LC-40이 문장부호만 있는 줄을 없애기 전에 받았다. 그때 규칙으로 다시 센다."""
+
+    bare_punct = True
+
+
+class Recorder(Lines):
     """줄 나누기에 들어간 일을 순서와 시각 그대로 적는다. 받는 스레드와 보내는 스레드가 함께 부르므로 적기와 처리를 한 번에 묶는다."""
 
     def __init__(self, write, now):
@@ -60,7 +66,7 @@ class Recorder(tr.Lines):
             return out
 
 
-class FinalOnly(tr.Lines):
+class FinalOnly(Lines):
     """ㄱ: AWS가 구간을 확정할 때만 완성한다."""
 
     def __init__(self):
@@ -70,7 +76,7 @@ class FinalOnly(tr.Lines):
         return cur["done"]
 
 
-MAKE = {"ㄱ": FinalOnly, "ㄴ": tr.Lines, "ㄷ": lambda: tr.Lines(2.0)}
+MAKE = {"ㄱ": FinalOnly, "ㄴ": Lines, "ㄷ": lambda: Lines(2.0)}
 
 
 def replay(events, lines):
@@ -212,12 +218,11 @@ new MutationObserver(ms => { for (const m of ms) for (const el of m.addedNodes) 
   const row = { id: +el.id.slice(4), added: Date.now() / 1000 }; timing.draws.push(row);
   requestAnimationFrame(() => setTimeout(() => { row.painted = Date.now() / 1000; }, 0));  // 다음 화면을 그린 직후
 } }).observe($("subs"), { childList: true });
-timing.run = async (file, sttName = "transcribe") => {
+timing.run = async file => {
   timing.state = "준비"; timing.draws.length = 0; timing.sync.length = 0;
   try {
     await review.until(() => sttConf); if (review.name !== file) await review.load(file);
     for (const id of ["ai", "ctx", "fix"]) review.set(id, false);
-    $("stt").value = sttName; $("stt").onchange();
     if (document.hidden) throw new Error("창이 가려져 있다");
     const c = await (await fetch("/timing/check", { method: "POST" })).json(); if (!c.ok) throw new Error(c.error);
     const w = review.watch(), errors0 = review.errors.length;
@@ -225,7 +230,7 @@ timing.run = async (file, sttName = "transcribe") => {
     await review.until(() => sid && playing); timing.state = "재생 중";
     const iv = setInterval(() => { if (playing && !audio.paused) timing.sync.push([Date.now() / 1000, audio.currentTime]); }, 1000);
     await review.until(() => !sid, (audio.duration + 60) * 1000); clearInterval(iv); w.on = false; await review.sleep(300);
-    const ok = await fetch("/timing/save", { method: "POST", body: JSON.stringify({ file, stt: sttName, pressed: timing.pressed, draws: timing.draws, sync: timing.sync, watch: w,
+    const ok = await fetch("/timing/save", { method: "POST", body: JSON.stringify({ file, stt: sttConf.name, pressed: timing.pressed, draws: timing.draws, sync: timing.sync, watch: w,
       errors: review.errors.slice(errors0), stt_msg: $("stt_msg").textContent, checks: [$("ai").checked, $("ctx").checked, $("fix").checked] }) });
     timing.state = ok.ok ? "끝" : "저장 실패";
   } catch (e) { timing.state = "오류: " + e.message; }
@@ -462,11 +467,11 @@ def score(a):
             raise SystemExit(f"{name}: 끝까지 받지 못한 기록이다")
         screen = None
         events = [x for x in events if x[0] not in ("start", "end")]
-        again, lived = replay(events, tr.Lines())
+        again, lived = replay(events, Lines())
         same = again == lived  # 시각을 옮기기 전에 견준다
         if name == SCREEN:
             events, offset = to_file_time(events, end)
-            screen, again = (offset, end["screen"]), replay(events, tr.Lines())[0]
+            screen, again = (offset, end["screen"]), replay(events, Lines())[0]
         info = summary["records"][name] = {"lines_live": len(lived), "lines_replayed": len(again), "same": same, "sent_s": end["sent_s"], "error": end["error"],
                                            "reconnects": end["reconnects"], "gap_s": end["gap_s"], "ledger_s": [round(end["ledger_before_s"], 3), round(end["ledger_after_s"], 3)],
                                            "opt_out_checked": head["opt_out"], "results": sum(x[0] == "result" for x in events)}

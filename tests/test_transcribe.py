@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -17,6 +18,9 @@ from lc import context, display, export, live, transcribe as tr, usage
 from lc.bench import SyncExecutor
 from lc.runner import load
 from test_live import feed_all, tone_pcm
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import voice_review  # noqa: E402
 
 RATE = 0.0001667
 
@@ -46,6 +50,23 @@ class Base(unittest.TestCase):
         for i in range(round(sec / chunk)):
             s.feed(silence(chunk), start + (i + 1) * chunk)
             self.wait(lambda: not self.eng.q)
+
+    @staticmethod
+    def notes(s):
+        """화면에 간 음성 인식 안내. 멈춤은 [제목, 이유, 할 일], 나머지는 글이다."""
+        return [e.get("lines") or e["text"] for e in s.events if e["type"] in ("stt", "stt_stop")]
+
+    def app(self, **kw):
+        """서버를 처음 켠 것과 같은 App: Whisper 엔진 없이 Transcribe만."""
+        return live.App(None, context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
+                        **{"transcribe_service": tr.MockService(), "aws_usage": self.usage(), **kw})
+
+    def serve(self, app):
+        httpd = live.serve(app, 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return f"http://127.0.0.1:{httpd.server_address[1]}"
 
     def wait(self, cond):
         t0 = time.monotonic()
@@ -226,13 +247,13 @@ class Errors(Base):  # T-4
         s = self.session(svc, use)
         self.feed(s, sec)
         s.finish()
-        return s, [e["text"] for e in s.events if e["type"] == "stt"]
+        return s, self.notes(s)
 
     def test_four_errors_have_different_messages(self):
         seen = {}
         for kind in (tr.LOGIN, tr.DENIED):
             s, notes = self.run_with(tr.MockService(fail=[kind]))
-            self.assertEqual(notes, [f"{tr.MESSAGES[kind]}. {tr.AFTER}"])
+            self.assertEqual(notes, [tr.guide(kind)])
             self.assertEqual(self.eng.stats()["error"], kind)
             self.assertEqual(self.eng.stats()["gaps"], [[0.0, 3.0]])
             seen[kind] = notes[0]
@@ -244,8 +265,8 @@ class Errors(Base):  # T-4
         self.assertEqual(self.eng.sent_s, 1.0)  # 1초 보낸 뒤 한도
         self.assertEqual(self.eng.stats()["gaps"], [[1.0, 3.0]])
         seen[tr.LIMIT] = notes[-1]
-        self.assertEqual(len(set(seen.values())), 4)
-        self.assertTrue(all(tr.AFTER in m for m in seen.values()))
+        self.assertEqual([len({m[i] for m in seen.values()}) for i in range(3)], [1, 4, 4])  # 제목은 같고 이유와 할 일은 모두 다르다
+        self.assertNotIn("Whisper", str(tr.MESSAGES))
 
     def test_drop_reconnects_once_then_stops(self):
         svc = tr.MockService(drops=[(1.0, tr.NETWORK)])
@@ -255,7 +276,7 @@ class Errors(Base):  # T-4
         svc = tr.MockService(drops=[(1.0, tr.NETWORK), (1.0, tr.NETWORK)])
         s, notes = self.run_with(svc, sec=4.0)
         self.assertEqual((svc.connects, self.eng.error), (2, tr.NETWORK))
-        self.assertEqual(notes[-1], f"{tr.MESSAGES[tr.NETWORK]}. {tr.AFTER}")
+        self.assertEqual(notes[-1], tr.guide(tr.NETWORK))
         gaps = self.eng.stats()["gaps"]
         self.assertTrue(gaps and gaps[-1][1] == 4.0)
         self.assertIn("자막이 빠진 구간", display.stt_text(self.eng.stats()))
@@ -279,8 +300,7 @@ class Errors(Base):  # T-4
         conn.on_close(tr.NETWORK)  # AWS가 뒤늦게 연결을 닫았다고 알려 온다
         self.feed(s, 1, start=3.0)
         s.finish()
-        notes = [e["text"] for e in s.events if e["type"] == "stt"]
-        self.assertEqual(notes, [f"{tr.MESSAGES[tr.LIMIT]}. {tr.AFTER}"])
+        self.assertEqual(self.notes(s), [tr.guide(tr.LIMIT)])
         self.assertEqual((before["error"], self.eng.error, svc.connects, self.eng.reconnects), (tr.LIMIT, tr.LIMIT, 1, 0))
         self.assertEqual(self.eng.stats()["gaps"], [[2.0, 4.0]])
         self.assertEqual([w for x in s.lines for w in x["text"].split()], [f"모의{i}" for i in range(1, 6)])  # 보낸 2초의 자막은 다 받는다
@@ -297,7 +317,7 @@ class Errors(Base):  # T-4
         svc, use = tr.MockService(drops=[(1.2, tr.NETWORK), (1.0, tr.NETWORK)]), usage.Usage(self.dir / "u3.json", RATE, 1.0)
         s, notes = self.run_with(svc, use, sec=4.0)
         self.assertEqual((svc.connects, self.eng.error), (2, tr.NETWORK))
-        self.assertEqual(notes[-1], f"{tr.MESSAGES[tr.NETWORK]}. {tr.AFTER}")
+        self.assertEqual(notes[-1], tr.guide(tr.NETWORK))
         self.assertAlmostEqual(svc.sent, 2.2)
         self.assertAlmostEqual(use.today_s(), 2.2)
         svc = tr.MockService(drops=[(1.2, tr.LOGIN)])  # 끊긴 이유가 로그인 만료면 다시 연결하지 않는다
@@ -306,7 +326,7 @@ class Errors(Base):  # T-4
 
     def test_real_connection_reports_seconds_sent_before_the_drop(self):  # R1-3
         class Ws:
-            n = 0
+            n, dead = 0, False
 
             def send(self, data):
                 self.n += 1
@@ -317,6 +337,23 @@ class Errors(Base):  # T-4
         with self.assertRaises(tr.AwsError) as e:
             conn.send(silence(0.5))
         self.assertEqual((e.exception.kind, round(e.exception.sent_s, 3)), (tr.NETWORK, 0.3))
+
+    def test_drop_between_check_and_send_keeps_the_gap(self):
+        for kind, reconnects in ((tr.NETWORK, 1), (tr.STALLED, 0)):
+            eng, n = tr.Engine(tr.MockService(), self.usage()), []
+
+            def blocked(sec=0.0):
+                n.append(1)
+                if len(n) == 5:  # 끊김을 확인한 뒤, 연결을 꺼내기 전
+                    eng._closed(eng.conn, kind)
+                return ""
+            with mock.patch.object(eng.usage, "blocked", blocked):
+                for _ in range(8):
+                    eng.append(silence(0.5))
+                    eng.pump(eng.pos)
+                eng.finish()
+            stats = eng.stats()
+            self.assertEqual((stats["reconnects"], stats["gaps"][0][0]), (reconnects, 2.0), kind)
 
     def test_no_reply_to_handshake_is_network_error(self):  # R1-4 ㉢
         srv = socket.create_server(("127.0.0.1", 0))
@@ -336,7 +373,7 @@ class Errors(Base):  # T-4
         finally:
             srv.close()
         self.assertEqual((self.eng.error, self.eng.reconnects, self.eng.sent_s), (tr.NETWORK, 1, 0.0))
-        self.assertEqual(notes, [f"{tr.MESSAGES[tr.NETWORK]}. {tr.AFTER}"])
+        self.assertEqual(notes, [tr.guide(tr.NETWORK)])
 
     def test_gap_before_the_first_line(self):  # R1-5
         s, _ = self.run_with(tr.MockService(word_s=9, drops=[(1.0, tr.NETWORK)]), sec=3.0)
@@ -419,7 +456,7 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
         s.finish()
         self.assertEqual(self.eng.error, usage.UNSAVED)
         self.assertLessEqual(svc.sent, 5.0 + 1e-6)
-        self.assertEqual([e["text"] for e in s.events if e["type"] == "stt"], [f"{tr.MESSAGES[usage.UNSAVED]}. {tr.AFTER}"])
+        self.assertEqual(self.notes(s), [tr.guide(usage.UNSAVED)])
         self.assertEqual(use.blocked(), usage.UNSAVED)  # 다시 시작하는 것도 막는다
 
 
@@ -454,14 +491,14 @@ class Money(Base):  # T-5, T-6
         self.assertEqual((u.view()["level"], u.blocked()), ("stop", "하루 한도 도달"))
         self.assertIn("오늘 $1.00 / 한도 $1.00", u.view()["text"])
 
-    def test_limit_stops_only_transcribe(self):
+    def test_limit_blocks_transcribe_but_not_whisper(self):
         u = usage.Usage(self.ledger, RATE, RATE * 2)
         u.add(2)
-        app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
-                       transcribe_service=tr.MockService(), aws_usage=u)
-        with self.assertRaisesRegex(ValueError, "하루 한도"):
-            app.start(stt_choice="transcribe")
-        s = app.start(stt_choice="whisper")  # Whisper는 계속 쓸 수 있다
+        with self.assertRaises(live.SttBlocked) as e:
+            self.app(aws_usage=u).start()
+        self.assertEqual(e.exception.lines, tr.guide(tr.LIMIT, tr.CANNOT))
+        app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(), aws_usage=u)
+        s = app.start()  # --stt whisper로 켰으면 계속 쓸 수 있다
         feed_all(s, tone_pcm([(1, False), (2, True), (1, False)]))
         self.assertTrue(app._close(s)["lines"])
 
@@ -471,31 +508,253 @@ class Money(Base):  # T-5, T-6
         self.assertTrue(u.broken)
         self.assertIn("확인 불가", u.view()["text"])
         self.assertNotIn("$0.00", u.view()["text"])
-        app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
-                       transcribe_service=tr.MockService(), aws_usage=u)
-        with self.assertRaisesRegex(ValueError, "읽지 못함"):
-            app.start(stt_choice="transcribe")
+        with self.assertRaisesRegex(live.SttBlocked, "읽지 못했습니다"):
+            self.app(aws_usage=u).start()
         u.add(10)
         u.flush()
         self.assertEqual(self.ledger.read_text(encoding="utf-8"), "{깨진")  # 망가진 기록을 덮어쓰지 않는다
 
     def test_usage_is_served_without_playback(self):
-        app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
-                       transcribe_service=tr.MockService(), aws_usage=self.usage())
-        httpd = live.serve(app, 0)
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        try:
-            base = f"http://127.0.0.1:{httpd.server_address[1]}"
-            d = json.loads(urllib.request.urlopen(base + "/api/usage").read())
-            self.assertTrue(d["text"].startswith("AWS 사용 금액(추정)"))
-            c = json.loads(urllib.request.urlopen(base + "/api/config").read())["stt"]
-            self.assertEqual((c["default"], c["transcribe_block"]), ("whisper", ""))
-            page = urllib.request.urlopen(base + "/").read().decode("utf-8")
-            for k in ('id="usage"', 'id="stt"', "position: sticky", "/api/pause", "setInterval(usageNow, 1000)"):
-                self.assertIn(k, page)
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
+        base = self.serve(self.app())
+        d = json.loads(urllib.request.urlopen(base + "/api/usage").read())
+        self.assertTrue(d["text"].startswith("AWS 사용 금액(추정)"))
+        page = urllib.request.urlopen(base + "/").read().decode("utf-8")
+        for k in ('id="usage"', "position: sticky", "/api/pause", "setInterval(usageNow, 1000)", "accN >= 8000"):
+            self.assertIn(k, page)
+
+
+class Default(Base):  # T5-5, T5-6: 처음 켠 화면은 Transcribe이고, 쓸 수 없으면 소리를 내기 전에 이유와 할 일을 알린다
+    def run_main(self, *argv):
+        """main()을 서버가 열리기 직전까지 실행한다. 반환: (App, 콘솔 글, Whisper를 불러온 횟수)."""
+        made = []
+
+        class Server:
+            server_address = ("127.0.0.1", 1)
+            serve_forever = server_close = staticmethod(lambda: None)
+        whisper = mock.Mock(return_value=live.MockLiveEngine())
+        with mock.patch.object(live, "serve", lambda app, port: made.append(app) or Server()), mock.patch.object(live.stt, "WhisperEngine", whisper), \
+                mock.patch("sys.stdout", io.StringIO()) as out:
+            live.main([*argv, "--aws-usage-file", str(self.ledger), "--out", str(self.dir / "out"), "--private-dir", str(self.dir / "priv")])
+        return made[0], out.getvalue(), whisper.call_count
+
+    def test_transcribe_is_default_and_whisper_is_not_loaded(self):
+        for mode in ("real", "mock"):
+            app, _, loaded = self.run_main("--mode", mode)
+            self.assertEqual((loaded, app.engine, app.stt_view()["name"]), (0, None, "transcribe"))
+            app, out, loaded = self.run_main("--mode", mode, "--stt", "whisper")
+            self.assertEqual((loaded, app.stt_view()["name"], app.stt_block(), app.transcribe is None or mode == "mock"), (int(mode == "real"), "whisper", [], True))
+            self.assertNotIn("확인 필요", out)
+        page = live.PAGE.read_text(encoding="utf-8")
+        self.assertNotRegex(page, "(?i)whisper")
+        self.assertIn('$("wav").disabled = !has || working || playing;', page)  # R2-2
+
+    def test_mock_mode_plays_without_aws_and_still_warns(self):
+        with mock.patch.object(tr.subprocess, "run", side_effect=AssertionError("AWS CLI를 불렀다")):
+            app, _, _ = self.run_main("--mode", "mock")
+            s = app.start()
+            for i in range(40):
+                s.feed(silence(0.5), (i + 1) * 0.5)
+            summary = app._close(s)
+        self.assertEqual((summary["mode"], summary["stt"]["engine"]), ("모의", "Transcribe"))
+        self.assertGreater(summary["warnings"]["rule"]["count"], 0)
+
+    def test_server_without_login_says_why_and_how(self):
+        app, out, _ = self.run_main("--mode", "real")
+        want = tr.guide(tr.NO_PROFILE, tr.CANNOT)
+        self.assertEqual(app.stt_block(), want)
+        for x in want:
+            self.assertIn(f"[확인 필요] {x}", out)
+        self.assertIn("aws login --profile <프로필 이름>", want[2])
+        base = self.serve(app)
+        self.assertEqual(json.loads(urllib.request.urlopen(base + "/api/config").read())["stt"]["block"], want)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(base + "/api/start", b"{}"))
+        with e.exception as r:
+            self.assertEqual((r.code, json.loads(r.read())["stt_stop"]), (400, want))
+        self.assertIsNone(app.session)
+
+    def test_logging_in_again_works_without_restarting_the_server(self):
+        svc = tr.MockService()
+        app = self.app(transcribe_service=svc)
+        svc.login_error = tr.LOGIN
+        self.assertEqual(app.stt_block(), tr.guide(tr.LOGIN, tr.CANNOT))
+        self.assertRaises(live.SttBlocked, app.start)
+        self.assertEqual(svc.connects, 0)
+        svc.login_error = ""
+        app._close(app.start())
+
+    def test_rejected_login_is_read_again(self):
+        asked = []
+        svc = tr.Service("p", lambda _: asked.append(1) or {"AccessKeyId": "a", "SecretAccessKey": "b"})
+        closes = []
+        with mock.patch.object(tr, "Connection", lambda creds, on_result, on_close: closes.append(on_close)):
+            for why, reads in ((None, 1), (tr.NETWORK, 1), (tr.LOGIN, 1), (None, 2)):  # 로그인이 거절된 다음에만 다시 읽는다
+                svc.connect(None, lambda why: None)
+                self.assertEqual(len(asked), reads)
+                closes[-1](why)
+        with mock.patch.object(tr, "Connection", side_effect=tr.AwsError(tr.LOGIN)):
+            self.assertRaises(tr.AwsError, svc.connect, None, None)
+        self.assertIsNone(svc.creds)
+
+
+class BarePunctuation(unittest.TestCase):  # T5-7: 마침표만 있는 줄
+    @staticmethod
+    def item(t, c, stable=True):
+        return {"StartTime": t, "EndTime": t + 0.3, "Content": c, "Type": "punctuation" if c in ".?" else "pronunciation", "Stable": stable}
+
+    def lines(self, late, cls=tr.Lines):
+        """3초 규칙으로 앞말을 먼저 완성한 뒤 late가 온다."""
+        x = cls()
+        send = lambda items, final: x.update({"ResultId": "a", "IsPartial": not final, "Alternatives": [{"Items": items}]}, 0.0)
+        send([self.item(0, "가")], False)
+        x.tick(3.0)
+        self.assertEqual([t for _, _, t in x.take()], ["가"])
+        send([self.item(0, "가"), *late], True)
+        return x, x.take()
+
+    def test_late_punctuation_makes_no_line_and_no_word_is_lost(self):
+        self.assertEqual(self.lines([self.item(0.3, ".")])[1], [])
+        x, out = self.lines([self.item(0.3, "."), self.item(0.9, "나"), self.item(1.2, "?")])
+        self.assertEqual(out, [(0.9, 1.5, "나?")])
+        x.update({"ResultId": "a", "IsPartial": False, "Alternatives": [{"Items": [self.item(0, "가"), self.item(0.3, "?"), self.item(0.9, "나"), self.item(1.2, "?")]}]}, 0.0)
+        self.assertEqual((x.take(), len(x.revised)), ([], 0))  # 내지 않은 마침표가 바뀐 것은 고친 줄로 세지 않는다
+        x.update({"ResultId": "a", "IsPartial": False, "Alternatives": [{"Items": [self.item(0, "가"), self.item(0.3, "?"), self.item(0.9, "다"), self.item(1.2, "?")]}]}, 0.0)
+        self.assertEqual(x.revised, {2})
+
+    def test_measured_records_keep_the_old_rule(self):
+        self.assertEqual([t for _, _, t in self.lines([self.item(0.3, ".")], type("Old", (tr.Lines,), {"bare_punct": True}))[1]], ["."])
+
+
+class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC 안의 시험 서버로 실제 연결 코드를 그대로 지난다
+    def setUp(self):
+        super().setUp()
+        for name, value in (("SILENT_S", 0.6), ("presign", tr.presign), ("ssl", tr.ssl)):
+            p = mock.patch.object(tr, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def play(self, kind, sec, talk_s=2.0, piece=0.5):
+        """합성 소리를 5배 빠르기로 넣는다. 반환: (App, 재생, 멈춤 안내가 나온 때의 소리 위치)."""
+        voice_review.use_fake_aws(voice_review.fake_aws(kind, talk_s))
+        app = self.app(transcribe_service=tr.Service("p", lambda _: {"AccessKeyId": "a", "SecretAccessKey": "b"}))
+        s, at = app.start(), None
+        for i in range(int(sec / piece)):
+            s.feed(silence(piece), (i + 1) * piece)
+            time.sleep(piece / 5)
+            if at is None and any(e["type"] == "stt_stop" for e in s.events):
+                at = (i + 1) * piece
+        return app, s, at
+
+    def test_no_answer_stops_saves_and_plays_again(self):
+        for kind in ("aws-silent", "aws-stuck"):
+            app, s, at = self.play(kind, 8)
+            self.assertIsNotNone(at, kind)
+            self.assertLess(at, 2 + (0.6 + 0.6) * 5, kind)
+            t0 = time.monotonic()
+            stats = app._close(s)["stt"]
+            self.assertLess(time.monotonic() - t0, 3, kind)
+            self.assertEqual(self.notes(s), [tr.guide(tr.STALLED)], kind)  # 다시 연결하지 않고 한 번만 알린다
+            self.assertEqual((stats["error"], stats["reconnects"], stats["gaps"]), (tr.STALLED, 0, [[1.5, 8.0]]), kind)
+            self.assertTrue(list((self.dir / "out").glob("live-summary-*.json")), kind)
+            app._close(app.start())
+
+    def test_silence_and_music_do_not_stop(self):  # 말이 없어도 AWS는 빈 결과로 답한다
+        app, s, at = self.play("aws-quiet", 12)
+        stats = app._close(s)["stt"]
+        self.assertEqual((at, stats["error"], stats["gaps"], self.notes(s)), (None, "없음", [], []))
+
+    def test_healthy_tls_connection_is_never_cut(self):  # R2-1: 보내기와 받기가 겹쳐도 끊기지 않는다
+        port, end, cut = voice_review.fake_aws("aws-quiet", 0), time.monotonic() + 4, []
+        voice_review.use_fake_aws(port)
+
+        def one():
+            why = []
+            conn = tr.Connection({}, lambda r: None, why.append)
+            try:
+                while time.monotonic() < end and not why:
+                    conn.send(silence(0.5))
+                    time.sleep(0.05)
+            except tr.AwsError as e:
+                why.append(e.kind)
+            cut.extend(why[:1])
+            conn.abort()
+        threads = [threading.Thread(target=one) for _ in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(cut, [])
+
+    def test_no_sound_to_send_is_not_a_stall(self):  # R2-2: 화면이 멈춰 소리를 못 보낸 것은 AWS가 답하지 않은 것이 아니다
+        voice_review.use_fake_aws(voice_review.fake_aws("aws-quiet", 0))
+        why = []
+        conn = tr.Connection({}, lambda r: None, why.append)
+        for _ in range(2):
+            conn.send(silence(0.5))
+            time.sleep(1.5)
+        self.assertEqual(why, [])
+        conn.abort()
+
+    def test_no_answer_to_the_end_signal_is_a_gap(self):  # 멈춘 직후 파일이 끝나거나 ⏹를 누른 때
+        for kind in ("aws-silent", "aws-stuck"):
+            app, s, at = self.play(kind, 2.5)
+            stats = app._close(s)["stt"]
+            self.assertEqual((at, stats["gaps"]), (None, [[1.5, 2.5]]), kind)
+
+    def test_blocked_send_gives_up(self):
+        voice_review.use_fake_aws(voice_review.fake_aws("aws-stuck", 0))
+        why, done = [], threading.Event()
+        conn = tr.Connection({}, lambda r: None, lambda k: (why.append(k), done.set()))
+        t0 = time.monotonic()
+        with self.assertRaises(tr.AwsError):
+            conn.send(b"\0" * 20_000_000)
+        self.assertTrue(done.wait(3))
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual(why, [tr.STALLED])
+
+    def test_slow_connect_is_given_up_and_thrown_away(self):
+        go, conn = threading.Event(), mock.Mock()
+        svc = tr.MockService()
+        svc.connect = lambda *a: go.wait(5) and conn
+        with mock.patch.object(tr, "CONNECT_S", 0.1):
+            s = self.session(svc)
+            self.feed(s, 1)
+            t0 = time.monotonic()
+            s.finish()
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertEqual(self.notes(s), [tr.guide(tr.NETWORK)])
+        go.set()
+        self.wait(lambda: conn.abort.call_count == 2)
+
+
+class Sockets(unittest.TestCase):  # P16: 끝난 연결은 서버를 켜 둔 채로도 바로 정리된다
+    def test_finished_and_aborted_connections_release_the_socket(self):
+        srv = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(srv.close)
+
+        def serve(server_closes):
+            c, _ = srv.accept()
+            c.recv(4096)
+            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            c.recv(4096)
+            if server_closes:
+                c.sendall(b"\x88\x00")
+            while c.recv(4096):
+                pass
+            c.close()
+        tls = mock.Mock(**{"wrap_socket.side_effect": lambda raw, server_hostname: raw})
+        for server_closes, end in ((True, "finish"), (False, "abort")):
+            t = threading.Thread(target=serve, args=(server_closes,), daemon=True)
+            t.start()
+            closed = threading.Event()
+            with mock.patch.object(tr, "presign", lambda *a: (f"127.0.0.1:{srv.getsockname()[1]}", "/")), \
+                    mock.patch.object(tr.ssl, "create_default_context", lambda: tls):
+                conn = tr.Connection({}, None, lambda why: closed.set())
+            getattr(conn, end)()
+            self.assertTrue(closed.wait(5), end)
+            self.assertEqual(conn.ws.sock.fileno(), -1, end)  # 운영체제가 소켓을 돌려받았다
+            t.join(5)
+            self.assertFalse(t.is_alive(), end)
 
 
 class Protocol(unittest.TestCase):
