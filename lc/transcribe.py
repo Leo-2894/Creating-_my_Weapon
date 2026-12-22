@@ -25,13 +25,20 @@ REGION = "ap-northeast-2"
 SR, PIECE = 16000, 3200  # 16kHz 16비트 단일 채널, 0.1초 조각
 LINE_S = 3.0
 ENDERS = (".", "?", "!")
-LOGIN, DENIED, NETWORK = "로그인 만료", "권한 없음", "인터넷 끊김"
+LOGIN, DENIED, NETWORK, STALLED = "로그인 만료", "권한 없음", "인터넷 끊김", "AWS 응답 없음"
+# AWS는 말이 없어도 받은 소리에 빈 결과로 답한다(무음 8초에 100개). 그래서 아무 답도 없는 것이 곧 멈춤이고, 무음이나 음악과 헷갈리지 않는다.
+# 정상일 때 답 사이의 가장 긴 간격은 1.1초였다(합성 음성과 무음 127초). SILENT_S 동안 답이 없으면(보내기가 막힌 때도) 다시 연결하지 않고 멈춘다.
+SILENT_S = 5.0
+# 연결 한 번에 쓰는 최대 시간(실측 0.2~1.5초). 자막 없이 소리만 나오는 시간은 보통 SILENT_S,
+# 가장 길어도 첫 연결 실패 + 다시 연결 + 답 없음 = 5 + 5 + 5 = 15초(여기에 화면이 알아채는 1초 안팎)이다.
+CONNECT_S = 5.0
 NO_PROFILE = "로그인 프로필 없음"
 LOGIN_HOW = "PowerShell에서 aws login --profile <프로필 이름> 을 실행해 로그인"
 # 종류 → (이유, 할 일)
 MESSAGES = {LOGIN: ("AWS 로그인이 만료됐거나 로그인 정보가 없습니다", f"{LOGIN_HOW}한 뒤 ▶를 누르세요"),
             DENIED: ("이 AWS 로그인으로는 Transcribe를 쓸 권한이 없습니다", "AWS 계정 관리자에게 Transcribe 권한을 받은 뒤 ▶를 누르세요"),
             NETWORK: ("AWS와의 연결이 끊겼습니다", "인터넷 연결을 확인한 뒤 ▶를 누르세요"),
+            STALLED: ("AWS에서 답이 오지 않습니다", "인터넷 연결을 확인한 뒤 ▶를 누르세요"),
             NO_PROFILE: ("AWS 로그인 프로필을 정하지 않고 서버를 켰습니다", f"{LOGIN_HOW}한 뒤, 서버를 끄고 --aws-profile <프로필 이름> 을 붙여 다시 켜세요"),
             LIMIT: ("오늘 쓸 수 있는 금액 한도에 닿았습니다", "내일 다시 재생하거나, 서버를 끄고 --aws-daily-limit을 늘려 다시 켜세요"),
             BROKEN: ("금액 기록 파일을 읽지 못했습니다", "서버를 끄고 금액 기록 파일(--aws-usage-file)을 확인한 뒤 다시 켜세요"),
@@ -130,7 +137,7 @@ class HandshakeError(Exception):
 
 
 class WebSocket:
-    def __init__(self, host, path, timeout=10.0):
+    def __init__(self, host, path, timeout=CONNECT_S):
         name, port = host.rsplit(":", 1)
         raw = socket.create_connection((name, int(port)), timeout)
         self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=name)
@@ -151,7 +158,8 @@ class WebSocket:
             body = self.f.read(min(int(heads.get("content-length", 0) or 0), 4096))
             self.sock.close()
             raise HandshakeError(status, body.decode("utf-8", "replace"))
-        self.sock.settimeout(None)
+        self.dead = False
+        self.sock.settimeout(SILENT_S)  # 받기와 보내기 모두. 넘기면 TimeoutError
 
     def send(self, data, op=2):
         mask = os.urandom(4)
@@ -160,7 +168,11 @@ class WebSocket:
                                      else bytes([0x80 | 127]) + struct.pack(">Q", n))
         body = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
         with self.wlock:
-            self.sock.sendall(head + mask + body)
+            try:
+                self.sock.sendall(head + mask + body)
+            except TimeoutError:
+                self.dead = True
+                raise
 
     def recv(self):
         """다음 메시지 (op, 내용). 서버가 닫으면 (8, b'')."""
@@ -192,9 +204,13 @@ class WebSocket:
                 return op, b"".join(parts)
 
     def close(self):
-        """닫는다고 알리고 끊는다. 받는 스레드가 깨어나 release()로 소켓을 놓아준다."""
+        """닫는다고 알리고 끊는다. 받는 스레드가 깨어나 release()로 소켓을 놓아준다. 답이 없는 연결(dead)에는 알리지 않는다: 또 막힌다."""
         try:
-            self.send(b"", 8)
+            if not self.dead:
+                self.send(b"", 8)
+        except OSError:
+            pass
+        try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
@@ -239,8 +255,8 @@ class Connection:
         for i in range(0, len(pcm), PIECE):
             try:
                 self.ws.send(encode_event(pcm[i:i + PIECE]))
-            except OSError:
-                raise AwsError(NETWORK, i / 2 / SR) from None
+            except OSError as e:
+                raise AwsError(STALLED if isinstance(e, TimeoutError) else NETWORK, i / 2 / SR) from None
 
     def finish(self):
         """보낼 음성이 끝났다. AWS가 남은 결과를 확정해 보내고 닫는다."""
@@ -268,6 +284,8 @@ class Connection:
                 if heads.get(":event-type") == "TranscriptEvent":
                     for r in json.loads(body)["Transcript"]["Results"]:
                         self.on_result(r)
+        except TimeoutError:
+            self.ws.dead, why = True, STALLED
         except Exception:  # 어떤 오류든 끊긴 것으로 알린다: 받는 스레드가 말없이 끝나면 자막만 멈춘다
             why = None if self.ending else NETWORK
         else:
@@ -366,9 +384,9 @@ class Lines:
         with self.lock:
             return [(it["StartTime"], it["EndTime"]) for c in self.results.values() for it in c["items"][c["done"]:]]
 
-    def last_end(self):
+    def last_end(self, before=float("inf")):
         with self.lock:
-            return max((it["EndTime"] for c in self.results.values() for it in c["items"][:c["done"]]), default=None)
+            return max((it["EndTime"] for c in self.results.values() for it in c["items"][:c["done"]] if it["StartTime"] < before), default=None)
 
     def _stable_end(self, cur):
         k = cur["done"]
@@ -407,7 +425,7 @@ class Engine:
         self.service, self.usage = service, usage
         self.label, self.device = service.label, service.place
         self.lines, self.q, self.lock = Lines(), collections.deque(), threading.RLock()
-        self.conn, self.closing, self.pos, self.sent_s, self.reconnects = None, [], 0.0, 0.0, 0
+        self.conn, self.closing, self.pos, self.sent_s, self.reconnects = None, {}, 0.0, 0.0, 0  # closing: 끝 신호를 보낸 연결 → (시작, 끝)
         self.error, self.gaps, self.notices, self.lost, self.opened = "", [], [], None, 0.0  # lost: 끊긴 이유, opened: 지금 연결이 시작된 시각
 
     def reset(self):
@@ -424,9 +442,9 @@ class Engine:
         """일시정지: 연결을 닫는다. 멈춘 동안에는 보내지 않는다."""
         with self.lock:
             if self.conn:
-                self.closing.append(self.conn)
-                self.conn.finish()
-                self.conn = None
+                conn, self.conn = self.conn, None
+                self.closing[conn] = self.opened, self.q[0][0] if self.q else self.pos
+                conn.finish()
 
     def _gap(self, s, e):
         if e - s > 1e-6:
@@ -435,10 +453,10 @@ class Engine:
             else:
                 self.gaps.append([s, e])
 
-    def _lost_gap(self, at):
+    def _lost_gap(self, at, opened=None):
         """끊긴 연결에서 받은 말을 모두 내고, 그 뒤(받은 말이 없으면 연결 시작)부터 at까지를 빠진 구간으로 남긴다."""
         self.lines.flush()
-        self._gap(max(self.lines.last_end() or 0.0, self.opened), at)
+        self._gap(max(self.lines.last_end(at) or 0.0, self.opened if opened is None else opened), at)
 
     def _stop(self, kind, at):
         """받아쓰기를 멈춘다. 연결도 닫고, 이 뒤에 오는 연결 종료는 무시한다. 보낸 음성의 남은 자막은 받는다."""
@@ -452,8 +470,9 @@ class Engine:
 
     def _closed(self, conn, why):  # 받는 스레드에서 불린다
         with self.lock:
-            if conn in self.closing:
-                self.closing.remove(conn)
+            span = self.closing.pop(conn, None)
+            if span and why == STALLED:  # 끝 신호에도 답이 없었다: 마지막 말을 못 받았다
+                self._lost_gap(span[1], span[0])
             if conn is not self.conn:
                 return
             self.conn = None
@@ -461,10 +480,32 @@ class Engine:
                 self.lost = why
 
     def _open(self, at):
-        conn = None
+        """CONNECT_S 안에 연결한다. 주소 찾기처럼 시간 제한을 걸 수 없는 단계가 있어 따로 돌리고, 늦게 된 연결은 버린다."""
+        conn = error = None
+        done, late, lock = threading.Event(), False, threading.Lock()
+
         def on_close(why):
-            self._closed(conn, why)
-        conn = self.service.connect(lambda r: self.lines.update(r, at), on_close)
+            if not late:
+                self._closed(conn, why)
+
+        def run():
+            nonlocal conn, error
+            try:
+                conn = self.service.connect(lambda r: self.lines.update(r, at), on_close)
+            except Exception as e:
+                error = e
+            with lock:
+                done.set()
+                if late and conn:
+                    conn.abort()
+        threading.Thread(target=run, daemon=True).start()
+        done.wait(CONNECT_S)
+        with lock:
+            late = not done.is_set()
+        if late:
+            raise AwsError(NETWORK)
+        if error:
+            raise error
         return conn
 
     def pump(self, now):
@@ -540,8 +581,10 @@ class Engine:
         while self.closing and time.monotonic() - t0 < wait:
             time.sleep(0.05)
         with self.lock:
-            for c in self.closing:
-                c.abort()
+            left, self.closing = self.closing, {}
+        for c, (opened, end) in left.items():  # 끝 신호에 답이 없는 연결
+            c.abort()
+            self._lost_gap(end, opened)
         self.lines.flush()
         self.usage.flush()
 

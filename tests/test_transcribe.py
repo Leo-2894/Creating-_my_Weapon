@@ -19,6 +19,9 @@ from lc.bench import SyncExecutor
 from lc.runner import load
 from test_live import feed_all, tone_pcm
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import voice_review  # noqa: E402
+
 RATE = 0.0001667
 
 
@@ -602,6 +605,76 @@ class BarePunctuation(unittest.TestCase):  # T5-7: 마침표만 있는 줄
 
     def test_measured_records_keep_the_old_rule(self):
         self.assertEqual([t for _, _, t in self.lines([self.item(0.3, ".")], type("Old", (tr.Lines,), {"bare_punct": True}))[1]], ["."])
+
+
+class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC 안의 시험 서버로 실제 연결 코드를 그대로 지난다
+    def setUp(self):
+        super().setUp()
+        for name, value in (("SILENT_S", 0.6), ("presign", tr.presign), ("ssl", tr.ssl)):
+            p = mock.patch.object(tr, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def play(self, kind, sec, talk_s=2.0, piece=0.5):
+        """합성 소리를 5배 빠르기로 넣는다. 반환: (App, 재생, 멈춤 안내가 나온 때의 소리 위치)."""
+        voice_review.use_fake_aws(voice_review.fake_aws(kind, talk_s))
+        app = self.app(transcribe_service=tr.Service("p", lambda _: {"AccessKeyId": "a", "SecretAccessKey": "b"}))
+        s, at = app.start(), None
+        for i in range(int(sec / piece)):
+            s.feed(silence(piece), (i + 1) * piece)
+            time.sleep(piece / 5)
+            if at is None and any(e["type"] == "stt_stop" for e in s.events):
+                at = (i + 1) * piece
+        return app, s, at
+
+    def test_no_answer_stops_saves_and_plays_again(self):
+        for kind in ("aws-silent", "aws-stuck"):
+            app, s, at = self.play(kind, 8)
+            self.assertIsNotNone(at, kind)
+            self.assertLess(at, 2 + (0.6 + 0.6) * 5, kind)
+            t0 = time.monotonic()
+            stats = app._close(s)["stt"]
+            self.assertLess(time.monotonic() - t0, 3, kind)
+            self.assertEqual(self.notes(s), [tr.guide(tr.STALLED)], kind)  # 다시 연결하지 않고 한 번만 알린다
+            self.assertEqual((stats["error"], stats["reconnects"], stats["gaps"]), (tr.STALLED, 0, [[1.5, 8.0]]), kind)
+            self.assertTrue(list((self.dir / "out").glob("live-summary-*.json")), kind)
+            app._close(app.start())
+
+    def test_silence_and_music_do_not_stop(self):  # 말이 없어도 AWS는 빈 결과로 답한다
+        app, s, at = self.play("aws-quiet", 12)
+        stats = app._close(s)["stt"]
+        self.assertEqual((at, stats["error"], stats["gaps"], self.notes(s)), (None, "없음", [], []))
+
+    def test_no_answer_to_the_end_signal_is_a_gap(self):  # 멈춘 직후 파일이 끝나거나 ⏹를 누른 때
+        for kind in ("aws-silent", "aws-stuck"):
+            app, s, at = self.play(kind, 2.5)
+            stats = app._close(s)["stt"]
+            self.assertEqual((at, stats["gaps"]), (None, [[1.5, 2.5]]), kind)
+
+    def test_blocked_send_gives_up(self):
+        voice_review.use_fake_aws(voice_review.fake_aws("aws-stuck", 0))
+        why, done = [], threading.Event()
+        conn = tr.Connection({}, lambda r: None, lambda k: (why.append(k), done.set()))
+        t0 = time.monotonic()
+        with self.assertRaises(tr.AwsError):
+            conn.send(b"\0" * 20_000_000)
+        self.assertTrue(done.wait(3))
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual(why, [tr.STALLED])
+
+    def test_slow_connect_is_given_up_and_thrown_away(self):
+        go, conn = threading.Event(), mock.Mock()
+        svc = tr.MockService()
+        svc.connect = lambda *a: go.wait(5) and conn
+        with mock.patch.object(tr, "CONNECT_S", 0.1):
+            s = self.session(svc)
+            self.feed(s, 1)
+            t0 = time.monotonic()
+            s.finish()
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertEqual(self.notes(s), [tr.guide(tr.NETWORK)])
+        go.set()
+        self.wait(lambda: conn.abort.call_count == 2)
 
 
 class Sockets(unittest.TestCase):  # P16: 끝난 연결은 서버를 켜 둔 채로도 바로 정리된다

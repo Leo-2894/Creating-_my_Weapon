@@ -16,9 +16,11 @@ import io
 import json
 import re
 import shutil
+import socket
 import sys
 import threading
 import time
+import types
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,7 +32,7 @@ from lc.bench import pct, write_csv  # noqa: E402
 from lc.compare import edit_distance, normalize  # noqa: E402
 from lc.model_client import ERROR, CallResult, OllamaClient  # noqa: E402
 
-FAULTS = ("ai-down", "ai-502", "ai-hang", "aws-login", "aws-badkey", "aws-net", "aws-drop", "aws-limit")
+FAULTS = ("ai-down", "ai-502", "ai-hang", "aws-login", "aws-badkey", "aws-net", "aws-drop", "aws-silent", "aws-stuck", "aws-quiet", "aws-limit")
 PRICE_IDS, ROUNDS = ("1", "3", "7"), 5  # 가격을 묻는 질문. 3번은 1번에 이어지는 질문이라 한 재생 안에서 1, 3, 7 순서로 묻는다
 
 HARNESS = r"""
@@ -147,6 +149,64 @@ def fake_ollama(kind):
     return f"http://127.0.0.1:{srv.server_address[1]}"
 
 
+def fake_aws(kind, talk_s=10.0):
+    """이 PC 안의 시험용 AWS(암호화 없음). 실제 AWS처럼 소리 조각마다 답한다. 반환: 포트.
+    talk_s초까지는 0.4초마다 단어 하나를 들은 것으로 치고, 그 뒤에는 오류 없이
+    aws-silent: 받기만 하고 답하지 않는다 / aws-stuck: 받지도 답하지도 않는다 / aws-quiet: 말이 없을 때처럼 빈 결과만 보낸다."""
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen()
+
+    def talk(c):
+        f, t = c.makefile("rb"), 0.0
+        while f.readline().strip():
+            pass
+        c.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+
+        def frame(op, data):
+            c.sendall(bytes([0x80 | op]) + (bytes([len(data)]) if len(data) < 126 else b"\x7e" + len(data).to_bytes(2, "big")) + data)
+        while True:
+            h = f.read(2)
+            n = h[1] & 0x7F
+            n = int.from_bytes(f.read(2), "big") if n == 126 else n
+            mask, data = f.read(4), f.read(n)
+            if h[0] & 15 != 2:
+                return c.close()
+            pcm = transcribe.decode_event(bytes(b ^ mask[i % 4] for i, b in enumerate(data)))[1]
+            t += len(pcm) / 2 / transcribe.SR
+            if kind != "aws-quiet" and t > talk_s:
+                if kind == "aws-stuck":
+                    return threading.Event().wait()
+                continue
+            words = [{"StartTime": i * 0.4, "EndTime": i * 0.4 + 0.3, "Content": f"모의{i + 1}", "Type": "pronunciation", "Stable": True} for i in range(int(min(t, talk_s) / 0.4))]
+            results = [{"ResultId": "r", "IsPartial": bool(pcm), "Alternatives": [{"Items": words}]}] if words and (t <= talk_s or not pcm) else []
+            frame(2, transcribe.encode_event(json.dumps({"Transcript": {"Results": results}}).encode(), {":message-type": "event", ":event-type": "TranscriptEvent"}))
+            if not pcm:
+                frame(8, b"")
+
+    def one(c):
+        try:
+            talk(c)
+        except (OSError, IndexError):  # 상대가 끊었다
+            c.close()
+
+    def accept():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=one, args=(c,), daemon=True).start()
+    threading.Thread(target=accept, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+def use_fake_aws(port):
+    transcribe.presign = lambda *a, **k: (f"127.0.0.1:{port}", "/")
+    transcribe.ssl = types.SimpleNamespace(create_default_context=lambda: types.SimpleNamespace(wrap_socket=lambda raw, server_hostname: raw))
+
+
 def set_fault(kind, home, rest):
     """실제 인터넷과 사용자 프로그램은 건드리지 않고 오류 상황을 만든다. 금액은 늘 임시 파일에 센다."""
     ledger = home / "fault" / f"usage-{kind}.json"
@@ -165,6 +225,9 @@ def set_fault(kind, home, rest):
     elif kind == "aws-net":  # 없는 주소
         sign = transcribe.presign
         transcribe.presign = lambda *a, **k: ("transcribe.invalid:8443", sign(*a, **k)[1])
+        make = lambda profile: real(profile, lambda p: fake)
+    elif kind in ("aws-silent", "aws-stuck", "aws-quiet"):
+        use_fake_aws(fake_aws(kind))
         make = lambda profile: real(profile, lambda p: fake)
     elif kind == "aws-drop":  # 10초 뒤 끊기고, 다시 연결해 5초 뒤 또 끊긴다
         make = lambda profile: transcribe.MockService(drops=[(10, transcribe.NETWORK), (5, transcribe.NETWORK)])
