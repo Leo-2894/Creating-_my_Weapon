@@ -1,0 +1,147 @@
+{
+  "mode": "real",
+  "source": "합성",
+  "segment_s": 101.9,
+  "sentences": 24,
+  "reference": {
+    "given": true,
+    "words_given": true,
+    "window_s": [
+      0.0,
+      101.9
+    ],
+    "words_sha256_16": "f18e57f158c7bac5"
+  },
+  "rows": [
+    {
+      "source": "합성",
+      "method": "Whisper 2초",
+      "run": 1,
+      "cer": 0.135,
+      "cer_raw": 0.1377,
+      "word_hits": 19,
+      "word_total": 21,
+      "line_p50_ms": 1181.1,
+      "line_p95_ms": 2013.2,
+      "first_p50_ms": 384.7,
+      "first_p95_ms": 1491.2,
+      "sentences": 24,
+      "sentence_missed": 0,
+      "gaps": 0,
+      "gap_s": 0,
+      "sent_s": 0.0,
+      "usd": 0.0,
+      "revised_lines": 0,
+      "rule_warn_lines": 9,
+      "rule_hits": 12,
+      "rule_criteria": 7,
+      "rule_added": 0,
+      "rule_added_wrong": 0,
+      "added": []
+    },
+    {
+      "source": "합성",
+      "method": "Whisper 3초(1초 겹침)",
+      "run": 1,
+      "cer": 0.0386,
+      "cer_raw": 0.0413,
+      "word_hits": 18,
+      "word_total": 21,
+      "line_p50_ms": 1344.5,
+      "line_p95_ms": "누락 포함 산출 불가(inf)",
+      "first_p50_ms": 660.5,
+      "first_p95_ms": 1473.4,
+      "sentences": 24,
+      "sentence_missed": 2,
+      "gaps": 0,
+      "gap_s": 0,
+      "sent_s": 0.0,
+      "usd": 0.0,
+      "revised_lines": 0,
+      "rule_warn_lines": 9,
+      "rule_hits": 11,
+      "rule_criteria": 7,
+      "rule_added": 0,
+      "rule_added_wrong": 0,
+      "added": []
+    },
+    {
+      "source": "합성",
+      "method": "Transcribe",
+      "run": 1,
+      "cer": 0.0193,
+      "cer_raw": 0.022,
+      "word_hits": 17,
+      "word_total": 21,
+      "line_p50_ms": 840.8,
+      "line_p95_ms": 1060.8,
+      "first_p50_ms": 1440.8,
+      "first_p95_ms": 1660.7,
+      "sentences": 24,
+      "sentence_missed": 0,
+      "gaps": 0,
+      "gap_s": 0,
+      "sent_s": 101.9,
+      "usd": 0.017,
+      "revised_lines": 0,
+      "rule_warn_lines": 11,
+      "rule_hits": 12,
+      "rule_criteria": 7,
+      "rule_added": 1,
+      "rule_added_wrong": 0,
+      "added": [
+        {
+          "line": 15,
+          "criterion_id": "C03",
+          "right": true
+        }
+      ]
+    },
+    {
+      "source": "합성",
+      "method": "Transcribe",
+      "run": 2,
+      "cer": 0.0193,
+      "cer_raw": 0.022,
+      "word_hits": 17,
+      "word_total": 21,
+      "line_p50_ms": 840.7,
+      "line_p95_ms": 1061.1,
+      "first_p50_ms": 1412.7,
+      "first_p95_ms": 1661.0,
+      "sentences": 24,
+      "sentence_missed": 0,
+      "gaps": 0,
+      "gap_s": 0,
+      "sent_s": 101.9,
+      "usd": 0.017,
+      "revised_lines": 0,
+      "rule_warn_lines": 11,
+      "rule_hits": 12,
+      "rule_criteria": 7,
+      "rule_added": 1,
+      "rule_added_wrong": 0,
+      "added": [
+        {
+          "line": 15,
+          "criterion_id": "C03",
+          "right": true
+        }
+      ]
+    }
+  ],
+  "verdict": {
+    "checks": {
+      "틀린 글자 비율이 더 좋은 Whisper 이하": true,
+      "맞힌 중요 단어가 더 좋은 Whisper 이상": false,
+      "완성된 줄 p95가 3초 안": true,
+      "빠진 구간 없음": true
+    },
+    "recommend": false,
+    "note": "기준을 넘어도 기본값을 자동으로 바꾸지 않는다. 사용자가 정한다."
+  },
+  "aws_sent_s_this_task": 211.8,
+  "ollama_calls": 0,
+  "number_rule": "채점 전에 정답과 자막의 숫자 표기를 같은 규칙(lc/stt_vs.py numbers)으로 맞춘다. cer_raw는 맞추기 전 값",
+  "note": "같은 소리 1건을 방식마다 실제 시간 속도로 돌렸다. 자막 원문은 작업 폴더에만 있다."
+}
