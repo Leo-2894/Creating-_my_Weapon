@@ -13,8 +13,9 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from lc import context, display, live, transcribe as tr, usage
+from lc import context, display, export, live, transcribe as tr, usage
 from lc.bench import SyncExecutor
+from lc.runner import load
 from test_live import feed_all, tone_pcm
 
 RATE = 0.0001667
@@ -115,6 +116,87 @@ class LineRules(Base):  # T-2
         self.assertEqual(lines.take(), [(10.8, 11.1, "라")])
         self.assertEqual(len(lines.revised), 1)
         self.assertEqual(lines.partial(), "")
+
+
+class JoinedRules(Base):  # T-1, T-10: 두 줄에 걸친 규칙 표현(LC-17). 두 음성 인식 방식이 같은 길을 지난다
+    def run_lines(self, lines, engine=None):
+        """[(시작, 끝, 글)]을 완성된 줄로 넣는다. 반환: (세션, [(줄, 기준, 걸린 단어, 이어진 표현)])."""
+        eng = engine or tr.Engine(tr.MockService(), self.usage())
+        s = live.Session(eng, context.MockContextClient(), self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
+                         criteria=load("criteria.json")["criteria"], judge_client=self.judge)
+        s.warner.on = True
+        for a, b, x in lines:
+            s._add_line(a, b, x, b)
+        self.addCleanup(s.finish)
+        return s, [(w["line_id"], w["criteria"], w["words"], w.get("joined", [])) for w in s.warner.warns if w["kind"] == live.RULE]
+
+    def setUp(self):
+        super().setUp()
+        self.asked = asked = []
+
+        class Judge(live.MockLiveJudge):
+            def complete(self, prompt, utterance):
+                asked.append(utterance["text"])
+                return super().complete(prompt, utterance)
+        self.judge = Judge(load("criteria.json")["criteria"])
+
+    def tearDown(self):
+        self.doCleanups()  # 세션이 연 파일을 닫은 뒤 폴더를 지운다
+        super().tearDown()
+
+    SPLIT = [(0.0, 2.0, "이 크림은 자외선"), (2.2, 4.0, "차단 기능이 있어요"), (4.0, 5.0, "감사합니다")]
+
+    def test_split_expression_warns_once_on_the_later_line_for_both_engines(self):
+        for engine in (live.MockLiveEngine(), None):
+            s, warns = self.run_lines(self.SPLIT, engine)
+            self.assertEqual(warns, [(2, ["C03"], ["자외선 차단"], ["자외선 차단"])])
+            ev = [e for e in s.events if e["type"] == "warn" and e["kind"] == live.RULE]
+            self.assertEqual(len(ev), 1)
+            self.assertIn("앞줄과 이어진 표현: 자외선 차단", ev[0]["view"])
+            self.assertNotIn("걸린 단어", ev[0]["view"])
+            self.assertEqual(s.warner.warns[ev[0]["wid"] - 1]["line_end"], 4.0)  # 지연은 이번 줄의 말 끝부터
+            table = export.rows(s.lines, s.warner.warns, [], s.warner.names, lambda t: t, dict.fromkeys(("stt", "judge", "context"), ""), "없음")
+            self.assertEqual([r[6] for r in table], ["", "자외선 차단", ""])  # 추출 파일에도 이번 줄에 남는다
+            s.end()
+            self.assertEqual(s.finish()["warnings"]["rule"]["count"], 1)
+
+    def test_expression_inside_one_line_is_not_repeated(self):
+        _, warns = self.run_lines([(0, 2, "자외선 차단"), (2, 4, "제품이에요"), (4, 6, "자외선 차단"), (6, 8, "자외선 차단")])
+        self.assertEqual(warns, [(i, ["C03"], ["자외선 차단"], []) for i in (1, 3, 4)])
+
+    def test_both_lines_warn_by_themselves_and_join_into_one_warning(self):
+        s, warns = self.run_lines([(0, 2, "치료 말고 자외선"), (2, 4, "차단 레이저")])
+        self.assertEqual(warns, [(1, ["C01"], ["치료"], []), (2, ["C03", "C04"], ["레이저", "자외선 차단"], ["자외선 차단"])])
+        view = [e["view"] for e in s.events if e["type"] == "warn" and e["kind"] == live.RULE][-1]
+        self.assertIn("걸린 단어: 레이저 · 앞줄과 이어진 표현: 자외선 차단", view)
+
+    def test_gap_boundary_is_one_second(self):
+        for gap, n in ((-0.5, 1), (0.0, 1), (1.0, 1), (1.01, 0)):
+            _, warns = self.run_lines([(0, 2, "자외선"), (2 + gap, 5, "차단")])
+            self.assertEqual(len(warns), n, gap)
+
+    def test_other_playback_and_three_lines_are_not_joined(self):
+        app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
+                       criteria=load("criteria.json")["criteria"])
+        app.start()._add_line(0.0, 0.5, "자외선", 0.5)
+        s = app.start()
+        s._add_line(0.6, 1.0, "차단", 1.0)
+        app._close(s)
+        self.assertEqual([w for w in s.warner.warns if w["kind"] == live.RULE], [])
+        self.assertEqual(self.run_lines([(0, 1, "자외"), (1, 2, "선"), (2, 3, "차단")])[1], [])
+
+    def test_only_joined_warnings_are_new(self):  # T-1
+        lines = [*self.SPLIT, (5, 6, "질병 치료"), (6, 7, "부작용이"), (7, 8, "전혀 없는 레이저")]
+        s, after = self.run_lines(lines)
+        asked, self.asked[:] = list(self.asked), []
+        with mock.patch.object(live.judge, "joined_hits", lambda *a: []):  # 버전 12의 규칙 검사
+            old, before = self.run_lines(lines)
+        self.assertEqual(asked, [x for _, _, x in lines])  # AI에는 지금처럼 한 줄씩 묻는다
+        self.assertEqual(asked, self.asked)
+        self.assertEqual(s.lines, old.lines)
+        own = [(i, [w for w in words if w not in j]) for i, _, words, j in after]
+        self.assertEqual([x for x in own if x[1]], [(i, words) for i, _, words, _ in before])
+        self.assertEqual([(i, j) for i, _, _, j in after if j], [(2, ["자외선 차단"]), (6, ["부작용이 전혀"])])
 
 
 class Pause(Base):  # T-3

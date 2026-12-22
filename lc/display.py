@@ -95,12 +95,15 @@ def criteria_text(ids, names):
     return ", ".join(f"{names.get(i, '기준')} ({i})" for i in ids)
 
 
-def warn_text(kind, line_id, ids=(), names=None, words=(), reason="", explanation=""):
+def warn_text(kind, line_id, ids=(), names=None, words=(), reason="", explanation="", joined=()):
     parts = [f"[{KINDS[kind]}] {line_id}번 자막" + (f" ({gap_reason(reason)})" if reason else "")]
     if ids:
         parts.append(criteria_text(ids, names or {}))
-    if words:
-        parts.append("걸린 단어: " + ", ".join(words))
+    own = [w for w in words if w not in joined]
+    if own:
+        parts.append("걸린 단어: " + ", ".join(own))
+    if joined:
+        parts.append("앞줄과 이어진 표현: " + ", ".join(joined))
     if explanation:
         parts.append(explanation)
     return " · ".join(parts)

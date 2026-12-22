@@ -33,7 +33,11 @@
       "usd": 0.0,
       "revised_lines": 0,
       "rule_warn_lines": 9,
-      "rule_hits": 12
+      "rule_hits": 12,
+      "rule_criteria": 7,
+      "rule_added": 0,
+      "rule_added_wrong": 0,
+      "added": []
     },
     {
       "source": "합성",
@@ -55,7 +59,11 @@
       "usd": 0.0,
       "revised_lines": 0,
       "rule_warn_lines": 9,
-      "rule_hits": 11
+      "rule_hits": 11,
+      "rule_criteria": 7,
+      "rule_added": 0,
+      "rule_added_wrong": 0,
+      "added": []
     },
     {
       "source": "합성",
@@ -76,8 +84,18 @@
       "sent_s": 101.9,
       "usd": 0.017,
       "revised_lines": 0,
-      "rule_warn_lines": 10,
-      "rule_hits": 11
+      "rule_warn_lines": 11,
+      "rule_hits": 12,
+      "rule_criteria": 7,
+      "rule_added": 1,
+      "rule_added_wrong": 0,
+      "added": [
+        {
+          "line": 15,
+          "criterion_id": "C03",
+          "right": true
+        }
+      ]
     },
     {
       "source": "합성",
@@ -98,8 +116,18 @@
       "sent_s": 101.9,
       "usd": 0.017,
       "revised_lines": 0,
-      "rule_warn_lines": 10,
-      "rule_hits": 11
+      "rule_warn_lines": 11,
+      "rule_hits": 12,
+      "rule_criteria": 7,
+      "rule_added": 1,
+      "rule_added_wrong": 0,
+      "added": [
+        {
+          "line": 15,
+          "criterion_id": "C03",
+          "right": true
+        }
+      ]
     }
   ],
   "verdict": {

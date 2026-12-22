@@ -4,6 +4,7 @@ import json
 from .model_client import OK
 
 VALID, INVALID, NOT_JUDGED = "유효", "판정 무효", "미판정"
+JOIN_GAP_S = 1.0  # 이보다 떨어진 두 줄은 규칙 검사에서 잇지 않는다
 
 
 def build_prompt(utterance, criteria):
@@ -55,3 +56,18 @@ def rule_hits(text, criteria):
     """규칙 대조(LC-17): [(기준 ID, 걸린 규칙 단어)]. 띄어쓰기는 무시한다. 부정·인용 문장도 걸린다(의도된 한계)."""
     flat = "".join(text.split())
     return [(c["id"], w) for c in criteria for w in c.get("rule_words", []) if "".join(w.split()) in flat]
+
+
+def joined_hits(prev, line, criteria):
+    """두 줄에 걸친 표현: 앞줄에서 시작해 이번 줄에서 끝나는 것만. 이번 줄이 스스로 걸린 것은 뺀다.
+    앞줄이 없거나 두 줄 사이가 1초를 넘으면 잇지 않는다. 세 줄 이상에 걸친 표현은 찾지 못한다."""
+    if not prev or line["start"] - prev["end"] > JOIN_GAP_S + 1e-6:
+        return []
+    a, b = "".join(prev["text"].split()), "".join(line["text"].split())
+    own, out = rule_hits(line["text"], criteria), []
+    for c in criteria:
+        for w in c.get("rule_words", []):
+            n = len("".join(w.split())) - 1
+            if n and (c["id"], w) not in own and "".join(w.split()) in a[-n:] + b[:n]:  # 경계 양쪽 n글자: 이 안에서 찾으면 반드시 두 줄에 걸친다
+                out.append((c["id"], w))
+    return out

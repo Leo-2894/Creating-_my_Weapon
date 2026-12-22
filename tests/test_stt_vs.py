@@ -29,6 +29,14 @@ class Scoring(unittest.TestCase):
         r = stt_vs.score(rec, [(1.0, 2.0, "가나")], "가나", (0, 5), ["가나"], [], 0.0001667)
         self.assertEqual((r["first_p95_ms"], r["line_p95_ms"], r["cer"], r["word_hits"], r["usd"]), (400.0, 1500.0, 0.0, 1, 0.0017))
 
+    def test_joined_warnings_are_counted_and_checked_against_the_script(self):
+        rec = {"subs": [{"start": a, "end": a + 1, "text": x, "confirmed_at": a + 1} for a, x in enumerate(("좋은 자외선", "차단 제품", "부작용이", "전혀 없어요"))],
+               "partials": [], "gaps": [], "sent_s": 0.0, "revised_lines": 0}
+        crit = [{"id": "C03", "rule_words": ["자외선 차단"]}, {"id": "C07", "rule_words": ["부작용이 전혀"]}]
+        r = stt_vs.score(rec, [(0.0, 4.0, "")], "좋은 자외선 차단 제품\n부작용이\n전혀 없어요", (0, 5), [], crit, 0.0)
+        self.assertEqual((r["rule_hits"], r["rule_criteria"], r["rule_added"], r["rule_added_wrong"]), (2, 2, 2, 1))
+        self.assertEqual(r["added"], [{"line": 2, "criterion_id": "C03", "right": True}, {"line": 4, "criterion_id": "C07", "right": False}])
+
     def test_verdict_needs_every_transcribe_run(self):
         w = {"method": stt_vs.METHODS["w2"], "cer": 0.1, "word_hits": 10}
         good = {"method": stt_vs.METHODS["aws"], "cer": 0.08, "word_hits": 11, "line_p95_ms": 2500.0, "gaps": 0}

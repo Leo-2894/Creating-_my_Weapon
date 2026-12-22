@@ -21,7 +21,8 @@ from .runner import UNKNOWN, load
 
 METHODS = {"w2": "Whisper 2초", "w3": "Whisper 3초(1초 겹침)", "aws": "Transcribe"}
 FIELDS = ["source", "method", "run", "cer", "cer_raw", "word_hits", "word_total", "line_p50_ms", "line_p95_ms", "first_p50_ms", "first_p95_ms",
-          "sentences", "sentence_missed", "gaps", "gap_s", "sent_s", "usd", "revised_lines", "rule_warn_lines", "rule_hits"]
+          "sentences", "sentence_missed", "gaps", "gap_s", "sent_s", "usd", "revised_lines", "rule_warn_lines", "rule_hits",
+          "rule_criteria", "rule_added", "rule_added_wrong"]
 BUDGET_S = 3600.0  # 이 작업 전체에서 Transcribe로 보낼 수 있는 음성(60분)
 
 # 숫자 표기 맞추기 -------------------------------------------------------------------------
@@ -131,7 +132,10 @@ def score(rec, sentences, ref, window, words, criteria, rate):
         first.append(min(seen) - s if seen else float("inf"))
     hyp = window_text(subs, *window) if window else ""
     c_raw, c = (cer(ref, hyp), cer(numbers(ref), numbers(hyp))) if ref else (None, None)
-    hits = [judge.rule_hits(x["text"], criteria) for x in subs]
+    joined = [judge.joined_hits(a, b, criteria) for a, b in zip([None, *subs], subs)]  # 시연 페이지와 같은 두 줄 검사(LC-17)
+    hits = [judge.rule_hits(x["text"], criteria) + j for x, j in zip(subs, joined)]
+    said = lambda w: any("".join(w.split()) in "".join(x.split()) for x in ref.splitlines())  # 대본의 한 문장 안에 정말 있는 표현인가
+    added = [{"line": i + 1, "criterion_id": c, "right": said(w) if ref else UNKNOWN} for i, j in enumerate(joined) for c, w in j]
     w = word_recall(words, ref, hyp) if ref and words else (UNKNOWN, UNKNOWN)  # LC-12와 같은 셈: 숫자 표기를 맞추지 않은 글로 센다
     r4 = lambda v: UNKNOWN if v is None else round(v, 4)
     return {"cer": r4(c), "cer_raw": r4(c_raw), "word_hits": w[0], "word_total": w[1],
@@ -139,7 +143,9 @@ def score(rec, sentences, ref, window, words, criteria, rate):
             "sentences": len(rows), "sentence_missed": sum(r["status"] == stt.MISSED for r in rows),
             "gaps": len(rec["gaps"]), "gap_s": round(sum(b - a for a, b in rec["gaps"]), 1), "sent_s": rec["sent_s"],
             "usd": round(rec["sent_s"] * rate, 4), "revised_lines": rec["revised_lines"],
-            "rule_warn_lines": sum(bool(h) for h in hits), "rule_hits": sum(len(h) for h in hits)}
+            "rule_warn_lines": sum(bool(h) for h in hits), "rule_hits": sum(len(h) for h in hits),
+            "rule_criteria": len({c for h in hits for c, _ in h}), "rule_added": len(added),
+            "rule_added_wrong": sum(x["right"] is False for x in added) if ref else UNKNOWN, "added": added}
 
 
 def verdict(rows):

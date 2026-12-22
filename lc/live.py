@@ -125,6 +125,7 @@ class Warner:
         self.executor = executor or SyncExecutor()
         self.warns, self.ai_rows, self.calls, self.pending, self.stopping = [], [], 0, 0, False
         self.lock = threading.Lock()
+        self.prev = None  # 앞줄: 두 줄에 걸친 규칙 표현을 찾는다. Warner는 재생마다 새로 만들어 다른 재생과 이어지지 않는다
 
     def _warn(self, kind, line, ids, **extra):
         with self.lock:  # 번호 매기기와 이벤트 내기를 묶는다: 동시에 끝난 판정이 같은 번호를 받지 않게
@@ -134,9 +135,12 @@ class Warner:
                          view=display.warn_text(kind, line["id"], ids, self.names, **extra), **extra)
 
     def on_line(self, line):
-        hits = judge.rule_hits(line["text"], self.criteria)
+        joined = judge.joined_hits(self.prev, line, self.criteria)
+        self.prev = line
+        hits = judge.rule_hits(line["text"], self.criteria) + joined
         if hits:  # 규칙 단어는 기준 목록의 표현이라 화면에만 보이고 CSV에는 기준 ID만 쓴다
-            self._warn(RULE, line, sorted({c for c, _ in hits}), words=sorted({w for _, w in hits}))
+            self._warn(RULE, line, sorted({c for c, _ in hits}), words=sorted({w for _, w in hits}),
+                       **({"joined": sorted({w for _, w in joined})} if joined else {}))
         if not self.on:
             return
         row = {"mode": self.s.engine.label, "line_id": line["id"], "line_end_s": round(line["end"], 3),
