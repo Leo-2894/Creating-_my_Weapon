@@ -1,0 +1,19 @@
+# AI 엔진(engine/)의 패키지. 버전은 여기서만 고친다(LC-44).
+fastapi==0.168.4
+pydantic==2.14.4
+redis==8.2.1
+uvicorn==0.58.0
+websockets==17.4
+# 위 패키지가 함께 설치하는 것
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+colorama==0.4.6 ; platform_system == "Windows"
+h11==0.16.0
+idna==3.22
+opentelemetry-api==1.46.2
+pydantic_core==2.50.5
+starlette==1.11.2
+typing-inspection==0.4.5
+typing_extensions==4.16.0

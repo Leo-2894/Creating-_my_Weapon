@@ -448,8 +448,8 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
         self.assertGreaterEqual(s.lines[-1]["end"], 8.0)
 
     def test_unwritable_folder_stops_within_five_seconds(self):  # R1-4 ㉡
-        (self.dir / "막힘").write_text("", encoding="utf-8")  # 폴더 자리에 파일이 있어 쓸 수 없다
         svc, use = tr.MockService(), usage.Usage(self.dir / "막힘" / "u.json", RATE, 1.0)
+        (self.dir / "막힘").write_text("", encoding="utf-8")  # 켠 뒤에 폴더 자리에 파일이 생겨 쓸 수 없다
         s = self.session(svc, use)
         self.feed(s, 8)
         self.assertTrue(s._worker.is_alive())
@@ -676,14 +676,14 @@ class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC �
                     time.sleep(0.05)
             except tr.AwsError as e:
                 why.append(e.kind)
-            cut.extend(why[:1])
+            cut.append(why[:1])
             conn.abort()
         threads = [threading.Thread(target=one) for _ in range(20)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        self.assertEqual(cut, [])
+        self.assertEqual(cut, [[]] * 20)  # 연결하지 못한 것도 실패로 센다
 
     def test_no_sound_to_send_is_not_a_stall(self):  # R2-2: 화면이 멈춰 소리를 못 보낸 것은 AWS가 답하지 않은 것이 아니다
         voice_review.use_fake_aws(voice_review.fake_aws("aws-quiet", 0))

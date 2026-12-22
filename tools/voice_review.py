@@ -150,14 +150,13 @@ def fake_ollama(kind):
     return f"http://127.0.0.1:{srv.server_address[1]}"
 
 
-def psk(server):
-    """이 PC 안에서만 쓰는 TLS. 미리 나눈 값(PSK)을 써서 인증서와 키 파일이 필요 없다."""
+def local_tls(server):
+    """이 PC 안에서만 쓰는 TLS. 상대를 확인하지 않는 익명 암호라 인증서와 키 파일이 필요 없다. ssl의 PSK는 Python 3.13부터라 쓰지 않는다."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
-    if server:
-        ctx.set_psk_server_callback(lambda identity: b"lc-review-only-local")
-    else:
+    if not server:
         ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-        ctx.set_psk_client_callback(lambda hint: ("lc", b"lc-review-only-local"))
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2  # TLS 1.3에는 익명 암호가 없다
+    ctx.set_ciphers("AECDH-AES256-SHA:@SECLEVEL=0")
     return ctx
 
 
@@ -199,7 +198,7 @@ def fake_aws(kind, talk_s=10.0):
 
     def one(c):
         try:
-            c = psk(True).wrap_socket(c, server_side=True)
+            c = local_tls(True).wrap_socket(c, server_side=True)
             talk(c)
         except (OSError, IndexError):  # 상대가 끊었다
             c.close()
@@ -217,7 +216,7 @@ def fake_aws(kind, talk_s=10.0):
 
 def use_fake_aws(port):
     transcribe.presign = lambda *a, **k: (f"127.0.0.1:{port}", "/")
-    transcribe.ssl = types.SimpleNamespace(create_default_context=lambda: psk(False))
+    transcribe.ssl = types.SimpleNamespace(create_default_context=lambda: local_tls(False))
 
 
 def set_fault(kind, home, rest):

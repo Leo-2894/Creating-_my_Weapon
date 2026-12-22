@@ -13,7 +13,8 @@
 | 전달 누락 확인 훅 | `node .claude/hooks/handoff.test.js` | `.claude/hooks/`를 바꾼 PR |
 | 문서 링크 | `node tools/check-links.js` | 문서를 추가·이동·삭제한 PR |
 | 제어 문자 | `git grep -nP "[\x00-\x08\x0b\x0c\x0e-\x1f]" <제출 SHA>` (0건) | 모든 PR의 제출 SHA |
-| <제품 빌드·자동 검사> | <명령> | <코드 경로>를 바꾼 PR |
+| 자동 테스트 | `.venv/Scripts/python -m unittest discover -s tests` (Python 3.12, `requirements.txt` 설치) | `lc/`, `engine/`, `tools/`, `tests/`, 실행 환경 파일을 바꾼 PR |
+| Docker 이미지 | `docker compose up --build --wait` 뒤 `curl http://127.0.0.1:8000/health` | `engine/`, `Dockerfile`, `requirements.txt`를 바꾼 PR |
 
 ## 검증 종류
 

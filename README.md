@@ -4,7 +4,15 @@
 
 ## 실행
 
-Python 3.10 이상, 표준 라이브러리만 쓴다.
+Python은 **3.12**만 쓴다(LC-44). 버전은 [.python-version](.python-version)에 적혀 있고, 자동 테스트와 AI 엔진은 [requirements.txt](requirements.txt)의 패키지가 필요하다. Windows에서 처음 한 번:
+
+```powershell
+py install 3.12
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+```
+
+예전에 3.14로 만든 `.venv`가 있으면 지우지 말고 먼저 이름을 바꿔 둔다: `Rename-Item .venv .venv314`. 아래의 `python`은 이 `.venv`의 Python이다.
 
 ```bash
 python -m lc.runner --mode mock                    # 모의: 외부 호출 없음
@@ -43,17 +51,16 @@ python -m unittest discover -s tests               # 자동 테스트(모델 호
 
 ## 설치 (Windows, NVIDIA GPU)
 
-확인한 환경: Windows 11, Python 3.14.7, RTX 5070 Laptop(8GB), NVIDIA 드라이버 621.24.
+확인한 환경: Windows 11, Python 3.14.7(3.12에서는 Whisper를 확인하지 않았다), RTX 5070 Laptop(8GB), NVIDIA 드라이버 621.24.
 
 ```bash
-python -m venv .venv
 .venv/Scripts/python -m pip install faster-whisper nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10" "av<17"
 ```
 
 - `av<17`: faster-whisper 1.2.1은 PyAV 19의 `av.open()`과 맞지 않는다(`unexpected keyword argument 'metadata_errors'`). 16.x로 고정한다.
 - CUDA 라이브러리는 pip 패키지(`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`)로 받는다. 측정기가 실행 때 그 DLL 폴더를 찾아 등록한다. CUDA Toolkit을 따로 설치하지 않는다.
 - Whisper 모델(`large-v3-turbo`, 약 1.6GB)은 첫 실제 실행 때 Hugging Face에서 사용자 캐시(`~/.cache/huggingface`)로 내려받는다. 저장소에 들어오지 않는다.
-- 모의 모드와 자동 테스트는 표준 라이브러리만 쓰므로 가상환경 없이 기본 Python으로도 돈다.
+- 모의 모드는 표준 라이브러리만 쓰므로 이 패키지 없이 돈다.
 
 ## 실행
 
@@ -141,7 +148,7 @@ python -m lc.compare --mode mock                                                
 
 브라우저에서 음성 파일을 재생하면, 재생 중인 소리가 서버로 흘러가 자막이 화면에 실시간으로 올라온다. 확정 전 자막은 흐린 기울임 글자로 약 1초마다 바뀌고, 확정 자막은 진한 글자로 남는다. 확정 줄에는 줄 번호와 "말한 뒤 0.4초" 같은 지연이 붙는다.
 
-웹 서버는 표준 라이브러리(`http.server`)만 쓴다. 추가 패키지는 없다. 실제 모드의 음성 인식은 Amazon Transcribe이고 AWS CLI가 필요하다. 위 설치 절차의 `.venv`(faster-whisper)는 `--stt whisper`로 켤 때만 쓴다.
+웹 서버는 표준 라이브러리(`http.server`)만 쓴다. 추가 패키지는 없다. 실제 모드의 음성 인식은 Amazon Transcribe이고 AWS CLI가 필요하다. 위 설치 절차의 faster-whisper는 `--stt whisper`로 켤 때만 쓴다.
 
 ## 실행 (사용자 절차)
 
@@ -465,3 +472,22 @@ python -m lc.stt_vs --mode mock
 - 재생 시계는 소리를 처리한 시각 기준이다. 스피커 출력 지연(보통 수십 ms)은 지연에 넣지 않았다.
 - 브라우저 창이 가려지거나 최소화되면 조회 타이머가 느려질 수 있다. 그러면 지연이 실제보다 크게 잡힌다.
 - GPU 메모리는 프로세스별이 아니라 GPU 전체 사용량이다.
+
+# AI 엔진 (LC-44, LC-45)
+
+방송 음성을 판정해 결과를 백엔드로 보낼 서버다. **지금은 실행 환경과 이벤트 형식만 있다.** 서버는 켜졌는지만 답하고, 음성 받기와 판정은 LC-46에서 넣는다.
+
+- 백엔드와의 약속(팀 합의 전 제안): [AI 엔진 연동 형식 v0](docs/api/ai-engine-v0.md)
+- 이벤트를 만드는 코드: `engine/events.py`. 형식을 바꾸면 `python -m engine.events`로 스키마를 다시 만든다.
+
+Docker Desktop을 켠 뒤 엔진과 Redis를 함께 띄운다.
+
+```bash
+docker compose up --build --wait
+curl http://127.0.0.1:8000/health
+docker compose down
+```
+
+- 엔진(8000)과 Redis(6379)는 이 PC에서만 접속된다.
+- 키는 `.env`에만 적는다(`.env.example`을 복사). `.env`는 저장소와 이미지에 들어가지 않는다.
+- PR을 올리면 GitHub Actions가 3.12에서 자동 테스트, 링크 검사, 이미지 만들기와 실행을 확인한다. 비밀 값을 쓰지 않고 외부 AI와 AWS를 부르지 않는다.

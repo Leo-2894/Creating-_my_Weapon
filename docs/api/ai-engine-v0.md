@@ -1,0 +1,169 @@
+**팀 합의 전 제안이다. 바뀔 수 있다.**
+
+# AI 엔진 연동 형식 v0
+
+AI 엔진이 방송 발언을 판정한 결과를 백엔드로 보내는 형식(LC-45)이다. 팀 안건 T18의 후보를 바탕으로 했고, 다른 점은 [아래 표](#t18-후보와-다른-점)에 모았다. 실제 백엔드와 연결해 본 것은 아니다. 엔진 서버(LC-46)는 아직 없다.
+
+| 방향 | 방법 | 형식 |
+|---|---|---|
+| 엔진 → 백엔드 | Redis Streams `stream:analysis:results` | [`JUDGMENT`](#judgment-판정-결과), [`ENGINE_STATUS`](#engine_status-엔진-상태) |
+| 백엔드 → 엔진 | Redis 키 | [소개 중인 상품](#백엔드--엔진-소개-중인-상품) |
+| 브라우저 → 엔진 | WebSocket `/stt-ws` | [음성](#브라우저--엔진-음성) |
+
+백엔드 테스트에 쓸 파일:
+
+- 스키마(JSON Schema 2020-12): [judgment.schema.json](ai-engine-v0/judgment.schema.json), [engine-status.schema.json](ai-engine-v0/engine-status.schema.json)
+- 예시(모두 지어낸 문장): [규칙에 걸림](ai-engine-v0/examples/judgment-rule.json), [같은 발언을 LLM도 후보로 봄](ai-engine-v0/examples/judgment-llm-candidate.json), [후보 아님](ai-engine-v0/examples/judgment-llm-clear.json), [판정 못 함](ai-engine-v0/examples/judgment-llm-unjudged.json), [방송 시작](ai-engine-v0/examples/engine-status-started.json), [LLM을 못 씀](ai-engine-v0/examples/engine-status-rule-only.json), [자막이 끊김](ai-engine-v0/examples/engine-status-gap-open.json), [자막이 돌아옴](ai-engine-v0/examples/engine-status-gap-closed.json), [방송 끝](ai-engine-v0/examples/engine-status-ended.json)
+
+## 엔진 → 백엔드: 받는 방법
+
+스트림 항목 하나에 필드가 두 개 있다. `type`은 `JUDGMENT` 또는 `ENGINE_STATUS`, `payload`는 아래 형식의 JSON 문자열이다. 스키마와 예시는 `payload`의 내용이다. 스트림에는 최근 약 10,000개만 남는다.
+
+- 같은 항목이 두 번 올 수 있다. `eventId`가 같으면 하나만 처리한다.
+- 필드는 빠지지 않는다. 값이 없으면 `null`이나 빈 목록이다.
+- 시각은 모두 UTC이고 밀리초까지 적는다: `2027-01-05T11:00:12.400Z`.
+
+## JUDGMENT: 판정 결과
+
+| 필드 | 형식 | 뜻 |
+|---|---|---|
+| `schemaVersion` | `"0"` | 이 형식의 버전 |
+| `eventId` | 문자열 | `sessionId:utteranceId:stage`. 다시 보내도 같다 |
+| `broadcastId` | 문자열 | 방송 ID |
+| `sessionId` | 문자열 | 음성 연결 ID. 끊겼다 다시 연결해도 같다 |
+| `productId` | 문자열 또는 `null` | 발언한 시각에 소개 중이던 상품. 모르면 `null` |
+| `utteranceId` | 1부터 세는 정수 | 세션 안의 발언 번호. 규칙 결과와 LLM 결과를 묶는다 |
+| `spokenAt` | 시각 | 발언을 시작한 시각. 자막이 나온 시각이 아니다 |
+| `spokenEndAt` | 시각 | 발언이 끝난 시각 |
+| `transcript` | 문자열 | 자막 |
+| `stage` | `RULE` / `LLM` / `CLASSIFIER` | 판정한 단계. `CLASSIFIER`는 분류기를 붙인 뒤에만 나온다 |
+| `verdict` | `VIOLATION_CANDIDATE` / `CLEAR` / `UNJUDGED` | 검토 후보 / 후보 아님 / 판정하지 못함 |
+| `violations` | 목록 | 걸린 기준마다 하나. `VIOLATION_CANDIDATE`일 때만 있다 |
+| `reason` | 문자열 | 판단 이유. `UNJUDGED`면 `시간 초과`, `오류`, `한도` 가운데 하나 |
+| `alternative` | `null` | 대체 표현. v0에서는 항상 `null` |
+| `ruleVersion` | 문자열 | 기준과 규칙 단어 목록이 바뀌면 달라지는 값 |
+| `classifier` | 객체 | 분류기 상태. 지금은 늘 `{"status": "NOT_CONNECTED", "score": null}` |
+| `judgedAt` | 시각 | 판정이 끝난 시각 |
+
+`violations`의 항목:
+
+| 필드 | 형식 | 뜻 |
+|---|---|---|
+| `violationType` | [위반 유형](#위반-유형) | 팀의 6종 가운데 하나 |
+| `severity` | `HIGH` / `MEDIUM` | 심각도 |
+| `criterionId` | 문자열 | 엔진의 기준 ID(`C01`~`C07`) |
+| `criterionName` | 문자열 | 기준 이름 |
+| `source` | 문자열 목록 | 기준의 출처(법령·지침 이름) |
+| `matchedWords` | 문자열 목록 | 걸린 규칙 단어. `LLM` 단계에서는 빈 목록 |
+
+`classifier`의 필드:
+
+| 필드 | 형식 | 뜻 |
+|---|---|---|
+| `status` | `NOT_CONNECTED` / `OK` / `UNAVAILABLE` | 연결 안 됨 / 정상 / 붙였지만 쓸 수 없음 |
+| `score` | 0~1 또는 `null` | 의심 점수. 점수를 내기 전이거나 내지 못했으면 `null` |
+
+보내는 때:
+
+- 규칙에 걸리면 `RULE` 이벤트를 LLM을 기다리지 않고 바로 보낸다. 걸리지 않으면 `RULE` 이벤트는 없다.
+- `LLM` 이벤트는 발언마다 하나다. 문제없는 발언도 `CLEAR`로 보내므로, 이 이벤트만 모으면 모든 자막이 된다.
+- 분류기를 붙인 뒤에는, 분류기가 LLM에 보내지 않은 발언을 `LLM` 대신 `CLASSIFIER`, `CLEAR`로 보낸다.
+
+주의할 점:
+
+- **`CLEAR`는 "검토 후보가 아님"이다. 문제없음을 보증하지 않는다.** `VIOLATION_CANDIDATE`도 사람이 검토할 후보이며 법적 위반 판정이 아니다.
+- LLM이 `CLEAR`라고 해도 앞서 보낸 `RULE` 경고는 취소되지 않는다. 어느 쪽을 따를지는 백엔드가 정한다.
+- 발언 번호는 엔진 서버가 다시 시작하면 1부터 센다. 그때 같은 `sessionId`를 쓰면 `eventId`가 겹쳐 새 결과가 중복으로 버려질 수 있으므로, 브라우저는 새 `sessionId`로 연결해야 한다.
+
+## ENGINE_STATUS: 엔진 상태
+
+방송 시작, 상태가 바뀔 때, 방송 끝에 보낸다.
+
+| 필드 | 형식 | 뜻 |
+|---|---|---|
+| `schemaVersion` | `"0"` | 이 형식의 버전 |
+| `eventId` | 문자열 | 이벤트마다 다르고, 다시 보내면 같다 |
+| `broadcastId` | 문자열 | 방송 ID |
+| `sessionId` | 문자열 | 음성 연결 ID |
+| `phase` | `STARTED` / `CHANGED` / `ENDED` | 방송 시작 / 상태 바뀜 / 방송 끝 |
+| `mode` | `RULE_LLM` / `RULE_ONLY` / `NOT_ANALYZING` | 정상 / LLM을 못 씀 / 자막이 안 나와 아무것도 판정하지 못함 |
+| `components` | 객체 | 구성 요소마다의 상태 |
+| `gap` | 객체 또는 `null` | 분석하지 못한 구간. 없으면 `null` |
+| `occurredAt` | 시각 | 상태가 바뀐 시각 |
+
+`components`의 필드:
+
+| 필드 | 형식 | 뜻 |
+|---|---|---|
+| `stt` | `OK` / `UNAVAILABLE` | 자막 |
+| `llm` | `OK` / `UNAVAILABLE` | LLM 판정 |
+| `classifier` | `NOT_CONNECTED` / `OK` / `UNAVAILABLE` | 분류기. 지금은 늘 `NOT_CONNECTED` |
+
+`mode`는 `components`로 정해진다. `stt`가 `UNAVAILABLE`이면 `NOT_ANALYZING`, 아니면서 `llm`이 `UNAVAILABLE`이면 `RULE_ONLY`, 둘 다 `OK`면 `RULE_LLM`이다.
+
+`gap`의 필드:
+
+| 필드 | 형식 | 뜻 |
+|---|---|---|
+| `startAt` | 시각 | 분석하지 못한 구간의 시작 |
+| `endAt` | 시각 또는 `null` | 구간의 끝. 아직 끊겨 있으면 `null`이고, 돌아오면 같은 `startAt`으로 끝을 채워 다시 보낸다 |
+
+## 위반 유형
+
+영문 이름 가운데 `SPEC_MISMATCH`와 `CONDITION_OMITTED`만 팀 문서(ADR-0003)에 있고, 나머지 네 개는 제안이다. 심각도는 팀 기획안 3.3을 따른다.
+
+| 엔진의 기준 | `violationType` | `severity` |
+|---|---|---|
+| C01 질병 치료, C02 신체 기능, C03 기능성 오인, C04 의료 시술, C05 원료 오인 | `EFFICACY_EXAGGERATION` | `HIGH` |
+| C06 전문가 추천, C07 최상급 | `UNSUPPORTED_SUPERLATIVE` | `MEDIUM` |
+| v0에서는 판정하지 않음 | `TESTIMONIAL_EFFICACY`, `SPEC_MISMATCH`, `ABUSE`, `CONDITION_OMITTED` | - |
+
+C06은 6종에 맞는 자리가 없어 임시로 넣었다.
+
+## T18 후보와 다른 점
+
+T18 후보는 팀 저장소의 T18 안건(2026-12-22 확인)이다.
+
+| 항목 | T18 후보 | v0 제안 | 이유 |
+|---|---|---|---|
+| 전송 | Redis Streams `stream:analysis:results`, 소비자 그룹, `MAXLEN` | 같음. 길이 약 10,000 | - |
+| `eventId`, `broadcastId`, `productId`, `spokenAt`, `reason`, `alternative` | 있음 | 이름이 같음 | - |
+| `violationType`, `severity` | 이벤트에 하나씩 | `violations` 목록 안으로 옮김 | 한 발언이 두 유형에 걸릴 수 있다 |
+| `violations`의 나머지 필드 | 없음 | `criterionId`, `criterionName`, `source`, `matchedWords` 추가 | 왜 걸렸는지 화면에 보여 주기 위해 |
+| `schemaVersion` | 없음 | 추가 | 형식이 바뀐 것을 알기 위해 |
+| `sessionId`, `utteranceId` | 없음 | 추가 | 다시 연결한 방송과, 같은 발언의 두 결과를 묶기 위해 |
+| `spokenEndAt`, `judgedAt` | 없음 | 추가 | 지연을 재기 위해 |
+| `transcript` | 없음 | 추가 | 백엔드가 자막을 받을 다른 길이 없다 |
+| `stage`, `verdict` | 없음 | 추가 | 규칙과 LLM을 나눠 보내고, 문제없음과 판정 못 함을 구별하기 위해 |
+| `ruleVersion` | 없음 | 추가 | 어느 규칙으로 판정했는지 남기기 위해 |
+| `classifier` | 없음 | 추가 | 분류기 없이 판정했음을 알리기 위해 |
+| `ENGINE_STATUS` | 없음 | 추가 | 경고가 없는 것과 판정이 멈춘 것을 구별하기 위해 |
+
+## 백엔드 → 엔진: 소개 중인 상품
+
+방송에서 소개하는 상품이 바뀔 때마다 백엔드가 Redis 키 `analysis:broadcast:{broadcastId}:product`에 아래 JSON 문자열을 넣는다.
+
+```json
+{"productId": "product-1", "changedAt": "2027-01-05T11:00:10.000Z"}
+```
+
+엔진은 `changedAt`을 보고 **발언한 시각의 상품**을 붙인다. 키가 없으면 `productId`는 `null`이고 판정은 계속한다. v0는 상품 정보와 발언을 대조하지 않는다.
+
+## 브라우저 → 엔진: 음성
+
+WebSocket `/stt-ws`. 소리는 16kHz, 16비트(리틀 엔디언), 단일 채널이다.
+
+1. 첫 메시지는 JSON이다. `capturedAt`은 첫 소리의 UTC 시각이다.
+
+   ```json
+   {"broadcastId": "broadcast-1", "sessionId": "session-1", "capturedAt": "2027-01-05T11:00:00.000Z", "token": "<허가값>"}
+   ```
+
+2. 그 뒤로 100ms마다 이진 메시지 하나를 보낸다: 순번 4바이트(부호 없는 정수, 빅 엔디언, 0부터) + 소리 3,200바이트.
+3. 끝나면 `{"type": "end"}`를 보낸다.
+
+**`token`은 개발용이다.** v0는 엔진의 환경변수로 정한 값 하나와 비교한다. 브라우저에 공통 비밀번호를 둘 수 없으므로, 배포 전에 백엔드가 방송마다 발급하는 방식으로 바꿔야 한다.
+
+## 형식을 바꿀 때
+
+[engine/events.py](../../engine/events.py)를 고치고 `python -m engine.events`로 스키마를 다시 만든 뒤 이 문서와 예시를 맞춘다. 넷이 어긋나면 `tests/test_engine.py`가 실패한다. 발언 시각의 앞뒤, `gap`의 앞뒤, `eventId`의 구성은 스키마로 표현할 수 없어 엔진만 확인한다.

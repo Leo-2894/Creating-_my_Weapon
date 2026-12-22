@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "0",
+  "eventId": "session-1:STATUS:2",
+  "broadcastId": "broadcast-1",
+  "sessionId": "session-1",
+  "phase": "CHANGED",
+  "mode": "RULE_ONLY",
+  "components": {
+    "stt": "OK",
+    "llm": "UNAVAILABLE",
+    "classifier": "NOT_CONNECTED"
+  },
+  "gap": null,
+  "occurredAt": "2027-01-05T11:00:40.000Z"
+}

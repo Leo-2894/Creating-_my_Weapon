@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "0",
+  "eventId": "session-1:3:LLM",
+  "broadcastId": "broadcast-1",
+  "sessionId": "session-1",
+  "productId": "product-1",
+  "utteranceId": 3,
+  "spokenAt": "2027-01-05T11:00:15.600Z",
+  "spokenEndAt": "2027-01-05T11:00:17.300Z",
+  "transcript": "바르면 촉촉함이 오래 가요.",
+  "stage": "LLM",
+  "verdict": "UNJUDGED",
+  "violations": [],
+  "reason": "시간 초과",
+  "alternative": null,
+  "ruleVersion": "42744caf00fa",
+  "classifier": {
+    "status": "NOT_CONNECTED",
+    "score": null
+  },
+  "judgedAt": "2027-01-05T11:00:23.500Z"
+}
