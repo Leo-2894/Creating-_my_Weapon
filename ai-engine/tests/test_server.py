@@ -35,18 +35,22 @@ Event = dict[str, Any]
 class FakeRedis:
     def __init__(self) -> None:
         self.items: list[tuple[str, dict[str, str]]] = []
-        self.keys: dict[str, str] = {}
+        self.keys: dict[str, str | bytes] = {}
         self.down = False
+        # 받은 bytes를 실제 엔진의 연결 설정대로 푼다. 글자로 푸는 설정이면 틀린 값에서 오류가 난다
+        self.encoder = outbox.connect("unused", 1).get_encoder()
 
     def xadd(self, stream: str, item: dict[str, str], maxlen: int, approximate: bool) -> None:
         if self.down:
             raise RedisDown("꺼짐")
         self.items.append((stream, dict(item)))
 
-    def mget(self, keys: list[str]) -> list[str | None]:
+    def mget(self, keys: list[str]) -> list[Any]:
         if self.down:
             raise RedisDown("꺼짐")
-        return [self.keys.get(k) for k in keys]
+        raws = [self.keys.get(k) for k in keys]
+        raws = [v.encode() if isinstance(v, str) else v for v in raws]
+        return [None if v is None else self.encoder.decode(v) for v in raws]
 
 
 class FakeLlm:
@@ -345,11 +349,53 @@ class Many(Base):
             self.redis.keys[key] = json.dumps({"productId": product, "changedAt": at(sec)})
             wait(lambda p=product: b.products and b.products[-1][1] == p)
         self.redis.keys[key] = "깨짐"  # 틀린 값은 앞의 상품을 지우지 않는다
-        wait(lambda: b.product_raw == "깨짐")
+        wait(lambda: b.product_raw == "깨짐".encode())
         self.feed(b, range(60))
         self.finish(b)
         got = {e["utteranceId"]: e["productId"] for e in self.judged()}
         self.assertEqual(got, {0: None, 2000: "a", 4000: "b"})
+
+    def test_one_broken_product_does_not_stop_the_others(self) -> None:
+        """R1-1: Spring의 기본 직렬화처럼 UTF-8이 아닌 값이 남아 있는 동안에도."""
+
+        def put(name: str, value: str | bytes) -> None:
+            self.redis.keys[f"analysis:broadcast:b{name}:product"] = value
+
+        def product(name: str, sec: float) -> str:
+            return json.dumps({"productId": name, "changedAt": at(sec)})
+
+        h = self.hub(lambda _: MockService(final_s=0.4))
+        bad, good = self.open(h, "1"), self.open(h, "2")
+        put("1", product("앞", 0))
+        put("2", product("a", 0))
+        wait(lambda: bad.products and good.products)
+        logging.disable(logging.NOTSET)
+        with self.assertLogs("app.broadcast", "WARNING") as logs:
+            put("1", b"\xac\xed\x00\x05t\x00\x01x")
+            put("2", product("b", 1.2))
+            wait(lambda: good.products[-1][1] == "b")
+            wait(lambda: logs.output)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("형식이 맞지 않는다: 'b1'", logs.output[0])
+        self.assertEqual(h.health()["redis"], "OK")
+        put("1", product("뒤", 1.2))  # 고치면 돌아온다
+        wait(lambda: bad.products[-1][1] == "뒤")
+        for b in (bad, good):
+            self.feed(b, range(24))
+            self.finish(b)
+        for name, want in (("s1", ["앞"] * 3 + ["뒤"] * 3), ("s2", ["a"] * 3 + ["b"] * 3)):
+            got = sorted(self.judged(name), key=lambda e: e["utteranceId"])
+            self.assertEqual([e["productId"] for e in got], want)
+
+    def test_product_thread_survives_unexpected_errors(self) -> None:
+        h = self.hub()
+        b = self.open(h)
+        with mock.patch.object(self.redis, "mget", side_effect=RuntimeError):
+            wait(lambda: h.health()["redis"] == "UNAVAILABLE")
+        value = {"productId": "a", "changedAt": at(0)}
+        self.redis.keys["analysis:broadcast:b1:product"] = json.dumps(value)
+        wait(lambda: b.products)
+        self.assertEqual(h.health()["redis"], "OK")
 
 
 class Failures(Base):
@@ -386,6 +432,55 @@ class Failures(Base):
                 self.finish(b)
             self.assertNotIn("비밀", "".join(logs.output))
             self.assertEqual([e["reason"] for e in self.judged()], ["오류"])
+
+    def test_answer_that_cannot_be_sent_is_unjudged(self) -> None:
+        """R1-2: 설명에 짝 없는 유니코드 조각이 있으면 이벤트를 JSON으로 만들 수 없다."""
+        ask = self.llm.complete
+
+        def broken(prompt: str, utterance: Event) -> CallResult:
+            answer = json.loads(ask(prompt, utterance).text) | {"explanation": "비밀 \ud83d"}
+            return CallResult(OK, json.dumps(answer))
+
+        logging.disable(logging.NOTSET)
+        with (
+            mock.patch.object(self.llm, "complete", broken),
+            self.assertLogs("app.broadcast", "WARNING") as logs,
+        ):
+            b = self.open(self.hub(rules("아토피.")))
+            self.feed(b, range(16))
+            self.finish(b)
+        self.assertEqual([e["reason"] for e in self.judged()], ["오류"] * 4)
+        self.assertEqual(self.statuses()[-1]["mode"], "RULE_ONLY")
+        self.assertNotRegex("".join(logs.output), "비밀|아토피")
+
+    def test_broken_letters_in_the_transcript_do_not_lose_lines(self) -> None:
+        b = self.open(self.hub(rules("아토피\ud83d. 촉촉해요.")))
+        self.feed(b, range(8))
+        self.finish(b)
+        self.assertEqual([e["transcript"] for e in self.judged(stage="RULE")], ["아토피?."])
+        self.assertEqual({e["transcript"] for e in self.judged()}, {"아토피?.", "촉촉해요."})
+
+    def test_unexpected_errors_do_not_end_the_broadcast(self) -> None:
+        b = self.open(self.hub())
+        with mock.patch.object(b.stream, "skip_to", side_effect=RuntimeError):
+            self.feed(b, [0, 5])
+            wait(lambda: b.inbox.empty())
+            time.sleep(0.05)
+        self.feed(b, range(6, 20))
+        with mock.patch.object(b.stream, "finish", side_effect=RuntimeError):
+            self.finish(b)
+        self.assertEqual(self.statuses()[-1]["phase"], "ENDED")
+
+    def test_sending_survives_unexpected_errors(self) -> None:
+        with (
+            mock.patch.object(outbox, "RETRY_S", 0.05),
+            mock.patch.object(self.redis, "xadd", side_effect=RuntimeError),
+        ):
+            h = self.hub()
+            b = self.open(h)
+            wait(lambda: not h.outbox.ok)
+        self.finish(b)
+        self.assertEqual([e["phase"] for e in self.statuses()], ["STARTED", "ENDED"])
 
     def test_call_limit(self) -> None:
         b = self.open(self.hub(rules("아토피."), calls=2))

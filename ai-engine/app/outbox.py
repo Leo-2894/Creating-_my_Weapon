@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 
-from redis import Redis, RedisError
+from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
@@ -22,11 +22,13 @@ TIMEOUT_S = 2.0
 
 
 def connect(host: str, port: int) -> Redis:
-    """다시 시도하는 것은 Outbox가 맡으므로 redis 패키지의 재시도는 끈다."""
+    """다시 시도하는 것은 Outbox가 맡으므로 redis 패키지의 재시도는 끈다.
+
+    받은 값은 bytes 그대로 둔다: 글자로 바꾸게 하면 틀린 값 하나가 함께 읽은 값까지 못 쓰게 한다.
+    """
     return Redis(
         host=host,
         port=port,
-        decode_responses=True,
         socket_timeout=TIMEOUT_S,
         socket_connect_timeout=TIMEOUT_S,
         retry=Retry(NoBackoff(), 0),
@@ -72,7 +74,7 @@ class Outbox:
                 item = self.q[0]
             try:
                 self.redis.xadd(self.stream, item, maxlen=MAXLEN, approximate=True)
-            except RedisError as e:
+            except Exception as e:  # 어떤 오류든 이 스레드가 끝나면 모든 방송의 결과가 사라진다
                 if self.ok:
                     log.warning("Redis에 보내지 못해 모아 둔다: %s", type(e).__name__)
                 self.ok = False

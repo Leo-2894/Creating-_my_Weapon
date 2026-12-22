@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
-from redis import Redis, RedisError
+from redis import Redis
 
 from .broadcast import LLM_S, Broadcast, Hello, Parts, Scorer
 from .events import STREAM
@@ -143,11 +143,11 @@ class Hub:
             if not (now := self._all()):
                 continue
             try:
-                keys = [f"analysis:broadcast:{b.id}:product" for b in now]
-                for b, raw in zip(now, self.redis.mget(keys), strict=True):
+                raws = self.redis.mget([f"analysis:broadcast:{b.id}:product" for b in now])
+                for b, raw in zip(now, raws, strict=True):
                     b.see_product(raw)
                 self.reading = True
-            except RedisError as e:
+            except Exception as e:  # 이 스레드가 끝나면 모든 방송의 상품이 멈춘다
                 if self.reading:
                     log.warning("상품을 읽지 못해 마지막 값을 쓴다: %s", type(e).__name__)
                 self.reading = False

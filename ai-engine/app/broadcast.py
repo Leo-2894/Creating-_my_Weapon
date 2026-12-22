@@ -134,7 +134,7 @@ class Broadcast:
         self.last: int | None = None
         self.prev: dict[str, Any] | None = None
         self.products: list[tuple[str, str | None]] = []
-        self.product_raw: str | None = None
+        self.product_raw: bytes | None = None
         # 상태. 여러 스레드가 바꾸므로 lock 안에서만 만진다
         self.lock = threading.RLock()
         self.idle = threading.Condition(self.lock)
@@ -161,7 +161,7 @@ class Broadcast:
     def mode(self) -> str:
         return mode("OK" if self.open_gap is None else "UNAVAILABLE", self.llm)
 
-    def see_product(self, raw: str | None) -> None:
+    def see_product(self, raw: bytes | None) -> None:
         """Redis 키의 지금 값. 바뀐 때를 남겨 두고 발언한 시각의 상품을 찾는다."""
         if raw == self.product_raw:
             return
@@ -185,9 +185,7 @@ class Broadcast:
             if self.stopped:
                 self.stream.pause()
             else:
-                self.stream.finish()
-                self._lines()
-                self._report()
+                self._finish()
                 with self.idle:
                     self.idle.wait_for(lambda: not self.pending, LLM_S + 1)
                 self._status("ENDED")
@@ -197,21 +195,29 @@ class Broadcast:
             self.parts.usage.flush()
             self.on_done(self)
 
+    def _finish(self) -> None:
+        """남은 자막을 낸다. 실패해도 ENDED는 나가야 한다."""
+        try:
+            self.stream.finish()
+            self._lines()
+            self._report()
+        except Exception as e:
+            log.error("남은 자막을 내다가 난 오류: %r %s", self.session, type(e).__name__)
+
     def _step(self) -> bool:
         """0.1초마다 한 번. 끝났으면 True."""
         try:
-            item = self.inbox.get(timeout=0.1)
-            if item is None:
-                return True
-            self._piece(*item)
+            item, quiet = self.inbox.get(timeout=0.1), 0.0
         except queue.Empty:
-            quiet = time.monotonic() - self.heard
-            if quiet > KEEP_S:
-                return True
-            if quiet > QUIET_S and self.flowing:
+            item, quiet = (), time.monotonic() - self.heard
+        if item is None or quiet > KEEP_S:
+            return True
+        try:
+            if item:
+                self._piece(*item)
+            elif quiet > QUIET_S and self.flowing:
                 self.flowing = False
                 self.stream.pause()
-        try:
             self._listen()
             self._lines()
             self._report()
@@ -249,7 +255,9 @@ class Broadcast:
     # 자막과 판정 ---------------------------------------------------------------------------
     def _lines(self) -> None:
         criteria = self.parts.criteria["criteria"]
-        for start, end, text in self.stream.lines.take():
+        for start, end, said in self.stream.lines.take():
+            # 짝 없는 유니코드 조각은 이벤트로 보낼 수 없다: '?'로 바꿔 줄이 빠지지 않게 한다
+            text = said.encode("utf-8", "replace").decode()
             self.last = utterance_id(start, self.last)
             now = {"start": start, "end": end, "text": text}
             # 닫힌 연결의 줄이 새 연결의 줄보다 늦게 올 수 있다: 순서가 뒤집힌 두 줄은 잇지 않는다
@@ -281,8 +289,15 @@ class Broadcast:
         except queue.Empty:
             answer = self._unjudged(SLOW, Classifier(status=self.classifier))
         try:
-            self._send(line, answer)
+            try:
+                self._send(line, answer)
+            except Exception as e:  # LLM이 쓴 글을 이벤트로 만들 수 없다
+                log.warning("답을 못 보냈다: %r %d %s", self.session, line.id, type(e).__name__)
+                answer = self._unjudged(FAILED, answer.classifier)
+                self._send(line, answer)
             self._health(answer)
+        except Exception as e:  # 오류 글에 자막이 들어 있을 수 있어 종류만 적는다
+            log.error("결과를 못 보냈다: %r %d %s", self.session, line.id, type(e).__name__)
         finally:
             with self.idle:
                 self.pending -= 1
