@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from lc import context, display, export, live
+from lc import aws, context, display, export, live
 from app import transcribe as tr, usage
 from lc.bench import SyncExecutor
 from lc.runner import load
@@ -40,10 +40,10 @@ class Base(unittest.TestCase):
         self.tmp.cleanup()
 
     def usage(self, limit=1.0):
-        return usage.Usage(self.ledger, RATE, limit)
+        return aws.Usage(self.ledger, RATE, limit)
 
     def session(self, svc, use=None):
-        self.eng = tr.Engine(svc, use or self.usage())
+        self.eng = aws.Engine(svc, use or self.usage())
         return live.Session(self.eng, context.MockContextClient(), self.dir / "out", self.dir / "priv", ctx_out=io.StringIO())
 
     def feed(self, s, sec, chunk=0.5, start=0.0):
@@ -60,7 +60,7 @@ class Base(unittest.TestCase):
     def app(self, **kw):
         """서버를 처음 켠 것과 같은 App: Whisper 엔진 없이 Transcribe만."""
         return live.App(None, context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
-                        **{"transcribe_service": tr.MockService(), "aws_usage": self.usage(), **kw})
+                        **{"transcribe_service": aws.MockService(), "aws_usage": self.usage(), **kw})
 
     def serve(self, app):
         httpd = live.serve(app, 0)
@@ -81,7 +81,7 @@ class Whisper(Base):  # T-1
         pcm = tone_pcm([(1, False), (2, True), (1, False), (2, True), (1, False)])
         texts = []
         for with_aws in (False, True):
-            svc = tr.MockService()
+            svc = aws.MockService()
             app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
                            transcribe_service=svc if with_aws else None, aws_usage=self.usage() if with_aws else None)
             s = app.start()
@@ -100,7 +100,7 @@ class LineRules(Base):  # T-2
         return [w.rstrip(".") for _, _, x in lines for w in x.split()]
 
     def test_nonstop_speech_completes_lines_every_three_seconds(self):
-        s = self.session(tr.MockService(final_s=None))
+        s = self.session(aws.MockService(final_s=None))
         self.feed(s, 20, 0.1)
         s.finish()
         self.assertEqual([x["text"] for x in s.lines][0].split()[0], "모의1")
@@ -115,21 +115,21 @@ class LineRules(Base):  # T-2
             self.assertLessEqual(a["end"], b["start"])
 
     def test_sentence_end_and_aws_final(self):
-        s = self.session(tr.MockService(punct_every=4))
+        s = self.session(aws.MockService(punct_every=4))
         self.feed(s, 8, 0.1)
         s.finish()
         ends = [x for x in s.lines if x["text"].endswith(".")]
         self.assertGreaterEqual(len(ends), 4)
         self.assertTrue(all(x["confirmed_at"] - x["end"] <= 1.5 + 0.1 + 1e-6 for x in ends))  # 문장 끝이 안정되자마자, 3초를 기다리지 않는다
         self.assertTrue(all(x["confirmed_at"] - x["start"] <= 3.1 + 1e-6 for x in ends))
-        s = self.session(tr.MockService(final_s=1.0, stable_s=99))
+        s = self.session(aws.MockService(final_s=1.0, stable_s=99))
         self.feed(s, 4, 0.1)
         s.finish()
         self.assertEqual(len(s.lines), 4)
         self.assertEqual(self.words([(0, 0, x["text"]) for x in s.lines]), [f"모의{i}" for i in range(1, 11)])
 
     def test_completed_words_are_never_changed_only_counted(self):
-        lines = tr.Lines()
+        lines = aws.Lines()
         item = lambda t, c, stable=True: {"StartTime": t, "EndTime": t + 0.3, "Content": c, "Type": "pronunciation", "Stable": stable}
         lines.update({"ResultId": "a", "IsPartial": True, "Alternatives": [{"Items": [item(0, "가"), item(0.4, "나."), item(0.8, "다", False)]}]}, 10.0)
         self.assertEqual(lines.take(), [(10.0, 10.7, "가 나.")])
@@ -143,7 +143,7 @@ class LineRules(Base):  # T-2
 class JoinedRules(Base):  # T-1, T-10: 두 줄에 걸친 규칙 표현(LC-17). 두 음성 인식 방식이 같은 길을 지난다
     def run_lines(self, lines, engine=None):
         """[(시작, 끝, 글)]을 완성된 줄로 넣는다. 반환: (세션, [(줄, 기준, 걸린 단어, 이어진 표현)])."""
-        eng = engine or tr.Engine(tr.MockService(), self.usage())
+        eng = engine or aws.Engine(aws.MockService(), self.usage())
         s = live.Session(eng, context.MockContextClient(), self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
                          criteria=load("criteria.json")["criteria"], judge_client=self.judge)
         s.warner.on = True
@@ -223,7 +223,7 @@ class JoinedRules(Base):  # T-1, T-10: 두 줄에 걸친 규칙 표현(LC-17). �
 
 class Pause(Base):  # T-3
     def test_pause_sends_nothing_and_time_continues(self):
-        svc, use = tr.MockService(), self.usage()
+        svc, use = aws.MockService(), self.usage()
         s = self.session(svc, use)
         self.feed(s, 2)
         s.pause()
@@ -253,45 +253,45 @@ class Errors(Base):  # T-4
     def test_four_errors_have_different_messages(self):
         seen = {}
         for kind in (tr.LOGIN, tr.DENIED):
-            s, notes = self.run_with(tr.MockService(fail=[kind]))
-            self.assertEqual(notes, [tr.guide(kind)])
+            s, notes = self.run_with(aws.MockService(fail=[kind]))
+            self.assertEqual(notes, [aws.guide(kind)])
             self.assertEqual(self.eng.stats()["error"], kind)
             self.assertEqual(self.eng.stats()["gaps"], [[0.0, 3.0]])
             seen[kind] = notes[0]
-        svc = tr.MockService(fail=[tr.NETWORK, tr.NETWORK])
+        svc = aws.MockService(fail=[tr.NETWORK, tr.NETWORK])
         s, notes = self.run_with(svc)
         self.assertEqual(svc.connects, 2)  # 한 번만 다시 연결한다
         seen[tr.NETWORK] = notes[-1]
-        s, notes = self.run_with(tr.MockService(), usage.Usage(self.dir / "u2.json", RATE, RATE * 1.0))
+        s, notes = self.run_with(aws.MockService(), aws.Usage(self.dir / "u2.json", RATE, RATE * 1.0))
         self.assertEqual(self.eng.sent_s, 1.0)  # 1초 보낸 뒤 한도
         self.assertEqual(self.eng.stats()["gaps"], [[1.0, 3.0]])
-        seen[tr.LIMIT] = notes[-1]
+        seen[usage.LIMIT] = notes[-1]
         self.assertEqual([len({m[i] for m in seen.values()}) for i in range(3)], [1, 4, 4])  # 제목은 같고 이유와 할 일은 모두 다르다
-        self.assertNotIn("Whisper", str(tr.MESSAGES))
+        self.assertNotIn("Whisper", str(aws.MESSAGES))
 
     def test_drop_reconnects_once_then_stops(self):
-        svc = tr.MockService(drops=[(1.0, tr.NETWORK)])
+        svc = aws.MockService(drops=[(1.0, tr.NETWORK)])
         s, notes = self.run_with(svc, sec=4.0)
         self.assertEqual((svc.connects, self.eng.reconnects, self.eng.error), (2, 1, ""))
         self.assertEqual(notes, ["AWS와의 연결이 끊겨 한 번 다시 연결합니다"])
-        svc = tr.MockService(drops=[(1.0, tr.NETWORK), (1.0, tr.NETWORK)])
+        svc = aws.MockService(drops=[(1.0, tr.NETWORK), (1.0, tr.NETWORK)])
         s, notes = self.run_with(svc, sec=4.0)
         self.assertEqual((svc.connects, self.eng.error), (2, tr.NETWORK))
-        self.assertEqual(notes[-1], tr.guide(tr.NETWORK))
+        self.assertEqual(notes[-1], aws.guide(tr.NETWORK))
         gaps = self.eng.stats()["gaps"]
         self.assertTrue(gaps and gaps[-1][1] == 4.0)
         self.assertIn("자막이 빠진 구간", display.stt_text(self.eng.stats()))
         self.assertTrue(any("자막이 빠진 구간" in x for x in display.summary_view(s.finish())))
 
     def test_expired_login_drop_does_not_reconnect(self):
-        svc = tr.MockService(drops=[(1.0, tr.LOGIN)])
+        svc = aws.MockService(drops=[(1.0, tr.LOGIN)])
         self.run_with(svc)
         self.assertEqual((svc.connects, self.eng.error), (1, tr.LOGIN))
 
 
     def test_limit_closes_connection_and_late_close_changes_nothing(self):  # R1-2
-        svc = tr.MockService()
-        s = self.session(svc, usage.Usage(self.ledger, RATE, RATE * 2.0))
+        svc = aws.MockService()
+        s = self.session(svc, aws.Usage(self.ledger, RATE, RATE * 2.0))
         self.feed(s, 2)
         conn = self.eng.conn
         self.feed(s, 1, start=2.0)
@@ -301,13 +301,13 @@ class Errors(Base):  # T-4
         conn.on_close(tr.NETWORK)  # AWS가 뒤늦게 연결을 닫았다고 알려 온다
         self.feed(s, 1, start=3.0)
         s.finish()
-        self.assertEqual(self.notes(s), [tr.guide(tr.LIMIT)])
-        self.assertEqual((before["error"], self.eng.error, svc.connects, self.eng.reconnects), (tr.LIMIT, tr.LIMIT, 1, 0))
+        self.assertEqual(self.notes(s), [aws.guide(usage.LIMIT)])
+        self.assertEqual((before["error"], self.eng.error, svc.connects, self.eng.reconnects), (usage.LIMIT, usage.LIMIT, 1, 0))
         self.assertEqual(self.eng.stats()["gaps"], [[2.0, 4.0]])
         self.assertEqual([w for x in s.lines for w in x["text"].split()], [f"모의{i}" for i in range(1, 6)])  # 보낸 2초의 자막은 다 받는다
 
     def test_drop_in_the_middle_of_a_chunk(self):  # R1-3
-        svc, use = tr.MockService(drops=[(1.2, tr.NETWORK)]), self.usage()
+        svc, use = aws.MockService(drops=[(1.2, tr.NETWORK)]), self.usage()
         s, notes = self.run_with(svc, use, sec=4.0)
         self.assertEqual((svc.connects, self.eng.reconnects, self.eng.error), (2, 1, ""))
         self.assertEqual(notes, ["AWS와의 연결이 끊겨 한 번 다시 연결합니다"])
@@ -315,13 +315,13 @@ class Errors(Base):  # T-4
         self.assertAlmostEqual(self.eng.sent_s, 4.0)
         self.assertAlmostEqual(use.today_s(), 4.0)
         self.assertTrue(any(x["start"] >= 1.2 for x in s.lines))
-        svc, use = tr.MockService(drops=[(1.2, tr.NETWORK), (1.0, tr.NETWORK)]), usage.Usage(self.dir / "u3.json", RATE, 1.0)
+        svc, use = aws.MockService(drops=[(1.2, tr.NETWORK), (1.0, tr.NETWORK)]), aws.Usage(self.dir / "u3.json", RATE, 1.0)
         s, notes = self.run_with(svc, use, sec=4.0)
         self.assertEqual((svc.connects, self.eng.error), (2, tr.NETWORK))
-        self.assertEqual(notes[-1], tr.guide(tr.NETWORK))
+        self.assertEqual(notes[-1], aws.guide(tr.NETWORK))
         self.assertAlmostEqual(svc.sent, 2.2)
         self.assertAlmostEqual(use.today_s(), 2.2)
-        svc = tr.MockService(drops=[(1.2, tr.LOGIN)])  # 끊긴 이유가 로그인 만료면 다시 연결하지 않는다
+        svc = aws.MockService(drops=[(1.2, tr.LOGIN)])  # 끊긴 이유가 로그인 만료면 다시 연결하지 않는다
         self.run_with(svc)
         self.assertEqual((svc.connects, self.eng.error), (1, tr.LOGIN))
 
@@ -341,7 +341,7 @@ class Errors(Base):  # T-4
 
     def test_drop_between_check_and_send_keeps_the_gap(self):
         for kind, reconnects in ((tr.NETWORK, 1), (tr.STALLED, 0)):
-            eng, n = tr.Engine(tr.MockService(), self.usage()), []
+            eng, n = aws.Engine(aws.MockService(), self.usage()), []
 
             def blocked(sec=0.0):
                 n.append(1)
@@ -365,7 +365,7 @@ class Errors(Base):  # T-4
                 c.recv(4096)
                 c.close()
         threading.Thread(target=serve, daemon=True).start()
-        svc = tr.Service("p", lambda _: {"AccessKeyId": "a", "SecretAccessKey": "b"})
+        svc = aws.Service("p", lambda _: {"AccessKeyId": "a", "SecretAccessKey": "b"})
         tls = mock.Mock(**{"wrap_socket.side_effect": lambda raw, server_hostname: raw})
         try:
             with mock.patch.object(tr, "presign", lambda *a: (f"127.0.0.1:{srv.getsockname()[1]}", "/")), \
@@ -374,12 +374,12 @@ class Errors(Base):  # T-4
         finally:
             srv.close()
         self.assertEqual((self.eng.error, self.eng.reconnects, self.eng.sent_s), (tr.NETWORK, 1, 0.0))
-        self.assertEqual(notes, [tr.guide(tr.NETWORK)])
+        self.assertEqual(notes, [aws.guide(tr.NETWORK)])
 
     def test_gap_before_the_first_line(self):  # R1-5
-        s, _ = self.run_with(tr.MockService(word_s=9, drops=[(1.0, tr.NETWORK)]), sec=3.0)
+        s, _ = self.run_with(aws.MockService(word_s=9, drops=[(1.0, tr.NETWORK)]), sec=3.0)
         self.assertEqual(self.eng.stats()["gaps"], [[0.0, 1.0]])
-        svc = tr.MockService(word_s=0.4)  # 다시 연결한 뒤에는 앞 연결의 마지막 줄이 아니라 새 연결의 시작부터
+        svc = aws.MockService(word_s=0.4)  # 다시 연결한 뒤에는 앞 연결의 마지막 줄이 아니라 새 연결의 시작부터
         s = self.session(svc)
         self.feed(s, 1)
         s.pause()
@@ -406,7 +406,7 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
         self.assertAlmostEqual(b.view()["today_usd"], 230 * RATE)
 
     def test_two_ledgers_stop_at_one_limit(self):
-        a, b = (usage.Usage(self.ledger, RATE, RATE * 100) for _ in range(2))
+        a, b = (aws.Usage(self.ledger, RATE, RATE * 100) for _ in range(2))
         sent = 0.0
         for _ in range(400):
             for u in (a, b):
@@ -415,7 +415,7 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
                     sent += 0.5
         self.assertGreaterEqual(sent, 100.0)
         self.assertLessEqual(sent, 105.0)
-        self.assertEqual((a.blocked(0.5), b.blocked(0.5)), (tr.LIMIT, tr.LIMIT))
+        self.assertEqual((a.blocked(0.5), b.blocked(0.5)), (usage.LIMIT, usage.LIMIT))
 
     def test_two_processes_saving_at_once_lose_nothing(self):
         code = ("import sys; import lc; from app.usage import Usage\n"
@@ -427,7 +427,7 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
         self.assertAlmostEqual(self.usage().today_s(), 720.0)
 
     def test_file_broken_while_running_blocks_and_is_kept(self):
-        s = self.session(tr.MockService())
+        s = self.session(aws.MockService())
         self.feed(s, 1)
         self.ledger.write_text("{깨진", encoding="utf-8")
         self.feed(s, 1, start=1.0)
@@ -437,7 +437,7 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
         self.assertEqual(self.ledger.read_text(encoding="utf-8"), "{깨진")
 
     def test_short_file_lock_is_retried(self):  # R1-4 ㉠
-        svc = tr.MockService()
+        svc = aws.MockService()
         s = self.session(svc)
         with mock.patch.object(usage.os, "replace", side_effect=PermissionError):
             self.feed(s, 4.5)
@@ -449,7 +449,7 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
         self.assertGreaterEqual(s.lines[-1]["end"], 8.0)
 
     def test_unwritable_folder_stops_within_five_seconds(self):  # R1-4 ㉡
-        svc, use = tr.MockService(), usage.Usage(self.dir / "막힘" / "u.json", RATE, 1.0)
+        svc, use = aws.MockService(), aws.Usage(self.dir / "막힘" / "u.json", RATE, 1.0)
         (self.dir / "막힘").write_text("", encoding="utf-8")  # 켠 뒤에 폴더 자리에 파일이 생겨 쓸 수 없다
         s = self.session(svc, use)
         self.feed(s, 8)
@@ -457,17 +457,17 @@ class Shared(Base):  # R1-1, R1-4: 두 프로그램이 같은 금액 파일을 �
         s.finish()
         self.assertEqual(self.eng.error, usage.UNSAVED)
         self.assertLessEqual(svc.sent, 5.0 + 1e-6)
-        self.assertEqual(self.notes(s), [tr.guide(usage.UNSAVED)])
+        self.assertEqual(self.notes(s), [aws.guide(usage.UNSAVED)])
         self.assertEqual(use.blocked(), usage.UNSAVED)  # 다시 시작하는 것도 막는다
 
 
 class Money(Base):  # T-5, T-6
     def test_cost_is_sent_seconds_times_rate_and_survives_restart(self):
-        s = self.session(tr.MockService())
+        s = self.session(aws.MockService())
         self.feed(s, 10)
         summary = s.finish()
         self.assertAlmostEqual(summary["stt"]["usd"], round(10 * RATE, 4))
-        v = usage.Usage(self.ledger, RATE, 1.0).view(10.0)  # 서버를 다시 켠 것과 같다
+        v = aws.Usage(self.ledger, RATE, 1.0).view(10.0)  # 서버를 다시 켠 것과 같다
         self.assertAlmostEqual(v["today_usd"], 10 * RATE)
         self.assertAlmostEqual(v["playback_usd"], 10 * RATE)
         self.assertEqual(v["text"], "AWS 사용 금액(추정) · 이번 재생 $0.00 · 오늘 $0.00 / 한도 $1.00 · 누적 $0.00 (음성 0분)")
@@ -479,11 +479,11 @@ class Money(Base):  # T-5, T-6
         for _ in range(37):
             u.add(0.5)
             self.assertLessEqual(u.unsaved, 5.0)
-            on_disk = usage.Usage(self.ledger, RATE, 1.0).today_s()
+            on_disk = aws.Usage(self.ledger, RATE, 1.0).today_s()
             self.assertLessEqual(u.today_s() - on_disk, 5.0)
 
     def test_warn_and_stop_levels(self):
-        u = usage.Usage(self.ledger, 0.01, 1.0)
+        u = aws.Usage(self.ledger, 0.01, 1.0)
         u.add(79)
         self.assertEqual(u.view()["level"], "ok")
         u.add(1)
@@ -493,11 +493,11 @@ class Money(Base):  # T-5, T-6
         self.assertIn("오늘 $1.00 / 한도 $1.00", u.view()["text"])
 
     def test_limit_blocks_transcribe_but_not_whisper(self):
-        u = usage.Usage(self.ledger, RATE, RATE * 2)
+        u = aws.Usage(self.ledger, RATE, RATE * 2)
         u.add(2)
         with self.assertRaises(live.SttBlocked) as e:
             self.app(aws_usage=u).start()
-        self.assertEqual(e.exception.lines, tr.guide(tr.LIMIT, tr.CANNOT))
+        self.assertEqual(e.exception.lines, aws.guide(usage.LIMIT, aws.CANNOT))
         app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(), aws_usage=u)
         s = app.start()  # --stt whisper로 켰으면 계속 쓸 수 있다
         feed_all(s, tone_pcm([(1, False), (2, True), (1, False)]))
@@ -561,7 +561,7 @@ class Default(Base):  # T5-5, T5-6: 처음 켠 화면은 Transcribe이고, 쓸 �
 
     def test_server_without_login_says_why_and_how(self):
         app, out, _ = self.run_main("--mode", "real")
-        want = tr.guide(tr.NO_PROFILE, tr.CANNOT)
+        want = aws.guide(aws.NO_PROFILE, aws.CANNOT)
         self.assertEqual(app.stt_block(), want)
         for x in want:
             self.assertIn(f"[확인 필요] {x}", out)
@@ -575,10 +575,10 @@ class Default(Base):  # T5-5, T5-6: 처음 켠 화면은 Transcribe이고, 쓸 �
         self.assertIsNone(app.session)
 
     def test_logging_in_again_works_without_restarting_the_server(self):
-        svc = tr.MockService()
+        svc = aws.MockService()
         app = self.app(transcribe_service=svc)
         svc.login_error = tr.LOGIN
-        self.assertEqual(app.stt_block(), tr.guide(tr.LOGIN, tr.CANNOT))
+        self.assertEqual(app.stt_block(), aws.guide(tr.LOGIN, aws.CANNOT))
         self.assertRaises(live.SttBlocked, app.start)
         self.assertEqual(svc.connects, 0)
         svc.login_error = ""
@@ -586,7 +586,7 @@ class Default(Base):  # T5-5, T5-6: 처음 켠 화면은 Transcribe이고, 쓸 �
 
     def test_rejected_login_is_read_again(self):
         asked = []
-        svc = tr.Service("p", lambda _: asked.append(1) or {"AccessKeyId": "a", "SecretAccessKey": "b"})
+        svc = aws.Service("p", lambda _: asked.append(1) or {"AccessKeyId": "a", "SecretAccessKey": "b"})
         closes = []
         with mock.patch.object(tr, "Connection", lambda creds, on_result, on_close: closes.append(on_close)):
             for why, reads in ((None, 1), (tr.NETWORK, 1), (tr.LOGIN, 1), (None, 2)):  # 로그인이 거절된 다음에만 다시 읽는다
@@ -637,7 +637,7 @@ class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC �
     def play(self, kind, sec, talk_s=2.0, piece=0.5):
         """합성 소리를 5배 빠르기로 넣는다. 반환: (App, 재생, 멈춤 안내가 나온 때의 소리 위치)."""
         voice_review.use_fake_aws(voice_review.fake_aws(kind, talk_s))
-        app = self.app(transcribe_service=tr.Service("p", lambda _: {"AccessKeyId": "a", "SecretAccessKey": "b"}))
+        app = self.app(transcribe_service=aws.Service("p", lambda _: {"AccessKeyId": "a", "SecretAccessKey": "b"}))
         s, at = app.start(), None
         for i in range(int(sec / piece)):
             s.feed(silence(piece), (i + 1) * piece)
@@ -654,7 +654,7 @@ class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC �
             t0 = time.monotonic()
             stats = app._close(s)["stt"]
             self.assertLess(time.monotonic() - t0, 3, kind)
-            self.assertEqual(self.notes(s), [tr.guide(tr.STALLED)], kind)  # 다시 연결하지 않고 한 번만 알린다
+            self.assertEqual(self.notes(s), [aws.guide(tr.STALLED)], kind)  # 다시 연결하지 않고 한 번만 알린다
             self.assertEqual((stats["error"], stats["reconnects"], stats["gaps"]), (tr.STALLED, 0, [[1.5, 8.0]]), kind)
             self.assertTrue(list((self.dir / "out").glob("live-summary-*.json")), kind)
             app._close(app.start())
@@ -715,7 +715,7 @@ class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC �
 
     def test_slow_connect_is_given_up_and_thrown_away(self):
         go, conn = threading.Event(), mock.Mock()
-        svc = tr.MockService()
+        svc = aws.MockService()
         svc.connect = lambda *a: go.wait(5) and conn
         with mock.patch.object(tr, "CONNECT_S", 0.1):
             s = self.session(svc)
@@ -723,7 +723,7 @@ class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC �
             t0 = time.monotonic()
             s.finish()
         self.assertLess(time.monotonic() - t0, 2)
-        self.assertEqual(self.notes(s), [tr.guide(tr.NETWORK)])
+        self.assertEqual(self.notes(s), [aws.guide(tr.NETWORK)])
         go.set()
         self.wait(lambda: conn.abort.call_count == 2)
 

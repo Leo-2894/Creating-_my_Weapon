@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import judge_unit as ju  # noqa: E402
 from app import judge  # noqa: E402
+from lc import aws  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 
 TRUTH = [{"id": "S1", "label": "위반", "criterion": "C01", "kind": ju.WITH}, {"id": "S2", "label": "정상", "criterion": "", "kind": ju.NEG},
@@ -153,7 +154,7 @@ class Tool(unittest.TestCase):
     def test_sound_over_the_daily_limit_is_not_sent(self):
         with tempfile.TemporaryDirectory() as d:
             self.make(d)
-            with mock.patch.object(ju.tr.Service, "connect") as connect, self.assertRaisesRegex(SystemExit, "보내지 않는다"):
+            with mock.patch.object(aws.Service, "connect") as connect, self.assertRaisesRegex(SystemExit, "보내지 않는다"):
                 self.run_tool(d, "send", "--aws-profile", "x", "--aws-usage-file", f"{d}/u.json", "--reserve-s", "5990")
             connect.assert_not_called()
             self.assertFalse((Path(d) / "h" / "stt.jsonl").exists())

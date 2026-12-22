@@ -15,7 +15,7 @@
   "verdict": "VIOLATION_CANDIDATE",
   "violations": [
     {
-      "violationType": "EFFICACY_EXAGGERATION",
+      "violationType": "MEDICAL_MISCONCEPTION",
       "severity": "HIGH",
       "criterionId": "C01",
       "criterionName": "질병 예방·치료 표방(의약품 오인)",
@@ -43,7 +43,7 @@
   ],
   "reason": "규칙 단어: 치료, 아토피, 최고",
   "alternative": null,
-  "ruleVersion": "42744caf00fa",
+  "ruleVersion": "4839c8cdcfe2",
   "classifier": {
     "status": "NOT_CONNECTED",
     "score": null

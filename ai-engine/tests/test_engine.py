@@ -121,6 +121,8 @@ class Python312(unittest.TestCase):
         self.assertNotIn("requirements-dev", read(ENGINE / "Dockerfile"))
         for path in ENGINE.rglob("*.py"):
             self.assertNotRegex(read(path), r"(?m)^\s*(from|import) lc\b", path.name)
+            if path.parent.name == "app":  # LC-48: 시연 화면의 글은 lc/aws.py에만 있다
+                self.assertNotRegex(read(path), "PowerShell|▶|--aws-", path.name)
             if path.parent.name == "app" and path.name != "__init__.py":
                 self.assertFalse((ROOT / "lc" / path.name).exists(), f"두 벌: {path.name}")
 
@@ -278,8 +280,24 @@ class Contract(unittest.TestCase):
             for ids, kind, severity in rows
             for cid in re.findall(r"C\d\d", ids)
         }
-        self.assertEqual(doc, events.VIOLATION_TYPES)
-        self.assertEqual(set(doc), {c["id"] for c in CRITERIA["criteria"]})
+        data = {c["id"]: (c["violation_type"], c["severity"]) for c in CRITERIA["criteria"]}
+        self.assertEqual(doc, data)
+        self.assertEqual(len(doc), 7)
+
+    def test_every_criterion_has_a_known_type_and_severity(self) -> None:
+        """LC-49: 빠지거나 모르는 이름이 criteria.json에 있으면 여기서 걸린다."""
+        ids = [c["id"] for c in CRITERIA["criteria"]]
+        self.assertEqual(
+            [v.criterionId for v in events.violations(CRITERIA, [(i, None) for i in ids])], ids
+        )
+        for key in ("violation_type", "severity"):
+            broken = copy.deepcopy(CRITERIA)
+            broken["criteria"][0][key] = "EFFICACY_EXAGGERATION"
+            with self.assertRaises(ValidationError):
+                events.violations(broken, [("C01", None)])
+            del broken["criteria"][0][key]
+            with self.assertRaises(KeyError):
+                events.violations(broken, [("C01", None)])
 
 
 class Build(unittest.TestCase):
@@ -290,7 +308,7 @@ class Build(unittest.TestCase):
         self.assertEqual(
             [(v.criterionId, v.violationType, v.severity, v.matchedWords) for v in got],
             [
-                ("C01", "EFFICACY_EXAGGERATION", "HIGH", ["치료", "아토피"]),
+                ("C01", "MEDICAL_MISCONCEPTION", "HIGH", ["치료", "아토피"]),
                 ("C07", "UNSUPPORTED_SUPERLATIVE", "MEDIUM", ["최고"]),
             ],
         )

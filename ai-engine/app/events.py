@@ -22,12 +22,6 @@ STREAM, MAXLEN = "stream:analysis:results", 10_000
 SCHEMAS = Path(__file__).resolve().parents[2] / "docs/api/ai-engine-v0"
 UNJUDGED_REASONS = ("시간 초과", "오류", "한도")
 
-# 기준 ID → (violationType, severity). C06은 6종에 맞는 자리가 없어 임시로 넣었다
-VIOLATION_TYPES = {
-    **dict.fromkeys(("C01", "C02", "C03", "C04", "C05"), ("EFFICACY_EXAGGERATION", "HIGH")),
-    **dict.fromkeys(("C06", "C07"), ("UNSUPPORTED_SUPERLATIVE", "MEDIUM")),
-}
-
 
 def utc(t: dt.datetime) -> str:
     """시간대가 있는 datetime → "2026-12-22T01:02:03.456Z"."""
@@ -83,11 +77,11 @@ class Model(BaseModel):
 
 class Violation(Model):
     violationType: Literal[
-        "EFFICACY_EXAGGERATION",
+        "MEDICAL_MISCONCEPTION",
+        "EXPERIENCE_CLAIM",
         "UNSUPPORTED_SUPERLATIVE",
-        "TESTIMONIAL_EFFICACY",
         "SPEC_MISMATCH",
-        "ABUSE",
+        "PROFANITY_SLANDER",
         "CONDITION_OMITTED",
     ]
     severity: Literal["HIGH", "MEDIUM"]
@@ -279,8 +273,8 @@ def violations(doc: dict[str, Any], hits: Iterable[tuple[str, str | None]]) -> l
         words.setdefault(cid, []).extend([word] if word else [])
     return [
         Violation(
-            violationType=VIOLATION_TYPES[c["id"]][0],
-            severity=VIOLATION_TYPES[c["id"]][1],
+            violationType=c["violation_type"],
+            severity=c["severity"],
             criterionId=c["id"],
             criterionName=c["name"],
             source=[doc["sources"][s]["title"] for s in c["source"]],

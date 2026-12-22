@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stt_timing as st  # noqa: E402
-from lc import stt  # noqa: E402
+from lc import aws, stt  # noqa: E402
 from lc.bench import pct, write_csv  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 from lc.runner import load  # noqa: E402
@@ -130,15 +130,15 @@ def send(a):
     pcm = read_wav(a.home / "voice.wav")
     seconds, rate = len(pcm) / 2 / stt.SR, usage.price()["usd_per_second"]
     if a.mock:
-        clock, service, ledger = stt.VirtualClock(), tr.MockService(punct_every=6, final_s=7.0), usage.Usage(a.home / "usage-mock.json", rate, 1.0)
+        clock, service, ledger = stt.VirtualClock(), aws.MockService(punct_every=6, final_s=7.0), aws.Usage(a.home / "usage-mock.json", rate, 1.0)
     else:
-        clock, service, ledger = stt.RealClock(), tr.Service(a.aws_profile), usage.Usage(a.aws_usage_file, rate, 1.0)
+        clock, service, ledger = stt.RealClock(), aws.Service(a.aws_profile), aws.Usage(a.aws_usage_file, rate, 1.0)
     before = ledger.today_s()
     if seconds > SEND_MAX_S or ledger.blocked() or (before + a.reserve_s + seconds) * rate > ledger.limit:
         raise SystemExit("보낼 수 있는 음성이나 하루 금액 한도를 넘거나 금액 기록을 쓸 수 없다. 보내지 않는다")
     log = st.Log(path)
     log.write(["start", 0.0, {"seconds": seconds}])
-    eng = tr.Engine(st.timed_service(service, log.write, clock.now), ledger)
+    eng = aws.Engine(st.timed_service(service, log.write, clock.now), ledger)
     if not a.mock:
         clock.t0 = time.perf_counter()
     eng.lines = Recorder(log.write, clock.now)

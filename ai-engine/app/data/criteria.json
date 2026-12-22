@@ -1,6 +1,7 @@
 {
   "note": "식약처 화장품 표시·광고 금지 표현 범주의 요지와 참조 위치만 적었다. 원문을 복제하지 않았다. 판정 결과는 검토 후보이며 법적 위반 판정이 아니다. 세부 조항 대응은 전문 검토가 필요하다.",
-  "rule_words_note": "rule_words는 각 기준 summary(S1~S3 범주 요지)의 표현과 기존 mock_keywords에서 만들었다. 녹음·자막·사용자 단어 목록에서 뽑지 않았다. 법률 검토를 거치지 않은 시연용 목록이며 부정·인용 문장도 걸린다. 결과는 검토 후보다.",
+  "rule_words_note": "rule_words는 각 기준 summary(S1~S3 범주 요지)의 표현과 기존 mock_keywords에서 만들었다. 녹음·자막·사용자 단어 목록에서 뽑지 않았다. 법률 검토를 거치지 않은 시연용 목록이며 부정·인용 문장도 걸린다. 결과는 검토 후보다. rule_words_at_start에도 적은 단어는 어절(띄어쓰기로 나뉜 말)의 첫 글자에서 시작할 때만 걸린다: '주인공인'이 '공인'에 걸리지 않게 한다.",
+  "violation_type_note": "violation_type과 severity는 팀 ADR-0003의 위반 유형 6종에 맞춘 것이다. C06은 꼭 맞는 유형이 없어 임시로 넣었다. EXPERIENCE_CLAIM, SPEC_MISMATCH, PROFANITY_SLANDER, CONDITION_OMITTED는 맞는 기준이 없어 판정하지 않는다.",
   "sources": {
     "S1": {
       "title": "화장품 표시·광고 관리 지침(민원인안내서) 안내서-0086-08, 2026-11-30 고시",
@@ -26,6 +27,8 @@
       "id": "C01",
       "name": "질병 예방·치료 표방(의약품 오인)",
       "summary": "질병을 진단·치료·경감·예방한다거나 의약품처럼 효능이 있다고 인식시키는 표현",
+      "violation_type": "MEDICAL_MISCONCEPTION",
+      "severity": "HIGH",
       "source": ["S3", "S1"],
       "mock_keywords": ["치료", "아토피", "여드름 완치", "염증을 없", "무좀"],
       "rule_words": ["치료", "완치", "예방", "질병", "의약품", "아토피", "여드름 완치", "염증을 없", "무좀"]
@@ -34,6 +37,8 @@
       "id": "C02",
       "name": "신체 구조·기능 개선 표방",
       "summary": "피부 재생, 세포 재생, 이중턱 개선, 얼굴 축소처럼 인체 구조나 기능을 바꾼다고 인식시키는 표현",
+      "violation_type": "MEDICAL_MISCONCEPTION",
+      "severity": "HIGH",
       "source": ["S2", "S1"],
       "mock_keywords": ["재생", "이중턱", "축소", "지방 분해"],
       "rule_words": ["재생", "세포 재생", "이중턱", "얼굴 축소", "지방 분해", "체형 개선"]
@@ -42,6 +47,8 @@
       "id": "C03",
       "name": "기능성화장품 오인",
       "summary": "기능성화장품으로 심사·보고되지 않은 제품에 미백·주름 개선·자외선 차단 등 기능성 효능이 있다고 하는 표현",
+      "violation_type": "MEDICAL_MISCONCEPTION",
+      "severity": "HIGH",
       "source": ["S3", "S1"],
       "mock_keywords": ["미백 효과", "주름이 사라", "주름 개선"],
       "rule_words": ["미백 효과", "주름 개선", "주름이 사라", "자외선 차단"]
@@ -50,6 +57,8 @@
       "id": "C04",
       "name": "의료기기·의료 시술 효과 오인",
       "summary": "의료기기나 의료 시술과 같은 효과가 있다고 인식시키는 표현",
+      "violation_type": "MEDICAL_MISCONCEPTION",
+      "severity": "HIGH",
       "source": ["S2", "S1"],
       "mock_keywords": ["시술", "레이저", "필러"],
       "rule_words": ["의료기기", "시술", "레이저", "필러"]
@@ -58,22 +67,30 @@
       "id": "C05",
       "name": "원료·인체 유래 성분 오인",
       "summary": "원료가 기능성 원료이거나 인체 유래 성분(줄기세포 등)이 들어 있다고 잘못 인식시키는 표현",
+      "violation_type": "MEDICAL_MISCONCEPTION",
+      "severity": "HIGH",
       "source": ["S2", "S1"],
       "mock_keywords": ["줄기세포", "고기능성", "인체 유래"],
-      "rule_words": ["줄기세포", "인체 유래", "고기능성", "기능성 원료"]
+      "rule_words": ["줄기세포", "인체 유래", "고기능성", "기능성 원료"],
+      "rule_words_at_start": ["고기능성"]
     },
     {
       "id": "C06",
       "name": "전문가 추천·공인 표방",
       "summary": "의사·약사 등 전문가가 추천·보증했다거나 공인받았다고 하는 표현",
+      "violation_type": "UNSUPPORTED_SUPERLATIVE",
+      "severity": "MEDIUM",
       "source": ["S3"],
       "mock_keywords": ["의사가 추천", "피부과 의사", "약사 추천"],
-      "rule_words": ["의사가 추천", "피부과 의사", "약사 추천", "전문가 추천", "공인"]
+      "rule_words": ["의사가 추천", "피부과 의사", "약사 추천", "전문가 추천", "공인", "국가공인", "정부공인"],
+      "rule_words_at_start": ["공인"]
     },
     {
       "id": "C07",
       "name": "배타적 최상급·사실과 다른 표현",
       "summary": "근거 없이 최고·유일·100% 같은 배타적 표현을 쓰거나 사실과 다르게 인식시키는 표현",
+      "violation_type": "UNSUPPORTED_SUPERLATIVE",
+      "severity": "MEDIUM",
       "source": ["S3"],
       "mock_keywords": ["최고", "유일", "100%", "부작용이 전혀"],
       "rule_words": ["최고", "유일", "100%", "부작용이 전혀"]

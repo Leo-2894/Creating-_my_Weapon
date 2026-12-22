@@ -16,7 +16,7 @@
   "violations": [],
   "reason": "인사말이다.",
   "alternative": null,
-  "ruleVersion": "42744caf00fa",
+  "ruleVersion": "4839c8cdcfe2",
   "classifier": {
     "status": "NOT_CONNECTED",
     "score": null

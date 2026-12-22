@@ -1,5 +1,6 @@
 """모델 호출부. 판정기는 Client만 알면 되므로 다른 모델로 바꿀 때 이 파일에 클라이언트를 더한다."""
 
+import http.client
 import json
 import socket
 import time
@@ -80,6 +81,10 @@ class OllamaClient:
             if isinstance(e.reason, (TimeoutError, socket.timeout)):
                 return CallResult(TIMEOUT, rtt_ms=rtt, detail=f"{self.timeout}s 초과")
             return CallResult(UNREACHABLE, rtt_ms=rtt, detail=type(e.reason).__name__)
+        except (OSError, http.client.HTTPException) as e:
+            # 응답을 기다리거나 읽는 중에 끊기면 urllib이 URLError로 감싸지 않는다
+            rtt = (time.perf_counter() - t0) * 1000
+            return CallResult(UNREACHABLE, rtt_ms=rtt, detail=type(e).__name__)
         rtt = (time.perf_counter() - t0) * 1000
         try:
             data = json.loads(raw)

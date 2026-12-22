@@ -41,11 +41,11 @@
       "properties": {
         "violationType": {
           "enum": [
-            "EFFICACY_EXAGGERATION",
+            "MEDICAL_MISCONCEPTION",
+            "EXPERIENCE_CLAIM",
             "UNSUPPORTED_SUPERLATIVE",
-            "TESTIMONIAL_EFFICACY",
             "SPEC_MISMATCH",
-            "ABUSE",
+            "PROFANITY_SLANDER",
             "CONDITION_OMITTED"
           ],
           "title": "violationType",

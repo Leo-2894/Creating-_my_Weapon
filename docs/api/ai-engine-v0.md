@@ -127,15 +127,24 @@ AI 엔진이 방송 발언을 판정한 결과를 백엔드로 보내는 형식(
 
 ## 위반 유형
 
-영문 이름 가운데 `SPEC_MISMATCH`와 `CONDITION_OMITTED`만 팀 문서(ADR-0003)에 있고, 나머지 네 개는 제안이다. 심각도는 팀 기획안 3.3을 따른다.
+유형 6종은 팀 ADR-0003, 영문 이름은 팀의 앱 간 연동 계약 초안(팀 PR #83, 2026-12-22 확인)을 따른다. 둘 다 아직 제안이라 바뀔 수 있다. 심각도는 팀 기획안 3.3을 따른다. 기준마다의 유형과 심각도는 [criteria.json](../../ai-engine/app/data/criteria.json)의 `violation_type`과 `severity`에 있다.
 
 | 엔진의 기준 | `violationType` | `severity` |
 |---|---|---|
-| C01 질병 치료, C02 신체 기능, C03 기능성 오인, C04 의료 시술, C05 원료 오인 | `EFFICACY_EXAGGERATION` | `HIGH` |
+| C01 질병 치료, C02 신체 기능, C03 기능성 오인, C04 의료 시술, C05 원료 오인 | `MEDICAL_MISCONCEPTION` | `HIGH` |
 | C06 전문가 추천, C07 최상급 | `UNSUPPORTED_SUPERLATIVE` | `MEDIUM` |
-| v0에서는 판정하지 않음 | `TESTIMONIAL_EFFICACY`, `SPEC_MISMATCH`, `ABUSE`, `CONDITION_OMITTED` | - |
 
-C06은 6종에 맞는 자리가 없어 임시로 넣었다.
+**아래 네 유형은 판정하지 않는다.** 맞는 기준이 없어 이벤트에 나오지 않는다. 결과가 `CLEAR`여도 이 네 가지는 확인하지 않은 것이다.
+
+| 판정하지 않는 유형 | `violationType` |
+|---|---|
+| 체험기로 효능 단정 | `EXPERIENCE_CLAIM` |
+| 상품 DB 불일치 | `SPEC_MISMATCH` |
+| 욕설·비방 | `PROFANITY_SLANDER` |
+| 거래 조건 누락 | `CONDITION_OMITTED` |
+
+- C06(전문가 추천·공인)은 6종에 꼭 맞는 자리가 없어 임시로 넣었다. 팀에 물을 것이다.
+- C03(기능성 오인)은 상품 정보를 대조할 수 있게 되면 `SPEC_MISMATCH`로 옮길 수 있다.
 
 ## T18 후보와 다른 점
 
