@@ -326,7 +326,7 @@ class Errors(Base):  # T-4
 
     def test_real_connection_reports_seconds_sent_before_the_drop(self):  # R1-3
         class Ws:
-            n = 0
+            n, dead = 0, False
 
             def send(self, data):
                 self.n += 1
@@ -337,6 +337,23 @@ class Errors(Base):  # T-4
         with self.assertRaises(tr.AwsError) as e:
             conn.send(silence(0.5))
         self.assertEqual((e.exception.kind, round(e.exception.sent_s, 3)), (tr.NETWORK, 0.3))
+
+    def test_drop_between_check_and_send_keeps_the_gap(self):
+        for kind, reconnects in ((tr.NETWORK, 1), (tr.STALLED, 0)):
+            eng, n = tr.Engine(tr.MockService(), self.usage()), []
+
+            def blocked(sec=0.0):
+                n.append(1)
+                if len(n) == 5:  # 끊김을 확인한 뒤, 연결을 꺼내기 전
+                    eng._closed(eng.conn, kind)
+                return ""
+            with mock.patch.object(eng.usage, "blocked", blocked):
+                for _ in range(8):
+                    eng.append(silence(0.5))
+                    eng.pump(eng.pos)
+                eng.finish()
+            stats = eng.stats()
+            self.assertEqual((stats["reconnects"], stats["gaps"][0][0]), (reconnects, 2.0), kind)
 
     def test_no_reply_to_handshake_is_network_error(self):  # R1-4 ㉢
         srv = socket.create_server(("127.0.0.1", 0))
@@ -529,6 +546,7 @@ class Default(Base):  # T5-5, T5-6: 처음 켠 화면은 Transcribe이고, 쓸 �
             self.assertNotIn("확인 필요", out)
         page = live.PAGE.read_text(encoding="utf-8")
         self.assertNotRegex(page, "(?i)whisper")
+        self.assertIn('$("wav").disabled = !has || working || playing;', page)  # R2-2
 
     def test_mock_mode_plays_without_aws_and_still_warns(self):
         with mock.patch.object(tr.subprocess, "run", side_effect=AssertionError("AWS CLI를 불렀다")):
@@ -644,6 +662,38 @@ class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC �
         app, s, at = self.play("aws-quiet", 12)
         stats = app._close(s)["stt"]
         self.assertEqual((at, stats["error"], stats["gaps"], self.notes(s)), (None, "없음", [], []))
+
+    def test_healthy_tls_connection_is_never_cut(self):  # R2-1: 보내기와 받기가 겹쳐도 끊기지 않는다
+        port, end, cut = voice_review.fake_aws("aws-quiet", 0), time.monotonic() + 4, []
+        voice_review.use_fake_aws(port)
+
+        def one():
+            why = []
+            conn = tr.Connection({}, lambda r: None, why.append)
+            try:
+                while time.monotonic() < end and not why:
+                    conn.send(silence(0.5))
+                    time.sleep(0.05)
+            except tr.AwsError as e:
+                why.append(e.kind)
+            cut.extend(why[:1])
+            conn.abort()
+        threads = [threading.Thread(target=one) for _ in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(cut, [])
+
+    def test_no_sound_to_send_is_not_a_stall(self):  # R2-2: 화면이 멈춰 소리를 못 보낸 것은 AWS가 답하지 않은 것이 아니다
+        voice_review.use_fake_aws(voice_review.fake_aws("aws-quiet", 0))
+        why = []
+        conn = tr.Connection({}, lambda r: None, why.append)
+        for _ in range(2):
+            conn.send(silence(0.5))
+            time.sleep(1.5)
+        self.assertEqual(why, [])
+        conn.abort()
 
     def test_no_answer_to_the_end_signal_is_a_gap(self):  # 멈춘 직후 파일이 끝나거나 ⏹를 누른 때
         for kind in ("aws-silent", "aws-stuck"):

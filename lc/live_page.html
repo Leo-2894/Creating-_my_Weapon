@@ -128,7 +128,7 @@ function setButtons() {
   $("pause").disabled = !playing;
   $("stop").disabled = !sid;
   $("restart").disabled = !has;
-  $("play").disabled ||= working; $("restart").disabled ||= working; $("wav").disabled = !has || working;
+  $("play").disabled ||= working; $("restart").disabled ||= working; $("wav").disabled = !has || working || playing;  // 긴 음원을 고치는 동안 화면이 멈춰 소리를 보내지 못한다
 }
 
 // source: 고른 원본. edited: 마지막으로 고친 소리. 편집 값이 모두 비면 원본을 그대로 재생한다

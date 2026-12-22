@@ -158,8 +158,16 @@ class WebSocket:
             body = self.f.read(min(int(heads.get("content-length", 0) or 0), 4096))
             self.sock.close()
             raise HandshakeError(status, body.decode("utf-8", "replace"))
-        self.dead = False
-        self.sock.settimeout(SILENT_S)  # 받기와 보내기 모두. 넘기면 TimeoutError
+        # 두 스레드가 함께 쓰는 TLS 소켓에 시간 제한을 걸면 보내기와 받기가 겹칠 때 멀쩡한 연결이 오류를 낸다. 제한은 watch()가 본다
+        self.sock.settimeout(None)
+        self.dead, self.asked, self.sending = False, None, None  # asked: 보냈는데 아직 답이 없는 첫 때, sending: 지금 보내기를 시작한 때
+
+    def watch(self, done):
+        """done이 될 때까지, 보낸 소리에 답이 없거나 보내기가 막힌 지 SILENT_S가 지나면 연결을 끊어 두 스레드를 깨운다."""
+        while not done.wait(0.1):
+            if any(t and time.monotonic() - t > SILENT_S for t in (self.asked, self.sending)):
+                self.dead = True
+                return self.close()
 
     def send(self, data, op=2):
         mask = os.urandom(4)
@@ -168,11 +176,12 @@ class WebSocket:
                                      else bytes([0x80 | 127]) + struct.pack(">Q", n))
         body = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
         with self.wlock:
+            self.sending = time.monotonic()
+            self.asked = self.asked or self.sending
             try:
                 self.sock.sendall(head + mask + body)
-            except TimeoutError:
-                self.dead = True
-                raise
+            finally:
+                self.sending = None
 
     def recv(self):
         """다음 메시지 (op, 내용). 서버가 닫으면 (8, b'')."""
@@ -181,6 +190,7 @@ class WebSocket:
             h = self.f.read(2)
             if len(h) < 2:
                 return 8, b""
+            self.asked = None
             n = h[1] & 0x7F
             if n == 126:
                 n = struct.unpack(">H", self.f.read(2))[0]
@@ -214,6 +224,11 @@ class WebSocket:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+        if self.dead:  # 상대도 멈췄으면 윈도우의 shutdown은 막힌 보내기와 받기를 깨우지 못한다. 읽기용 파일이 열려 있어도 소켓을 바로 닫는다
+            try:
+                socket.close(self.sock.detach())
+            except OSError:
+                pass
         try:
             self.sock.close()
         except OSError:
@@ -249,14 +264,16 @@ class Connection:
         except (OSError, ValueError):
             raise AwsError(NETWORK) from None
         self.on_result, self.on_close, self.ending = on_result, on_close, False
-        threading.Thread(target=self._read, daemon=True).start()
+        done = threading.Event()
+        threading.Thread(target=self._read, args=(done,), daemon=True).start()
+        threading.Thread(target=self.ws.watch, args=(done,), daemon=True).start()
 
     def send(self, pcm):
         for i in range(0, len(pcm), PIECE):
             try:
                 self.ws.send(encode_event(pcm[i:i + PIECE]))
-            except OSError as e:
-                raise AwsError(STALLED if isinstance(e, TimeoutError) else NETWORK, i / 2 / SR) from None
+            except OSError:
+                raise AwsError(STALLED if self.ws.dead else NETWORK, i / 2 / SR) from None
 
     def finish(self):
         """보낼 음성이 끝났다. AWS가 남은 결과를 확정해 보내고 닫는다."""
@@ -270,7 +287,7 @@ class Connection:
         self.ending = True
         self.ws.close()
 
-    def _read(self):
+    def _read(self, done):
         why = None
         try:
             while True:
@@ -284,13 +301,14 @@ class Connection:
                 if heads.get(":event-type") == "TranscriptEvent":
                     for r in json.loads(body)["Transcript"]["Results"]:
                         self.on_result(r)
-        except TimeoutError:
-            self.ws.dead, why = True, STALLED
         except Exception:  # 어떤 오류든 끊긴 것으로 알린다: 받는 스레드가 말없이 끝나면 자막만 멈춘다
             why = None if self.ending else NETWORK
         else:
             why = why or (None if self.ending else NETWORK)
+        if self.ws.dead:
+            why = STALLED
         self.ws.release()
+        done.set()
         self.on_close(why)
 
 
@@ -529,7 +547,10 @@ class Engine:
                 self._gap(at, at + sec)
                 continue
             with self.lock:
-                conn = self.conn
+                conn, just_lost = self.conn, self.lost
+            if just_lost:  # 위에서 확인한 뒤에 끊겼다: 처음부터 다시 해 빠진 구간을 남긴다
+                self.q.appendleft((at, pcm))
+                continue
             try:
                 if conn is None:
                     if lost:

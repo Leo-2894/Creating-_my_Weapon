@@ -17,6 +17,7 @@ import json
 import re
 import shutil
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -149,8 +150,19 @@ def fake_ollama(kind):
     return f"http://127.0.0.1:{srv.server_address[1]}"
 
 
+def psk(server):
+    """이 PC 안에서만 쓰는 TLS. 미리 나눈 값(PSK)을 써서 인증서와 키 파일이 필요 없다."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    if server:
+        ctx.set_psk_server_callback(lambda identity: b"lc-review-only-local")
+    else:
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        ctx.set_psk_client_callback(lambda hint: ("lc", b"lc-review-only-local"))
+    return ctx
+
+
 def fake_aws(kind, talk_s=10.0):
-    """이 PC 안의 시험용 AWS(암호화 없음). 실제 AWS처럼 소리 조각마다 답한다. 반환: 포트.
+    """이 PC 안의 시험용 AWS(TLS). 실제 AWS처럼 소리 조각마다 답한다. 반환: 포트.
     talk_s초까지는 0.4초마다 단어 하나를 들은 것으로 치고, 그 뒤에는 오류 없이
     aws-silent: 받기만 하고 답하지 않는다 / aws-stuck: 받지도 답하지도 않는다 / aws-quiet: 말이 없을 때처럼 빈 결과만 보낸다."""
     srv = socket.socket()
@@ -187,6 +199,7 @@ def fake_aws(kind, talk_s=10.0):
 
     def one(c):
         try:
+            c = psk(True).wrap_socket(c, server_side=True)
             talk(c)
         except (OSError, IndexError):  # 상대가 끊었다
             c.close()
@@ -204,7 +217,7 @@ def fake_aws(kind, talk_s=10.0):
 
 def use_fake_aws(port):
     transcribe.presign = lambda *a, **k: (f"127.0.0.1:{port}", "/")
-    transcribe.ssl = types.SimpleNamespace(create_default_context=lambda: types.SimpleNamespace(wrap_socket=lambda raw, server_hostname: raw))
+    transcribe.ssl = types.SimpleNamespace(create_default_context=lambda: psk(False))
 
 
 def set_fault(kind, home, rest):
