@@ -316,6 +316,11 @@ class Lines:
         with self.lock:
             return " ".join(t for t in (_join(c["items"][c["done"]:]) for c in self.results.values()) if t)
 
+    def pending_spans(self):
+        """아직 완성하지 않은 단어의 (시작, 끝). 첫 임시 자막 지연을 잴 때 쓴다."""
+        with self.lock:
+            return [(it["StartTime"], it["EndTime"]) for c in self.results.values() for it in c["items"][c["done"]:]]
+
     def last_end(self):
         with self.lock:
             return max((it["EndTime"] for c in self.results.values() for it in c["items"][:c["done"]]), default=None)
