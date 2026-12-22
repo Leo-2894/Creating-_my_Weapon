@@ -12,8 +12,9 @@ import sys
 import time
 from pathlib import Path
 
-from .judge import VALID, NOT_JUDGED, judge
-from .model_client import MockClient, OllamaClient
+from app import resources
+from app.judge import VALID, NOT_JUDGED, judge
+from app.model_client import MockClient, OllamaClient
 
 DATA = Path(__file__).parent / "data"
 CAP_SKIPPED = "상한 초과 미호출"
@@ -26,6 +27,8 @@ FIELDS = [
 
 
 def load(name):
+    if (resources.DATA / name).exists():  # 기준 목록과 요금은 엔진과 같은 파일을 쓴다
+        return resources.load(name)
     return json.loads((DATA / name).read_text(encoding="utf-8"))
 
 

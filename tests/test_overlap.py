@@ -9,7 +9,7 @@ from pathlib import Path
 
 from lc import compare, overlap, stt
 from lc.compare import normalize
-from lc.model_client import OllamaClient
+from app.model_client import OllamaClient
 
 
 class Address(unittest.TestCase):  # 가-1

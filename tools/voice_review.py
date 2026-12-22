@@ -28,10 +28,11 @@ from pathlib import Path
 from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from lc import correct, live, measure, stt, stt_vs, transcribe  # noqa: E402
+from lc import correct, live, measure, stt, stt_vs  # noqa: E402
+from app import transcribe  # noqa: E402
 from lc.bench import pct, write_csv  # noqa: E402
 from lc.compare import edit_distance, normalize  # noqa: E402
-from lc.model_client import ERROR, CallResult, OllamaClient  # noqa: E402
+from app.model_client import ERROR, CallResult, OllamaClient  # noqa: E402
 
 FAULTS = ("ai-down", "ai-502", "ai-hang", "aws-login", "aws-badkey", "aws-net", "aws-drop", "aws-silent", "aws-stuck", "aws-quiet", "aws-limit")
 PRICE_IDS, ROUNDS = ("1", "3", "7"), 5  # 가격을 묻는 질문. 3번은 1번에 이어지는 질문이라 한 재생 안에서 1, 3, 7 순서로 묻는다

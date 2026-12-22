@@ -21,7 +21,7 @@ from pathlib import Path
 from . import context, correct, display, export, live, models, qa, stt
 from .bench import pct, write_csv
 from .compare import edit_distance, normalize
-from .model_client import OllamaClient
+from app.model_client import OllamaClient
 from .runner import load
 
 METHODS = {"off": "끔", "words": "단어 목록만", "local": "PC 안 모델", "external": "외부 모델"}

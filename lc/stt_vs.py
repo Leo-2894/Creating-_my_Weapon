@@ -14,7 +14,8 @@ import re
 import time
 from pathlib import Path
 
-from . import judge, overlap, stt, transcribe as tr, usage
+from app import judge, transcribe as tr, usage
+from . import overlap, stt
 from .bench import pct, write_csv
 from .compare import cer, normalize, window_text, word_recall
 from .runner import UNKNOWN, load

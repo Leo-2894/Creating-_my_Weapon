@@ -9,7 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 from lc import context, correct, display, export, live, measure, qa
-from lc.model_client import ERROR, OK, TIMEOUT, CallResult
+from app.model_client import ERROR, OK, TIMEOUT, CallResult
 from lc.runner import load
 from test_live import SYN, Base, FakeJudge, feed_all, read_export, tone_pcm
 from test_model_edit import ModelServer as _ModelServer

@@ -1,16 +1,21 @@
-# AI 엔진과 Redis. 포트는 이 PC에서만 접속된다
+# AI 엔진과 Redis. 환경변수 이름과 Redis 설정은 팀과 같다. 포트는 이 PC에서만 접속된다
 name: ai-engine  # 없으면 폴더 이름을 쓰는데, 저장소 이름(Creating-_my_Weapon)은 이미지 이름이 될 수 없다
 services:
   redis:
     image: redis:7-alpine
-    ports: ["127.0.0.1:6379:6379"]
+    command: ["redis-server", "--notify-keyspace-events", "Egx"]
+    ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
       retries: 15
   engine:
-    build: .
-    ports: ["127.0.0.1:8000:8000"]
+    build: ./ai-engine
+    environment:  # 컨테이너 안의 값이라 고정한다. 바깥 포트는 .env의 같은 이름으로 바꾼다
+      AI_ENGINE_PORT: 8000
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    ports: ["127.0.0.1:${AI_ENGINE_PORT:-8000}:8000"]
     env_file:
       - path: .env
         required: false

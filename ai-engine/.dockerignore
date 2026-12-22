@@ -1,6 +1,6 @@
 # 필요한 것만 이미지에 넣는다. 키와 .env가 섞이지 않게 나머지는 모두 뺀다
 *
 !requirements.txt
-!engine/
+!app/
 **/__pycache__
 **/.env*

@@ -2,7 +2,7 @@
 import json
 import time
 
-from .model_client import OK, CallResult
+from app.model_client import OK, CallResult
 
 VALID, INVALID, CALL_FAILED, NOT_CALLED = "유효", "무효", "호출 실패", "미호출"
 FIELDS = {"current_product": (str, type(None)), "summary": str, "price": (str, type(None)),

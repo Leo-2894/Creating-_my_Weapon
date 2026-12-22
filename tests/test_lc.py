@@ -2,13 +2,16 @@
 import io
 import json
 import socket
+import subprocess
+import sys
 import unittest
 import urllib.error
+from pathlib import Path
 from unittest import mock
 
 from lc import runner
-from lc.judge import INVALID, NOT_JUDGED, VALID, judge
-from lc.model_client import OK, TIMEOUT, UNREACHABLE, CallResult, MockClient, OllamaClient
+from app.judge import INVALID, NOT_JUDGED, VALID, judge
+from app.model_client import OK, TIMEOUT, UNREACHABLE, CallResult, MockClient, OllamaClient
 
 CRITERIA = runner.load("criteria.json")["criteria"]
 SCRIPT = runner.load("script.json")
@@ -130,6 +133,11 @@ class MockModeAndData(unittest.TestCase):  # AC-1, AC-5
             self.assertTrue(s["title"] and s["url"] and s["checked_at"])
         for u in SCRIPT["utterances"]:
             self.assertTrue(set(u["expected"]["criteria"]) <= ids)
+
+    def test_demo_page_needs_no_extra_packages(self):  # LC-47: 엔진 코드를 불러 써도 엔진의 패키지는 필요 없다
+        code = "import sys, lc.live; print(*{'pydantic', 'fastapi', 'uvicorn', 'redis', 'websockets'} & set(sys.modules))"
+        p = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[1], capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.strip(), p.stderr), (0, "", ""))
 
     def test_percentile(self):
         self.assertEqual(runner.percentile([5, 1, 3, 2, 4], 50), 3)

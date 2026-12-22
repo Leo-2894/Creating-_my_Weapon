@@ -3,8 +3,8 @@ import json
 import threading
 import time
 
-from . import judge
-from .model_client import ERROR, OK, CallResult
+from app import judge
+from app.model_client import ERROR, OK, CallResult
 
 MAX_CHARS, HISTORY, MAX_QUESTION = 12000, 3, 500
 ANSWERED, NOT_FOUND, REJECTED, FAILED = "답함", "확인되지 않음", "버림", "실패"
