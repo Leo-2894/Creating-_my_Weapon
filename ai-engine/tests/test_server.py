@@ -812,6 +812,10 @@ class Returning(Base):
         self.assertEqual(self.joined(), [at(0.8), at(5)])
 
     def test_any_order_leaves_no_hole_and_no_overlap(self) -> None:
+        # 쉼은 가장 길게 두 번(0.4초) 이어진다. 침묵 한도에 못 미쳐야 쉬는 중에 방송이 끝나지 않는다
+        patch = mock.patch.object(broadcast, "KEEP_S", 1.0)
+        patch.start()
+        self.addCleanup(patch.stop)
         h = self.hub(rules("아토피"), llm=None)
 
         def go(seed: int) -> tuple[str, list[str], list[tuple[float, float]]]:
@@ -823,9 +827,10 @@ class Returning(Base):
                 b = b or self.open(h, name)
                 if step == "말":
                     n = rng.randint(1, 8)
-                    self.feed(b, range(seq, seq + n))
+                    took = [b.feed(i, PCM) for i in range(seq, seq + n)]
+                    self.assertTrue(all(took), f"방송이 먼저 끝나 소리를 거절했다: {name} {did}")
                     heard.append((seq / 10, (seq + n) / 10))
-                    seq += n + 60  # 실제로 흐른 시간보다 넉넉히 건너뛴다
+                    seq += n + 100  # 실제로 흐른 시간보다 넉넉히 건너뛴다
                     wait(lambda b=b, at=heard[-1][1]: b.next == round(at * 10))
                 elif step == "쉼":
                     time.sleep(0.2)
