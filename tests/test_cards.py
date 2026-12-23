@@ -189,7 +189,7 @@ class States(Base):
         self.assertEqual([(r["AI 결과"], r["카드 번호"], r["카드 마지막 상태"]) for r in rows],
                          [("경고", "1", "위반 의심")] * 2 + [("통과", "", ""), ("확인 대기", "4", "확인 중")])
         self.assertRegex(rows[0]["카드 상태가 바뀐 시각"], r"^확인 중 \d\d:\d\d\.\d → 위반 의심 \d\d:\d\d\.\d$")
-        self.assertEqual(export.FIELDS[-4], "적용하지 않은 이유")  # 새 열은 맨 뒤에만 있다
+        self.assertEqual(export.FIELDS[-6], "적용하지 않은 이유")  # 새 열은 맨 뒤에만 있다
 
 
 class Script(aws.MockService):

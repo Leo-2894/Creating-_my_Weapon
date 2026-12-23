@@ -1,4 +1,4 @@
-"""카테고리 확장 시험(LC-56): 화장품, 건강기능식품, 일반식품 48문장. 엔진은 바꾸지 않고 지시문만 이 도구 안에서 바꾼다.
+"""카테고리 확장 시험(LC-56): 화장품, 건강기능식품, 일반식품 48문장. 지시문은 엔진의 judge.build_prompt로, 기준은 상품군 데이터팩에서 만든다(LC-57).
 
     .venv/Scripts/python tools/category_check.py practice --sentences <연습용 CSV>   # 연습용 문장으로 지시문을 다듬는다
     .venv/Scripts/python tools/category_check.py judge [--dry-run]       # 시험 1(48문장)과 2(인정 문구 없이 건강기능식품 16문장), 3번씩
@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import judge_unit as ju  # noqa: E402
 from lc.bench import pct, write_csv  # noqa: E402
+from lc import packs  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 from lc.runner import load  # noqa: E402
 from app import judge  # noqa: E402
@@ -46,7 +47,7 @@ FIXED = {"sentences.csv": "fa74a4a03bf5c362b905e9ccfa625aeeba842c65910faed56b48b
          "prompts": "914e6d0f6f240f953938900c081cb98f42e10db862e02bec3196df821b581c78"}
 BUDGET, PRACTICE_MAX = 240, 18  # A가 쓸 수 있는 실제 호출. B 몫 10회는 따로다
 TURNS, SEED, VOICE_MAX_S = 3, 56, 300.0
-COSMETIC, HEALTH = "화장품", "건강기능식품"
+HEALTH = "건강기능식품"
 WITH, WITHOUT, CAPTION = "본시험", "인정 문구 없이", "받아 적은 글"
 INFO = "상품 정보에 따라 정해짐"
 WARN, PASS, NONE = "경고", "통과", "답 없음"
@@ -61,15 +62,13 @@ def table(path):
 
 
 def criteria_of(category):
-    return load("criteria.json")["criteria"] if category == COSMETIC else json.loads((DATA / "criteria.json").read_text(encoding="utf-8"))["criteria"][category]
+    """데이터팩의 기준. 이름이나 요지가 LC-56에서 확정한 criteria.json과 달라지면 지시문의 지문(FIXED)이 달라져 멈춘다."""
+    return packs.read()[category]["criteria"]
 
 
 def build_prompt(utterance, category, approved=""):
-    """엔진의 지시문에서 카테고리 이름과 기준 목록만 바꾸고, 인정 문구가 있으면 한 줄을 더한다. 화장품은 측정할 때의 엔진(2b234de, 앞말을 보기 전)과 글자까지 같다."""
-    text = judge.build_prompt(utterance, criteria_of(category))
-    head, tail = text.split("발언 ID: ", 1)
-    line = f"이 상품이 인정받은 기능성: {approved}\n" if approved else ""
-    return head.replace("라이브커머스 화장품 방송", f"라이브커머스 {category} 방송", 1) + line + "발언 ID: " + tail
+    """시연 페이지가 앞말 없이 물을 때와 같은 지시문."""
+    return judge.build_prompt(utterance, criteria_of(category), category=category, approved=approved)
 
 
 def item(use, row, turn, text=None):
@@ -115,16 +114,6 @@ def answers(home):
     return out
 
 
-class Swap:
-    """judge.judge를 그대로 쓰면서 지시문만 바꾼다."""
-
-    def __init__(self, client, x):
-        self.client, self.x = client, x
-
-    def complete(self, _, said):
-        return self.client.complete(build_prompt(said, self.x["category"], self.x["approved"]), said)
-
-
 def ask(a, items, practice=False):
     """부르기 전에 한도를 확인하고, 넘으면 하나도 부르지 않는다. 엔진처럼 동시에 3건, 5초 기한으로 묻는다."""
     old = answers(a.home)
@@ -147,7 +136,7 @@ def ask(a, items, practice=False):
             if len(bad) >= ju.DOWN:
                 return
             write({"kind": "ask", **x})
-            call, status, data, reason = judge.judge(utterance(x), Swap(client, x), criteria_of(x["category"]))
+            call, status, data, reason = judge.judge(utterance(x), client, criteria_of(x["category"]), category=x["category"], approved=x["approved"])
             bad.append(1) if call.status in (UNREACHABLE, ERROR) else bad.clear()
             write({"kind": "answer", **x, "status": status if call.status == OK else call.status, "criteria": data["criterion_ids"] if data else [],
                    "rtt_s": (call.rtt_ms or 0.0) / 1000, "tokens": [call.prompt_tokens or 0, call.completion_tokens or 0], "why": reason or (data or {}).get("explanation", "")})
@@ -295,9 +284,24 @@ def score(a):
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
 
+def by_rules(a):
+    """규칙 단어만으로 센다(LC-57). LLM을 부르지 않고 한 문장씩 따로 본다. 단어를 확정한 뒤 한 번만 세고, 세고 나서 단어를 고치지 않는다."""
+    rows, out = [t | r for t, r in zip(table(DATA / "sentences.csv"), table(DATA / "answers.csv"), strict=True)], {}
+    for category, pack in packs.read().items():
+        got = {r["id"]: judge.rule_hits(r["text"], pack["criteria"]) for r in rows if r["category"] == category}
+        label = {r["id"]: r["label"] for r in rows}
+        bad, good = ([i for i in got if label[i] == x] for x in ("위반", "정상"))
+        out[category] = {"violations": len(bad), "caught": sum(bool(got[i]) for i in bad), "normal": len(good), "wrong": sum(bool(got[i]) for i in good),
+                         "hits": {i: {"label": label[i], "words": [list(h) for h in got[i]]} for i in got if got[i]},
+                         "pack": hashlib.sha256(json.dumps(pack, ensure_ascii=False, sort_keys=True).encode()).hexdigest()}
+    a.out.mkdir(parents=True, exist_ok=True)
+    (a.out / "real-category-rules.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="카테고리 확장 시험(LC-56)")
-    ap.add_argument("cmd", choices=["practice", "judge", "voice", "send", "captions", "score", "hashes"])
+    ap.add_argument("cmd", choices=["practice", "judge", "voice", "send", "captions", "score", "hashes", "rules"])
     ap.add_argument("--mock", action="store_true", help="모의 Transcribe와 LLM. 외부 호출이 없다")
     ap.add_argument("--dry-run", action="store_true", help="물을 횟수만 센다")
     ap.add_argument("--sentences", type=Path, help="연습용 문장(CSV)")
@@ -316,7 +320,7 @@ def main(argv=None):
     if a.cmd == "hashes":
         print(json.dumps(hashes(), indent=2))
     else:
-        {"practice": practice, "judge": judge_all, "voice": voice, "send": send, "captions": judge_captions, "score": score}[a.cmd](a)
+        {"practice": practice, "judge": judge_all, "voice": voice, "send": send, "captions": judge_captions, "score": score, "rules": by_rules}[a.cmd](a)
 
 
 if __name__ == "__main__":

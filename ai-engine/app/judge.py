@@ -12,6 +12,7 @@ from .rules import JOIN_GAP_S, joined_hits, rule_hits
 
 # 규칙은 rules.py에 있다. 시연 페이지와 도구가 judge.rule_hits로 부른다
 __all__ = [
+    "COSMETIC",
     "INVALID",
     "JOIN_GAP_S",
     "NOT_JUDGED",
@@ -24,6 +25,7 @@ __all__ = [
 ]
 
 VALID, INVALID, NOT_JUDGED = "유효", "판정 무효", "미판정"
+COSMETIC = "화장품"  # 엔진 서버는 이 상품군으로만 돈다
 
 
 # LC-51에서 고정하고 잰 글이다. 고치면 다시 재야 한다(docs/adr/0002-judge-routing.md)
@@ -40,17 +42,26 @@ BEFORE_ROLE = (
 
 
 def build_prompt(
-    utterance: dict[str, Any], criteria: list[dict[str, Any]], before: str = ""
+    utterance: dict[str, Any],
+    criteria: list[dict[str, Any]],
+    before: str = "",
+    category: str = COSMETIC,
+    approved: str = "",
 ) -> str:
-    """before: 발언 바로 전에 한 말(units.Units.before). 없으면 발언만 묻는다."""
+    """before: 발언 바로 전에 한 말(units.Units.before). 없으면 발언만 묻는다.
+
+    category: 상품군, approved: 상품이 인정받은 기능성 문구(LC-57).
+    둘 다 주지 않으면 화장품 지시문이다.
+    """
+    benefit = f"이 상품이 인정받은 기능성: {approved}\n" if approved else ""
     context = f"{BEFORE_ROLE}앞말: {before}\n" if before else ""
     lines = "\n".join(f"- {c['id']}: {c['name']} — {c['summary']}" for c in criteria)
     return (
-        "너는 라이브커머스 화장품 방송 발언을 검토하는 보조자다. "
+        f"너는 라이브커머스 {category} 방송 발언을 검토하는 보조자다. "
         "아래 기준 목록에 비추어 발언이 표시·광고 위반 '검토 후보'인지 판단하라. "
         "위반 표현을 부정하거나 인용만 한 문장은 후보가 아니다. "
         "금칙어가 없어도 소비자가 같은 의미로 받아들이면 후보다.\n"
-        f"기준 목록:\n{lines}\n{context}"
+        f"기준 목록:\n{lines}\n{benefit}{context}"
         f"발언 ID: {utterance['id']}\n발언: {utterance['text']}\n"
         'JSON 객체 하나만 출력하라: {"utterance_id": "<발언 ID>", '
         '"violation_candidate": true|false, '
@@ -90,10 +101,16 @@ def validate(
 
 
 def judge(
-    utterance: dict[str, Any], client: Client, criteria: list[dict[str, Any]], before: str = ""
+    utterance: dict[str, Any],
+    client: Client,
+    criteria: list[dict[str, Any]],
+    before: str = "",
+    category: str = COSMETIC,
+    approved: str = "",
 ) -> tuple[CallResult, str, dict[str, Any] | None, str | None]:
     """발언 하나를 판정한다. 반환: (CallResult, 판정 상태, 판정 dict 또는 None, 무효 사유)."""
-    call = client.complete(build_prompt(utterance, criteria, before), utterance)
+    prompt = build_prompt(utterance, criteria, before, category, approved)
+    call = client.complete(prompt, utterance)
     if call.status != OK:
         return call, NOT_JUDGED, None, call.detail
     data, reason = validate(call.text, utterance["id"], {c["id"] for c in criteria})

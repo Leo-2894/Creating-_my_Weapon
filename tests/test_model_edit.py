@@ -64,12 +64,12 @@ class ModelServer(Server):  # 나-1, 나-2의 기록. Server의 기존 시험도
         Base.setUp(self)
         self.made = []
 
-        def make(use, m):
+        def make(use, m, criteria):
             self.made.append((use, m["model"]))
             return FakeJudge("cand") if use == "judge" else context.MockContextClient()
         eng = live.MockLiveEngine()
         self.app = live.App(eng, None, SyncExecutor, self.out, self.priv, ctx_out=io.StringIO(), criteria=SYN,
-                            make_client=make, model_list=[A, B, C], classifier=MockClassifier(SYN), period=1.0)
+                            make_client=make, model_list=[A, B, C], classifier=MockClassifier, period=1.0)
         self.httpd = live.serve(self.app, 0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()

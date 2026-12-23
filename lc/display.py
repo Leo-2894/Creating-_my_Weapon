@@ -1,4 +1,6 @@
 """화면·종료 요약·서버 시작 안내에 보일 쉬운 한국어(LC-21). CSV·JSON의 이름·단위·상태 값은 여기서 바꾸지 않는다."""
+from . import packs
+
 NONE, UNKNOWN = "아직 없음", "확인 불가"
 # 파일의 상태 값 → AI가 확인하지 못한 이유
 UNASKED = {"상한 초과": "한 번 재생의 AI 호출 한도에 닿아", "정지 취소": "묻기 전에 정지해서", "AI 꺼짐": "AI 판정이 꺼져 있어"}
@@ -96,6 +98,11 @@ def gap_reason(detail):
 
 def criteria_text(ids, names):
     return ", ".join(f"{names.get(i, '기준')} ({i})" for i in ids)
+
+
+def product_text(about):
+    """상품과 인정 문구. 직접 적은 문구가 들어가므로 화면과 저장소 밖 파일에만 쓴다."""
+    return f"시험용 상품 {about['product']}" + ("" if about["approved_kind"] == packs.UNUSED else f" · 인정받은 기능성: {about['approved'] or '없음'}")
 
 
 def clock(sec):
@@ -246,6 +253,7 @@ def summary_view(s):
     for d, n in w["ai_gap"]["reasons"].items():
         reasons[gap_reason(d)] = reasons.get(gap_reason(d), 0) + n
     out = [
+        f"상품군: {s['pack']['category']} · 시험용 상품 {s['pack']['product']}" + ("" if s["pack"]["approved"] == packs.UNUSED else f" · 인정 문구: {s['pack']['approved']}"),
         f"처리 방식: {device(s['device'])}",
         f"음성 인식: {stt_text(s['stt'])}",
         f"재생한 음성: {duration(s['audio_s'])}",
