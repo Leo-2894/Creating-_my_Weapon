@@ -3,7 +3,9 @@ name: ai-engine  # 없으면 폴더 이름을 쓰는데, 저장소 이름(Creati
 services:
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--notify-keyspace-events", "Egx"]
+    command: ["redis-server", "--notify-keyspace-events", "Egx", "--requirepass", "${REDIS_PASSWORD:-}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}  # 아래 헬스체크가 쓴다
     ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -15,10 +17,10 @@ services:
       AI_ENGINE_PORT: 8000
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       # 아래는 .env나 셸의 값을 넘긴다
-      ENGINE_TOKEN: ${ENGINE_TOKEN:-}
       ENGINE_MODE: ${ENGINE_MODE:-real}
-      LLM_URL: ${LLM_URL:-http://host.docker.internal:11434}  # 컨테이너의 127.0.0.1은 이 PC가 아니다
+      LLM_URL: ${LLM_URL:-}  # 비어 있으면 규칙만 쓴다. 이 PC의 Ollama는 http://host.docker.internal:11434
       LLM_MAX_CALLS: ${LLM_MAX_CALLS:-1000}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}

@@ -3,8 +3,8 @@
     python -m devtools.read_events --mock          # ai-engine/에서. Ctrl+C나 --seconds로 끝낸다
 
 자막은 화면에 적지 않는다.
-틀린 이벤트, 겹친 eventId, LLM으로 두 번 간 줄이 있으면 종료 코드가 1이다.
-지연은 말이 끝난 때(spokenEndAt)부터 이 도구가 받은 때까지다.
+틀린 이벤트나 겹친 eventId가 있으면 종료 코드가 1이다.
+지연은 말이 끝난 때(spokenAt)부터 이 도구가 받은 때까지다.
 음성을 보내는 것과 같은 PC에서 재야 맞다.
 """
 
@@ -13,7 +13,6 @@ import collections
 import datetime as dt
 import json
 import math
-import os
 import re
 import sys
 import time
@@ -22,8 +21,13 @@ from typing import Any
 from redis import Redis, ResponseError
 
 from app.events import SCHEMAS, STREAM
+from app.hub import Settings
 
-FILES = {"JUDGMENT": "judgment", "ENGINE_STATUS": "engine-status"}
+FILES = {
+    "envelope": "envelope",
+    "STT_JUDGMENT_RESULT": "stt-judgment-result",
+    "ANALYSIS_GAP": "analysis-gap",
+}
 
 
 def valid(value: object, schema: dict[str, Any], root: dict[str, Any]) -> bool:
@@ -36,6 +40,7 @@ def valid(value: object, schema: dict[str, Any], root: dict[str, Any]) -> bool:
         "number": (int, float),
         "integer": int,
         "null": type(None),
+        "boolean": bool,
     }
     has, ok = lambda key, kind: key in schema and isinstance(value, kind), []
     for key, arg in schema.items():
@@ -52,7 +57,9 @@ def valid(value: object, schema: dict[str, Any], root: dict[str, Any]) -> bool:
                 valid(value, schema.get("then" if valid(value, arg, root) else "else", {}), root)
             )
         elif key == "type":
-            ok.append(isinstance(value, is_a[arg]) and not isinstance(value, bool))
+            ok.append(
+                isinstance(value, is_a[arg]) and isinstance(value, bool) == (arg == "boolean")
+            )
         elif key == "const":
             ok.append(value == arg)
         elif key == "enum":
@@ -99,46 +106,36 @@ class Reader:
         self.seen: collections.Counter[str] = collections.Counter()
         self.kinds: collections.Counter[str] = collections.Counter()
         self.wrong = 0
-        self.judged: collections.Counter[tuple[str, int]] = collections.Counter()  # LLM에 간 줄
-        self.ruled: set[tuple[str, int]] = set()
         self.delays: dict[str, list[float]] = {}
 
     def take(self, item: dict[str, str], now: dt.datetime) -> str:
         """이벤트 하나를 확인하고 화면에 적을 한 줄을 돌려준다."""
-        schema = self.schemas.get(item.get("type", ""))
+        envelope, schema = self.schemas["envelope"], self.schemas.get(item.get("eventType", ""))
         try:
             e = json.loads(item["payload"])
-            ok = schema is not None and valid(e, schema, schema)
+            ok = valid(item, envelope, envelope) and bool(schema) and valid(e, schema, schema)
         except (KeyError, ValueError):
             ok = False
         if not ok:
             self.wrong += 1
             return "형식이 틀린 이벤트"
-        again = " (겹침)" if self.seen[e["eventId"]] else ""
-        self.seen[e["eventId"]] += 1
-        if item["type"] == "ENGINE_STATUS":
-            what = f"{e['phase']} {e['mode']} gap={e['gap']}"
-            self.kinds[e["phase"]] += 1
+        again = " (겹침)" if self.seen[item["eventId"]] else ""
+        self.seen[item["eventId"]] += 1
+        if item["eventType"] == "ANALYSIS_GAP":
+            kind = f"ANALYSIS_GAP {e['reason']}"
+            what = f"{e['gapStartedAt']} ~ {e['gapEndedAt']}"
         else:
-            end = dt.datetime.fromisoformat(e["spokenEndAt"])
-            delay = (now - end).total_seconds()
-            what = f"{e['verdict']} 상품={e['productId']} {delay:.2f}초"
-            self.kinds[f"{e['stage']} {e['verdict']}"] += 1
-            lines = [(e["sessionId"], i) for i in e["lineIds"]]
-            if e["stage"] == "RULE":
-                self.ruled.update(lines)
-            elif not again:
-                self.judged.update(lines)
-            if e["verdict"] != "UNJUDGED":
-                self.delays.setdefault(e["stage"], []).append(delay)
-        return f"{e['eventId']} {what}{again}"
+            delay = (now - dt.datetime.fromisoformat(e["spokenAt"])).total_seconds()
+            self.delays.setdefault(e["stage"], []).append(delay)
+            kind = f"{e['stage']} {'운영자에게만' if e['reviewRequired'] else '시청자에게도'}"
+            what = f"{e['utteranceId']} {'+'.join(e['criterionIds'])} {delay:.2f}초"
+        self.kinds[kind] += 1
+        return f"{kind} {what}{again}"
 
     def summary(self) -> str:
         total, repeated = sum(self.seen.values()), sum(n - 1 for n in self.seen.values())
         lines = [
             f"이벤트 {total}개, 형식이 틀린 것 {self.wrong}개, 겹친 것 {repeated}개",
-            f"LLM에 간 줄 {len(self.judged)}개, 두 번 간 줄 {self.twice()}개, "
-            f"LLM 결과와 묶이지 않은 규칙 경고 {len(self.ruled - set(self.judged))}개",
             *(f"  {k}: {n}" for k, n in sorted(self.kinds.items())),
             *(
                 f"  말 끝 → {k} 이벤트: p50 {p(v, 0.5):.2f}초, p95 {p(v, 0.95):.2f}초 ({len(v)}개)"
@@ -147,11 +144,8 @@ class Reader:
         ]
         return "\n".join(lines)
 
-    def twice(self) -> int:
-        return sum(n > 1 for n in self.judged.values())
-
     def bad(self) -> bool:
-        return bool(self.wrong or self.twice()) or any(n > 1 for n in self.seen.values())
+        return bool(self.wrong) or any(n > 1 for n in self.seen.values())
 
 
 def read(redis: Redis, args: argparse.Namespace, reader: Reader) -> None:
@@ -176,12 +170,18 @@ def main() -> int:
     ap.add_argument("--mock", action="store_true", help="모의 스트림을 읽는다")
     ap.add_argument("--group", default="read-events", help="소비자 그룹. 새 이름이면 처음부터")
     ap.add_argument("--seconds", type=float, default=0, help="이만큼 읽고 끝낸다. 0이면 계속")
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("REDIS_PORT") or 6379))
     args = ap.parse_args()
-    reader = Reader()
+    reader, s = Reader(), Settings.from_env()  # Redis 주소와 비밀번호는 엔진과 같은 환경변수
+    redis = Redis(
+        host=s.redis_host,
+        port=s.redis_port,
+        password=s.redis_password or None,
+        ssl=s.redis_ssl,
+        decode_responses=True,
+        socket_timeout=5,
+    )
     try:
-        read(Redis(args.host, args.port, decode_responses=True, socket_timeout=5), args, reader)
+        read(redis, args, reader)
     except KeyboardInterrupt:
         print("멈춤")
     print(reader.summary())

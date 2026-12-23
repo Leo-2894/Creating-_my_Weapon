@@ -8,9 +8,22 @@ from collections.abc import Collection
 from typing import Any
 
 from .model_client import OK, CallResult, Client
+from .rules import JOIN_GAP_S, joined_hits, rule_hits
+
+# 규칙은 rules.py에 있다. 시연 페이지와 도구가 judge.rule_hits로 부른다
+__all__ = [
+    "INVALID",
+    "JOIN_GAP_S",
+    "NOT_JUDGED",
+    "VALID",
+    "build_prompt",
+    "joined_hits",
+    "judge",
+    "rule_hits",
+    "validate",
+]
 
 VALID, INVALID, NOT_JUDGED = "유효", "판정 무효", "미판정"
-JOIN_GAP_S = 1.0  # 이보다 떨어진 두 줄은 규칙 검사에서 잇지 않는다
 
 
 def build_prompt(utterance: dict[str, Any], criteria: list[dict[str, Any]]) -> str:
@@ -68,53 +81,3 @@ def judge(
         return call, NOT_JUDGED, None, call.detail
     data, reason = validate(call.text, utterance["id"], {c["id"] for c in criteria})
     return call, (VALID if data else INVALID), data, reason
-
-
-def _flat(text: str) -> tuple[str, set[int]]:
-    """띄어쓰기를 없앤 글과, 어절의 첫 글자 위치(맨 앞의 따옴표, 괄호 같은 기호는 건너뛴다)."""
-    flat, starts = "", set()
-    for word in text.split():
-        starts.add(len(flat) + next((i for i, ch in enumerate(word) if ch.isalnum()), 0))
-        flat += word
-    return flat, starts
-
-
-def _found(word: str, criterion: dict[str, Any], flat: str, starts: set[int]) -> bool:
-    """rule_words_at_start에 든 단어는 어절의 첫 글자에서 시작할 때만 찾는다: "주인공인" 제외."""
-    w = "".join(word.split())
-    if word not in criterion.get("rule_words_at_start", []):
-        return w in flat
-    return any(flat.startswith(w, i) for i in starts)
-
-
-def rule_hits(text: str, criteria: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """규칙 대조(LC-17): [(기준 ID, 걸린 규칙 단어)].
-
-    띄어쓰기는 무시한다. 부정·인용 문장도 걸린다(의도된 한계).
-    """
-    flat, starts = _flat(text)
-    return [
-        (c["id"], w)
-        for c in criteria
-        for w in c.get("rule_words", [])
-        if _found(w, c, flat, starts)
-    ]
-
-
-def joined_hits(
-    prev: dict[str, Any] | None, line: dict[str, Any], criteria: list[dict[str, Any]]
-) -> list[tuple[str, str]]:
-    """두 줄에 걸친 표현: 앞줄에서 시작해 이번 줄에서 끝나는 것만. 이번 줄이 스스로 걸린 것은 뺀다.
-    앞줄이 없거나 두 줄 사이가 1초를 넘으면 잇지 않는다. 세 줄 이상에 걸친 표현은 찾지 못한다."""
-    if not prev or line["start"] - prev["end"] > JOIN_GAP_S + 1e-6:
-        return []
-    (a, starts), (b, _) = _flat(prev["text"]), _flat(line["text"])
-    own, out = rule_hits(line["text"], criteria), []
-    for c in criteria:
-        for w in c.get("rule_words", []):
-            n = len("".join(w.split())) - 1
-            cut = max(0, len(a) - n)  # 경계 양쪽 n글자: 이 안에서 찾으면 반드시 두 줄에 걸친다
-            near = {i - cut for i in starts if i >= cut}
-            if n and (c["id"], w) not in own and _found(w, c, a[cut:] + b[:n], near):
-                out.append((c["id"], w))
-    return out

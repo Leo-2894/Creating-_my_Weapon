@@ -1,0 +1,21 @@
+{
+  "broadcastSessionId": "sess-42-01",
+  "utteranceId": "utt-42-120400",
+  "productId": null,
+  "spokenAt": "2027-01-05T11:02:05.900Z",
+  "judgedAt": "2027-01-05T11:02:09.100Z",
+  "stage": "LLM_RAG",
+  "ruleVersion": "9738a91d394d",
+  "criterionIds": [
+    "C01"
+  ],
+  "violationTypes": [
+    "MEDICAL_MISCONCEPTION"
+  ],
+  "severity": "HIGH",
+  "reviewRequired": false,
+  "utteranceText": "며칠만 바르면 병원 갈 일이 없어요",
+  "reason": "질병이 낫는다고 받아들일 수 있는 표현입니다.",
+  "lawRef": "화장품법 제13조 제1항 제1호",
+  "alternative": "피부 건강을 유지하기 위해 바르는 화장품입니다"
+}

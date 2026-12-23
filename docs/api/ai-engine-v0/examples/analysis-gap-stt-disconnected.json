@@ -1,0 +1,6 @@
+{
+  "broadcastSessionId": "sess-42-01",
+  "gapStartedAt": "2027-01-05T11:10:00.400Z",
+  "gapEndedAt": "2027-01-05T11:10:31.200Z",
+  "reason": "STT_DISCONNECTED"
+}

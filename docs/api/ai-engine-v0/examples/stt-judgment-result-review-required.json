@@ -1,0 +1,23 @@
+{
+  "broadcastSessionId": "sess-42-01",
+  "utteranceId": "utt-42-95600",
+  "productId": 101,
+  "spokenAt": "2027-01-05T11:01:38.300Z",
+  "judgedAt": "2027-01-05T11:01:39.900Z",
+  "stage": "RULE",
+  "ruleVersion": "9738a91d394d",
+  "criterionIds": [
+    "C01",
+    "C07"
+  ],
+  "violationTypes": [
+    "MEDICAL_MISCONCEPTION",
+    "UNSUPPORTED_SUPERLATIVE"
+  ],
+  "severity": "HIGH",
+  "reviewRequired": true,
+  "utteranceText": "아토피 치료에 최고라는 말은 사실이 아니에요",
+  "reason": "검토 후보: 질병 예방·치료 표방(의약품 오인), 배타적 최상급·사실과 다른 표현 (걸린 말: 치료, 아토피, 최고)",
+  "lawRef": "화장품법 제13조 제1항 제1호 / 화장품법 제13조 제2항, 시행규칙 별표 5 제2호 사목",
+  "alternative": "피부 건강을 유지하기 위해 바르는 화장품입니다 / 저희가 자신 있게 소개하는 제품입니다"
+}

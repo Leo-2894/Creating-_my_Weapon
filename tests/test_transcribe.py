@@ -704,6 +704,18 @@ class Stalled(Base):  # R1-1, R1-2: 연결이 오류 없이 멈춘다. 이 PC �
             stats = app._close(s)["stt"]
             self.assertEqual((at, stats["gaps"]), (None, [[1.5, 2.5]]), kind)
 
+    def test_cut_after_the_end_signal_is_a_gap(self):  # #42 R1-3: 정상 종료와 구분한다
+        for kind, gaps in (("aws-cut", [[1.5, 2.5]]), ("aws-quiet", [])):
+            app, s, at = self.play(kind, 2.5)
+            stats = app._close(s)["stt"]
+            self.assertEqual((at, stats["error"], stats["gaps"]), (None, "없음", gaps), kind)
+
+    def test_late_gap_does_not_erase_a_later_one(self):
+        eng = tr.Engine(aws.MockService(), mock.Mock())
+        for s, e in ((10, 15), (8, 9), (15, 16), (9, 10)):
+            eng._gap(s, e)
+        self.assertEqual(eng.gaps, [[8, 16]])
+
     def test_blocked_send_gives_up(self):
         voice_review.use_fake_aws(voice_review.fake_aws("aws-stuck", 0))
         why, done = [], threading.Event()

@@ -23,15 +23,15 @@ log = logging.getLogger(__name__)
 
 HELLO_S = 5.0  # 첫 메시지를 기다리는 시간
 MAX_MESSAGE = 64 * 1024
-# WebSocket 닫는 이유(RFC 6455): 정상, 약속과 다름
-DONE, WRONG = 1000, 1008
+# WebSocket 닫는 이유(RFC 6455): 정상, 방송이 끝남, 약속과 다름
+# 1001: 엔진이 방송을 끝냈다(소리가 오래 오지 않았거나 서버가 꺼진다)
+DONE, OVER, WRONG = 1000, 1001, 1008
+WATCH_S = 0.2
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.hub = hub = app.state.hub or Hub(Settings.from_env())
-    if not hub.settings.token:
-        log.warning("ENGINE_TOKEN이 비어 있어 음성 연결을 모두 거절한다")
     yield
     await asyncio.to_thread(hub.close)
     app.state.hub = None
@@ -62,7 +62,7 @@ async def stt_ws(ws: WebSocket) -> None:
         if not broadcast:
             await ws.close(WRONG)
             return
-        await ws.close(await _listen(ws, broadcast))
+        await ws.close(await _until_end(ws, broadcast))
     except WebSocketDisconnect:
         log.info("음성 연결이 끊겼다")
 
@@ -76,14 +76,23 @@ async def _hello(ws: WebSocket) -> Broadcast | None:
     except (TimeoutError, KeyError, ValidationError) as e:
         log.warning("음성 연결 거절: 첫 메시지 %s", type(e).__name__)
         return None
-    if not hub.allowed(hello.token):
-        log.warning("음성 연결 거절: 토큰")
-        return None
     try:
-        return hub.open(hello)
+        return await asyncio.to_thread(hub.admit, hello)  # Redis를 기다리는 동안 서버를 막지 않는다
     except Refused as e:
-        log.warning("음성 연결 거절: %r %s", hello.sessionId, e)
+        log.warning("음성 연결 거절: %s", e)
         return None
+
+
+async def _until_end(ws: WebSocket, broadcast: Broadcast) -> int:
+    """듣다가 방송이 끝나면 소리가 오지 않아도 닫는다. 반환: 닫는 이유."""
+    listening = asyncio.create_task(_listen(ws, broadcast))
+    try:
+        while not (await asyncio.wait({listening}, timeout=WATCH_S))[0]:
+            if broadcast.ended:
+                return OVER
+        return listening.result()
+    finally:
+        listening.cancel()
 
 
 async def _listen(ws: WebSocket, broadcast: Broadcast) -> int:
@@ -94,7 +103,8 @@ async def _listen(ws: WebSocket, broadcast: Broadcast) -> int:
             raise WebSocketDisconnect(m["code"])
         data, text = m.get("bytes"), m.get("text")
         if data is not None and len(data) == 4 + PIECE:
-            broadcast.feed(int.from_bytes(data[:4], "big"), data[4:])
+            if not broadcast.feed(int.from_bytes(data[:4], "big"), data[4:]):
+                return OVER
         elif text is not None and _is_end(text):
             broadcast.end()
             return DONE

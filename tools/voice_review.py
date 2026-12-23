@@ -164,7 +164,7 @@ def local_tls(server):
 def fake_aws(kind, talk_s=10.0):
     """이 PC 안의 시험용 AWS(TLS). 실제 AWS처럼 소리 조각마다 답한다. 반환: 포트.
     talk_s초까지는 0.4초마다 단어 하나를 들은 것으로 치고, 그 뒤에는 오류 없이
-    aws-silent: 받기만 하고 답하지 않는다 / aws-stuck: 받지도 답하지도 않는다 / aws-quiet: 말이 없을 때처럼 빈 결과만 보낸다."""
+    aws-silent: 받기만 하고 답하지 않는다 / aws-stuck: 받지도 답하지도 않는다 / aws-cut: 끝 신호를 받으면 남은 결과 없이 끊는다 / aws-limit: 첫 소리에 오류를 보내고 끊는다 / aws-quiet: 말이 없을 때처럼 빈 결과만 보낸다."""
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     srv.bind(("127.0.0.1", 0))
@@ -187,7 +187,12 @@ def fake_aws(kind, talk_s=10.0):
                 return c.close()
             pcm = transcribe.decode_event(bytes(b ^ mask[i % 4] for i, b in enumerate(data)))[1]
             t += len(pcm) / 2 / transcribe.SR
-            if kind != "aws-quiet" and t > talk_s:
+            if kind == "aws-limit":
+                frame(2, transcribe.encode_event(b'{"Message": "limit"}', {":message-type": "exception", ":exception-type": "LimitExceededException"}))
+                return c.close()
+            if kind == "aws-cut" and not pcm:
+                return c.close()
+            if kind not in ("aws-quiet", "aws-cut") and t > talk_s:
                 if kind == "aws-stuck":
                     return threading.Event().wait()
                 continue

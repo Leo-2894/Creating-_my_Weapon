@@ -12,7 +12,7 @@ from pathlib import Path
 
 from lc import aws, context, export, live
 from lc.runner import load
-from app import broadcast, usage
+from app import broadcast, llm_stage, usage
 from app.model_client import OK, TIMEOUT, CallResult
 from app.transcribe import PIECE
 
@@ -233,12 +233,13 @@ class SameUnits(Base):  # V-3
     def engine_units(self, script, n):
         seen = []
 
-        class Keep(broadcast.Broadcast):
-            def _to_llm(self, units):
+        class Keep(llm_stage.LlmStage):
+            def _ask_all(self, units):
                 seen.extend([[x.text for x in u] for u in units])
-        sent = []
-        parts = broadcast.Parts(load("criteria.json"), self.judge, usage.Usage(self.dir / "e.json", RATE, 1.0), sent.append)
-        b = Keep(broadcast.Hello(broadcastId="b", sessionId="s", capturedAt="2026-12-23T00:00:00.000Z", token=""), script, parts)
+        criteria, sent = load("criteria.json")["criteria"], []
+        shared = llm_stage.LlmParts(criteria, self.judge)
+        parts = broadcast.Parts(criteria, usage.Usage(self.dir / "e.json", RATE, 1.0), sent.append, lambda session, send: Keep(shared, session, send))
+        b = broadcast.Broadcast(broadcast.Hello(broadcastId="b", sessionId="s", capturedAt="2026-12-23T00:00:00.000Z", token="t"), script, parts)
         for i in range(n):
             b.feed(i, bytes(3200))
         b.end()
@@ -293,7 +294,7 @@ class SameUnits(Base):  # V-3
 
     def test_one_copy_of_the_code(self):
         root = Path(live.__file__).parent
-        self.assertIs(live.Units, broadcast.Units)
+        self.assertIs(live.Units, llm_stage.Units)
         for p in root.glob("*.py"):
             self.assertIsNone(re.search(r"UNIT_S|class Units", p.read_text(encoding="utf-8")), p.name)
         self.assertEqual(live.QUIET_S, broadcast.QUIET_S)
