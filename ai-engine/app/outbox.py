@@ -1,6 +1,7 @@
 """이벤트를 Redis Streams로 보낸다(LC-46). 모든 방송이 하나를 함께 쓴다.
 
 못 보낸 이벤트는 순서대로 다시 보내고 eventId와 payload는 바뀌지 않는다. timestamp는 보내는 때다.
+형식이 틀려 늘 실패할 이벤트는 버린다. 버린 수는 dropped에 더하고 까닭은 로그에 적는다.
 Redis가 받았는데 답만 못 받은 때는 같은 eventId로 두 번 들어갈 수 있다. 백엔드가 거른다.
 """
 
@@ -9,6 +10,7 @@ import logging
 import threading
 import time
 
+from pydantic import ValidationError
 from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
@@ -75,7 +77,26 @@ class Outbox:
                     return
                 item = self.q[0]
             try:
-                self.redis.xadd(self.stream, entry(item), maxlen=MAXLEN, approximate=True)
+                fields = entry(item)
+            except Exception as e:  # 다시 해도 늘 실패한다. 남겨 두면 모든 방송의 결과가 막힌다
+                with self.wake:
+                    if self.q and self.q[0] is item:  # 넘쳐서 버려졌으면 이미 셌다
+                        self.q.popleft()
+                        self.dropped, told = self.dropped + 1, told + 1
+                # 오류 글에는 받은 값이 들어 있어 틀린 필드와 까닭만 적는다
+                why: object = type(e).__name__
+                if isinstance(e, ValidationError):
+                    why = [(d["loc"], d["type"]) for d in e.errors()]
+                log.error(
+                    "보낼 수 없는 이벤트를 버렸다: %r %s %s %s",
+                    item.broadcast,
+                    item.type,
+                    item.id,
+                    why,
+                )
+                continue
+            try:
+                self.redis.xadd(self.stream, fields, maxlen=MAXLEN, approximate=True)
             except Exception as e:  # 어떤 오류든 이 스레드가 끝나면 모든 방송의 결과가 사라진다
                 if self.ok:
                     log.warning("Redis에 보내지 못해 모아 둔다: %s", type(e).__name__)

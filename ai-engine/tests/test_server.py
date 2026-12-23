@@ -4,6 +4,7 @@
 """
 
 import concurrent.futures
+import dataclasses
 import datetime as dt
 import http.server
 import json
@@ -225,6 +226,12 @@ def product(number: int, sec: float, status: str = "UNKNOWN", codes: object = CO
             "updatedAt": at(sec),
         }
     )
+
+
+def gaps(count: int, broadcast: str = "b") -> list[events.Event]:
+    text = (events.SCHEMAS / "examples/analysis-gap-audio-lost.json").read_text("utf-8")
+    ids = [events.event_id(broadcast, str(n)) for n in range(count)]
+    return [events.Event(i, "ANALYSIS_GAP", broadcast, text) for i in ids]
 
 
 def rules(text: str, final_s: float = 0.4) -> Callable[[str], MockService]:
@@ -578,6 +585,149 @@ class Functional(Base):
             self.finish(b)
             (got,) = self.results(stage="LLM_RAG")
             self.assertEqual((got["violationTypes"], got["reviewRequired"]), ([MEDICAL], review))
+
+
+class Values(Base):
+    """LC-62: 등록한 가격·용량과 다르게 말하면 운영자에게만 알린다."""
+
+    def said(self, text: str, *snapshots: str | bytes, final_s: float = 0.4) -> list[Event]:
+        """snapshots를 차례로 본 방송에서 나간 비교 결과. final_s마다 한 줄이 완성된다."""
+        self.no_poll()
+        self.redis.items.clear()
+        b = self.open(self.hub(rules(text, final_s), llm=None))
+        with mock.patch.object(broadcast, "utc", return_value=at(9)):  # 깨진 값을 본 때
+            for s in snapshots:
+                b.see_product(s if isinstance(s, bytes) else s.encode())
+        self.feed(b, range(4 * len(text.split())))
+        self.finish(b)
+        got = self.results()
+        self.rest = [e for e in got if e["criterionIds"][0] not in ("P01", "P02")]
+        return [e for e in got if e not in self.rest]
+
+    def sold(self, sec: float = 0, number: int = 1, **values: object) -> str:
+        given = {"productName": "시험 앰플 50ml", "price": 29900} | values
+        return json.dumps(json.loads(product(number, sec, NO)) | given)
+
+    def test_event_for_the_operator(self) -> None:
+        """G-2."""
+        for final_s in (0.4, 1.2):  # 한 단어가 한 줄, 문장이 한 줄
+            (got,) = self.said("이만 구천 원이에요.", self.sold(number=7), final_s=final_s)
+            self.assertEqual(
+                {k: v for k, v in got.items() if k not in ("judgedAt", "at", "utteranceId")},
+                {
+                    "broadcastSessionId": "s1",
+                    "productId": 7,
+                    "spokenAt": at(1.16),
+                    "stage": "RULE",
+                    "ruleVersion": broadcast.CHECK_VERSION,
+                    "criterionIds": ["P01"],
+                    "violationTypes": [SPEC],
+                    "severity": "HIGH",
+                    "reviewRequired": True,
+                    "utteranceText": "이만 구천 원이에요.",
+                    "reason": "등록한 가격은 29,900원인데 29,000원이라고 말했습니다.",
+                    "lawRef": "",
+                    "alternative": "가격은 상품 정보에 적힌 금액을 확인해 주세요",
+                },
+            )
+        (got,) = self.said("30ml에 만 원이에요.", self.sold(), final_s=1.2)
+        self.assertEqual((got["criterionIds"], got["violationTypes"]), (["P01", "P02"], [SPEC]))
+        self.assertIn("50ml인데 30ml라고", got["reason"])
+
+    def test_words_that_change_the_meaning_are_in_the_next_line(self) -> None:
+        """한 단어가 한 줄이다."""
+        for text, count in (
+            ("만 원 할인해 드려요.", 0),
+            ("원래 4만 원이에요.", 0),
+            ("두 개에 5만 원이에요.", 0),
+            ("3만 원도 안 해요.", 0),
+            ("2만 9천 9백 원이에요.", 0),
+            ("2만 9천 원이에요.", 1),
+            ("정가 4만 원인데 오늘은 2만 원이에요.", 1),
+            ("오늘은 2만 원이에요", 1),  # 마침표 없이 방송이 끝났다
+        ):
+            self.assertEqual(len(self.said(text, self.sold())), count, text)
+
+    def test_every_value_is_told_wherever_the_lines_are_cut(self) -> None:
+        """값마다 이벤트에 한 번 들어 있고, 다른 이벤트는 eventId가 다르다."""
+        for text, final_s, want in (
+            ("오늘은 2만 원에 30ml예요.", 1.6, [["P01", "P02"]]),  # 한 줄
+            ("오늘은 2만 원에 30ml예요.", 0.8, [["P01", "P02"]]),  # "오늘은 2만" / "원에 30ml예요."
+            ("오늘은 30 밀리에 2만원이에요.", 0.8, [["P01", "P02"]]),  # 가격이 뒤에 온다
+            ("2만 8천 원에30ml예요.", 0.4, [["P01", "P02"]]),  # 세 줄에 걸친 가격
+            ("30ml를 2만 8천 원에 드려요.", 0.8, [["P02"], ["P01"]]),  # 앞줄에서 끝난 용량
+        ):
+            got = self.said(text, self.sold(), final_s=final_s)
+            self.assertEqual([e["criterionIds"] for e in got], want, text)
+            self.assertEqual(sum(e["reason"].count("등록한") for e in got), 2, text)
+            self.assertIn("2만", got[-1]["utteranceText"], text)
+            self.assertEqual(len({i["eventId"] for _, i in self.redis.items}), len(want), text)
+
+    def test_words_before_a_sentence_that_was_cut(self) -> None:
+        """너무 길어 나뉜 문장도 앞말을 함께 본다."""
+        with mock.patch.object(broadcast, "SENTENCE_S", 0.5):
+            for text, count in (("원래 이게 4만 원이에요.", 0), ("오늘 이게 4만 원이에요.", 1)):
+                self.assertEqual(len(self.said(text, self.sold(), final_s=0.8)), count, text)
+
+    def test_long_silence_closes_the_sentence(self) -> None:
+        """마침표가 없어도 말이 멈추면 방송 중에 나간다."""
+        self.no_poll()
+        b = self.open(self.hub(rules("2만 원이에요"), llm=None))
+        b.see_product(self.sold().encode())
+        self.feed(b, range(8))
+        self.assertEqual(self.results(), [])
+        b.heard -= broadcast.QUIET_S
+        wait(self.results)
+        self.finish(b)
+        self.assertEqual(len(self.results()), 1)
+
+    def test_value_at_the_time_of_the_words(self) -> None:
+        """G-3: 가격이나 상품이 바뀌면 발언한 때의 값과 비교한다."""
+        text = "가격은 19,900원이에요. 가격은 19,900원이에요."
+        old, new = self.sold(), self.sold(0.8, price=19900)
+        self.assertEqual([e["at"] for e in self.said(text, old, new, final_s=0.8)], [0])
+        old, new = self.sold(price=19900), self.sold(0.8, 2)
+        got = self.said(text, old, new, final_s=0.8)
+        self.assertEqual([(e["at"], e["productId"]) for e in got], [(800, 2)])
+        # 말하는 동안 바뀌었다
+        self.assertEqual(self.said("가격은 만 원이에요.", old, self.sold(0.6), final_s=1.2), [])
+
+    def test_unknown_values_are_not_compared_and_other_rules_still_run(self) -> None:
+        """G-3."""
+        text = "아토피에 좋은 만 원 30ml예요."
+        for snapshots, want in (
+            ([self.sold()], [["P01", "P02"]]),
+            ([], []),
+            ([b"{"], []),
+            ([self.sold(), b"{"], [["P01", "P02"]]),  # 깨지기 전에 한 말이다
+            ([self.sold(price="29900")], [["P02"]]),
+            ([self.sold(productName=None)], [["P01"]]),
+            ([self.sold(price=None, productName=3)], []),
+        ):
+            got = self.said(text, *snapshots, final_s=2)
+            self.assertEqual([e["criterionIds"] for e in got], want, snapshots)
+            self.assertEqual([e["criterionIds"] for e in self.rest], [["C01"]], snapshots)
+
+    def test_the_other_warning_of_the_same_words_does_not_change(self) -> None:
+        """G-4: 이벤트가 따로 나가고, 앞의 경고는 상품 값이 맞을 때와 같다."""
+        for text, review in (
+            ("아토피에 좋은 만 원이에요.", False),
+            ("아토피는 아니고 만 원이에요.", True),
+            ("미백 효과 앰플 만 원이에요.", False),
+        ):
+            changed = []
+            for value in (10000, 29900):
+                got = self.said(text, self.sold(price=value), final_s=2)
+                changed.append([e | {"judgedAt": ""} for e in self.rest])
+                self.assertEqual(len(got), int(value == 29900), text)
+            self.assertEqual(changed[0], changed[1], text)
+            self.assertEqual([e["reviewRequired"] for e in changed[0]], [review], text)
+            self.assertEqual(len({i["eventId"] for _, i in self.redis.items}), 2, text)
+
+    def test_failure_does_not_stop_the_other_rules(self) -> None:
+        with mock.patch.object(broadcast, "mismatches", side_effect=RuntimeError("비밀")):
+            self.assertEqual(self.said("아토피에 만 원이에요.", self.sold(), final_s=1.2), [])
+        self.assertEqual(len(self.rest), 1)
 
 
 class OneSentence(Base):
@@ -1360,10 +1510,7 @@ class Failures(Base):
     def test_overflow_drops_the_oldest(self) -> None:
         self.redis.down = True
         logging.disable(logging.NOTSET)
-        example = (events.SCHEMAS / "examples/analysis-gap-audio-lost.json").read_text("utf-8")
-        sent = [
-            events.Event(events.event_id(str(n)), "ANALYSIS_GAP", "b", example) for n in range(1007)
-        ]
+        sent = gaps(1007)
         with (
             mock.patch.object(outbox, "RETRY_S", 0.05),
             self.assertLogs("app.outbox", "WARNING") as logs,
@@ -1376,6 +1523,71 @@ class Failures(Base):
             wait(lambda: not box.q)
             box.close()
         self.assertEqual([i["eventId"] for _, i in self.redis.items], [e.id for e in sent[7:]])
+
+    def test_a_broken_event_does_not_hold_back_the_others(self) -> None:
+        """G-6: 형식이 틀린 이벤트만 버리고, Redis가 멈춰 모아 둔 것은 순서대로 보낸다."""
+        (a, b), (c,) = gaps(2), gaps(1, "다른 방송")
+        broken = [
+            events.Event(events.event_id("x"), "ANALYSIS_GAP", "", "비밀 자막"),
+            events.Event(events.event_id("y"), "ANALYSIS_GAP", "7\n가짜 줄", "비밀 자막\ud800"),
+        ]
+        self.redis.down = True
+        logging.disable(logging.NOTSET)
+        with (
+            mock.patch.object(outbox, "RETRY_S", 0.05),
+            self.assertLogs("app.outbox", "WARNING") as logs,
+        ):
+            box = outbox.Outbox(self.redis, "x")
+            for e in (broken[0], a, broken[1], b, broken[0]):
+                box.put(e)
+            wait(lambda: not box.ok)
+            self.assertEqual((len(box.q), box.dropped), (4, 1))  # 맨 앞의 것은 멈춘 동안에도 버린다
+            self.redis.down = False
+            box.put(c)
+            wait(lambda: not box.q)
+            box.close()
+        self.assertEqual([i["eventId"] for _, i in self.redis.items], [a.id, b.id, c.id])
+        self.assertEqual(box.dropped, 3)
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("보낼 수 없는 이벤트를 버렸다"), 3)
+        self.assertIn("'7\\n가짜 줄' ANALYSIS_GAP", text)  # 방송 ID의 줄바꿈이 로그를 나누지 않는다
+        self.assertIn("broadcastId", text)  # 무엇이 틀렸는지 알 수 있다
+        self.assertNotIn("비밀", text)
+        self.assertNotIn("넘어", text)  # 넘쳐서 버린 것으로 세지 않는다
+
+    def test_broken_events_while_the_oldest_are_dropped(self) -> None:
+        """G-6: 넘쳐서 버려지는 중에 틀린 이벤트가 나와도 정상은 남고, 버린 것은 한 번씩만 센다."""
+        sent = gaps(9)
+        for n in (0, 6):
+            sent[n] = dataclasses.replace(sent[n], type="틀린 종류")
+        real, during = outbox.entry, iter([sent[4:]])
+
+        def entry(e: events.Event) -> dict[str, str]:
+            if e is sent[0]:  # 맨 앞의 틀린 것을 보는 동안 다섯 개가 더 와서 넘친다
+                for x in next(during, []):
+                    box.put(x)
+            return real(e)
+
+        self.redis.down = True
+        logging.disable(logging.NOTSET)
+        with (
+            mock.patch.multiple(outbox, RETRY_S=0.05, HOLD=4, entry=entry),
+            self.assertLogs("app.outbox", "WARNING") as logs,
+        ):
+            box = outbox.Outbox(self.redis, "x")
+            with box.wake:  # 네 개가 모두 쌓인 뒤에 보내기 시작한다
+                for e in sent[:4]:
+                    box.put(e)
+            wait(lambda: "넘어" in "".join(logs.output))
+            self.assertEqual((len(box.q), box.dropped), (4, 5))
+            self.redis.down = False
+            wait(lambda: not box.q)
+            box.close()
+        self.assertEqual(
+            [i["eventId"] for _, i in self.redis.items], [sent[n].id for n in (5, 7, 8)]
+        )
+        self.assertEqual(box.dropped, 6)
+        self.assertIn("5개(모두 5개)", "".join(logs.output))
 
     def test_connections_that_never_answer_are_one_gap_and_wait(self) -> None:
         """R1-2: 연결은 되지만 결과 없이 끊기는 일이 이어진다."""
@@ -1444,7 +1656,7 @@ class RulesOnly(Base):
 
     def test_llm_code_can_be_taken_out(self) -> None:
         """hub.py만 LLM 코드를 부른다. LLM 파일이 없어도 나머지는 불러올 수 있다."""
-        llm = ("llm_stage", "judge", "model_client", "units")
+        llm = ("llm_stage", "judge", "model_client")
         code = (
             "import sys\n"
             f"for m in {llm}: sys.modules['app.' + m] = None\n"

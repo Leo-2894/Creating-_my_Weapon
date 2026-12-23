@@ -1,6 +1,6 @@
 """LLM 단계(LC-43, LC-51): 줄을 문장 단위로 묶어 앞말과 함께 LLM에 묻고, 위반 후보만 돌려준다.
 
-LLM_URL이 비어 있으면 쓰지 않는다. 이 파일과 units.py, judge.py, model_client.py를 빼고
+LLM_URL이 비어 있으면 쓰지 않는다. 이 파일과 judge.py, model_client.py를 빼고
 hub.py에서 LlmStage를 만드는 곳을 지우면 규칙만 남는다.
 """
 

@@ -9,8 +9,9 @@ import logging
 import queue
 import threading
 import time
+from bisect import bisect_left
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Any, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -28,8 +29,10 @@ from .events import (
     rule_version,
     utc,
 )
+from .product_check import CHECK, Mismatch, Said, Spec, mismatches, spec
 from .rules import NEGATION, doubted, joined_hits, rule_hits
 from .transcribe import NETWORK, STALLED, Engine, MockService, Service
+from .units import Units
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -43,6 +46,10 @@ STOP_S = 1.2  # 서버가 꺼질 때는 둘 다 이만큼만 기다린다. Hub.c
 AUDIO_LOST, STT_DISCONNECTED = "AUDIO_LOST", "STT_DISCONNECTED"  # events.GapReason
 FUNCTIONAL = "C03"  # 기능성화장품 기준. 상품의 기능성 정보와 맞춰 본다(LC-61)
 IS_FUNCTIONAL, NOT_FUNCTIONAL = "VERIFIED_FUNCTIONAL", "VERIFIED_NON_FUNCTIONAL"
+# 가격·용량 비교(LC-62)는 "만 원 / 할인"처럼 다음 줄까지 봐야 해서 문장이 끝나기를 기다린다.
+# shortcut: 마침표도 쉼도 없이 이보다 오래 말하면 여기서 끊는다, 잘못 알리는 일이 잦으면 늘린다
+SENTENCE_S = 15.0
+CHECK_VERSION = rule_version(CHECK, NEGATION)
 
 
 class Received(BaseModel):
@@ -65,7 +72,10 @@ class Snapshot(Received):
 
     productId: int | None
     functionalStatus: str
-    functionalCertifications: Any = None  # 틀려도 상품 번호는 쓴다: 형식은 product()가 본다
+    # 아래 셋은 틀려도 나머지를 쓴다: 형식은 product()와 product_check.spec()이 본다
+    functionalCertifications: Any = None
+    productName: Any = None
+    price: Any = None
     updatedAt: Time
 
     def product(self) -> "Product":
@@ -250,6 +260,8 @@ class Broadcast:
         self.last: int | None = None
         self.prev: dict[str, Any] | None = None
         self.products: list[tuple[str, Product]] = []  # (이때부터, 상품). 늘 시각 순서다
+        self.specs: list[tuple[str, Spec]] = []  # products와 같은 때의 가격과 용량
+        self.sentences: Units[Line] = Units(limit=SENTENCE_S)
         self.product_raw: bytes | None = None
         self.later = parts.later(self.session, self._send) if parts.later else None
         self.told_mode = ""
@@ -286,11 +298,12 @@ class Broadcast:
             return
         self.product_raw = raw
         now = utc(dt.datetime.now(dt.UTC))
-        since, product = now, NO_PRODUCT
+        since, product, known = now, NO_PRODUCT, Spec()
         if raw is not None:
             try:
                 p = Snapshot.model_validate_json(raw)
                 since, product = p.updatedAt, p.product()
+                known = spec(p.productId, p.productName, p.price)
             except ValidationError:
                 log.warning("상품 키의 형식이 맞지 않는다: %r", self.id)
                 # 앞의 상품 번호는 두지만, 기능성이 아니라고 확인된 것으로 치지 않는다
@@ -300,6 +313,7 @@ class Broadcast:
             # updatedAt이 상품을 바꾼 때가 아니라 상품 정보를 고친 때일 수 있다: 본 때부터로 친다
             since = max(now, self.products[-1][0])
         self.products.append((since, product))
+        self.specs.append((since, known))
 
     # 음성 ---------------------------------------------------------------------------------
     def _run(self) -> None:
@@ -320,6 +334,7 @@ class Broadcast:
         steps = [
             lambda: self.stream.finish(STOP_S if self.stopped else FINISH_S),
             self._lines,
+            lambda: self._compare(self.sentences.close()),
             lambda: self._report(now),
         ]
         if self.later:
@@ -424,6 +439,9 @@ class Broadcast:
             new.append(line)
             if hits:
                 self._warn(line)
+        self._compare(self.sentences.step(new, cuts, s.pos, coming))
+        if not self.flowing:
+            self._compare(self.sentences.close())
         if self.later:
             self.later.lines(new, cuts, s.pos, coming)
             # 음성이 멈췄거나 소개 중인 상품이 바뀌었으면 이어질 줄이 없다
@@ -452,29 +470,86 @@ class Broadcast:
     def _send(
         self, line: Line, stage: str, ids: list[str], reason: str, claims: Claims | None = None
     ) -> None:
-        """claims: 규칙이면 준다. LLM의 답은 어느 기능인지 알 수 없어 상태만 본다."""
+        """claims: 규칙 단어면 준다. LLM의 답은 어느 기능인지 알 수 없어 상태만 본다."""
         unsure = FUNCTIONAL in ids and line.product.functional != NOT_FUNCTIONAL
         found = findings(self.parts.criteria, ids)
         if claims:
             unsure = claims.unsure
             if claims.mismatch:
                 found = findings([mismatched(c) for c in self.parts.criteria], ids)
+        review = line.doubt or unsure
+        self._judged(line, line.product.id, stage, reason, review, found, self.rule_version)
+
+    def _compare(self, sentences: list[list[Line]]) -> None:
+        for lines in sentences:
+            try:
+                self._compare_one(lines)
+            except Exception as e:  # 비교가 실패해도 다음 문장과 LLM 단계는 이어 간다
+                log.error("비교하지 못했다: %r %d %s", self.session, lines[0].id, type(e).__name__)
+
+    def _compare_one(self, lines: list[Line]) -> None:
+        """말한 가격과 용량을 그때의 상품 정보와 비교한다(LC-62). 운영자에게만 보낸다.
+
+        다른 경고의 처리를 바꾸지 않도록 같은 발언이라도 이벤트를 따로 보낸다.
+        """
+        before = self.sentences.before(lines)
+        text = before + " " if before else ""
+        begin, ends = len(text), []  # ends: 줄마다 글이 끝나는 자리
+        for x in lines:
+            text += x.text + " "
+            ends.append(len(text) - 1)
+
+        def span(s: Said) -> tuple[int, int]:
+            return bisect_left(ends, s.start + 1), bisect_left(ends, s.end)
+
+        def at(s: Said) -> Spec | None:
+            a, b = span(s)
+            seen = {self._spec(lines[a].start), self._spec(lines[b].end)}
+            return seen.pop() if len(seen) == 1 else None
+
+        # utteranceId가 끝나는 줄의 번호라서, 같은 줄에서 끝난 값은 이벤트 하나로 보낸다
+        found: dict[int, list[Mismatch]] = {}
+        for m in mismatches(text, begin, at):
+            found.setdefault(span(m.said)[1], []).append(m)
+        for b, ms in found.items():
+            a = min(span(m.said)[0] for m in ms)
+            line = replace(lines[b], text=" ".join(x.text for x in lines[a : b + 1]))
+            values = findings(CHECK["criteria"], [m.criterion for m in ms])
+            reason, product = " ".join(m.reason for m in ms), ms[0].spec.product
+            self._judged(line, product, "RULE", reason, True, values, CHECK_VERSION, "product")
+
+    def _spec(self, pos: float) -> Spec:
+        at = self._at(pos)
+        return next((s for since, s in reversed(self.specs) if since <= at), Spec())
+
+    def _judged(
+        self,
+        line: Line,
+        product: int | None,
+        stage: str,
+        reason: str,
+        review: bool,
+        found: dict[str, Any],
+        version: str,
+        *kind: str,
+    ) -> None:
         self.parts.send(
             judgment_event(
                 self.id,
                 Judgment(
                     broadcastSessionId=self.session,
                     utteranceId=f"utt-{self.id}-{line.id}",
-                    productId=line.product.id,
+                    productId=product,
                     spokenAt=self._at(line.end),
                     judgedAt=utc(dt.datetime.now(dt.UTC)),
                     stage=stage,
-                    ruleVersion=self.rule_version,
-                    reviewRequired=line.doubt or unsure,
+                    ruleVersion=version,
+                    reviewRequired=review,
                     utteranceText=line.text,
                     reason=reason,
                     **found,
                 ),
+                *kind,
             )
         )
 
