@@ -1,7 +1,10 @@
 """Transcribe 음성 인식과 금액 표시(LC-35, LC-36). 모의 Transcribe만 쓰고 AWS를 부르지 않는다."""
+import contextlib
 import datetime as dt
 import io
 import json
+import os
+import select
 import socket
 import subprocess
 import sys
@@ -748,28 +751,176 @@ class Sockets(unittest.TestCase):  # P16: 끝난 연결은 서버를 켜 둔 채
         self.addCleanup(srv.close)
 
         def serve(server_closes):
-            c, _ = srv.accept()
+            c = voice_review.local_tls(True).wrap_socket(srv.accept()[0], server_side=True)
             c.recv(4096)
             c.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
             c.recv(4096)
             if server_closes:
                 c.sendall(b"\x88\x00")
-            while c.recv(4096):
+            try:
+                while c.recv(4096):
+                    pass
+            except ConnectionResetError:  # 받을 것이 남은 채 닫으면 윈도우는 이렇게 알린다
                 pass
             c.close()
-        tls = mock.Mock(**{"wrap_socket.side_effect": lambda raw, server_hostname: raw})
         for server_closes, end in ((True, "finish"), (False, "abort")):
             t = threading.Thread(target=serve, args=(server_closes,), daemon=True)
             t.start()
             closed = threading.Event()
             with mock.patch.object(tr, "presign", lambda *a: (f"127.0.0.1:{srv.getsockname()[1]}", "/")), \
-                    mock.patch.object(tr.ssl, "create_default_context", lambda: tls):
+                    mock.patch.object(tr.ssl, "create_default_context", lambda: voice_review.local_tls(False)):
                 conn = tr.Connection({}, None, lambda why: closed.set())
             getattr(conn, end)()
             self.assertTrue(closed.wait(5), end)
             self.assertEqual(conn.ws.sock.fileno(), -1, end)  # 운영체제가 소켓을 돌려받았다
             t.join(5)
             self.assertFalse(t.is_alive(), end)
+
+
+class OneAtATime(unittest.TestCase):  # LC-59: 한 연결의 TLS는 한 번에 한 스레드만 쓴다
+    class Tls:
+        """TLS인 척하는 소켓. 두 스레드가 동시에 들어오면 센다. 준비되지 않으면 ssl처럼 기다리라고 한다."""
+
+        def __init__(self, sock):
+            self.sock, self.inside, self.overlaps, self.uses = sock, 0, 0, 0
+
+        def use(self, step, busy):
+            self.inside += 1
+            self.uses += 1
+            self.overlaps += self.inside > 1
+            try:
+                time.sleep(0.0005)  # 겹칠 틈을 넓힌다
+                return step()
+            except BlockingIOError:
+                raise busy from None
+            finally:
+                self.inside -= 1
+
+        def send(self, data):
+            return self.use(lambda: self.sock.send(bytes(data[:1000])), tr.SSLWantWriteError())  # 조금씩만 받는다
+
+        def recv(self, n):
+            return self.use(lambda: self.sock.recv(n), tr.SSLWantReadError())
+
+        def shutdown(self, how):
+            self.use(lambda: self.sock.shutdown(how), OSError())
+
+        def close(self):
+            self.use(self.sock.close, OSError())
+
+        def __getattr__(self, name):  # 연결을 맺는 동안과 fileno. 아직 한 스레드뿐이다
+            return getattr(self.sock, name)
+
+    class Lock:
+        """누가 잡고 있는지 아는 잠금. on이 False면 잠그지 않는다."""
+
+        def __init__(self, on=True):
+            self.lock, self.on, self.owner = threading.Lock(), on, None
+
+        def __enter__(self):
+            if self.on:
+                self.lock.acquire()
+                self.owner = threading.get_ident()
+
+        def __exit__(self, *_):
+            if self.on:
+                self.owner = None
+                self.lock.release()
+
+    def play(self, on=True, cut=False):
+        """세 스레드가 보내고 하나가 받는 사이 상대는 보내고, 묻고(ping), 끝에 끊는다. cut이면 그 도중에 우리가 닫는다. 반환: (TLS, 잠금을 잡은 채 기다린 수, 상대가 받은 메시지)."""
+        srv, got, held, lock = socket.create_server(("127.0.0.1", 0)), [], [], self.Lock(on)
+        self.addCleanup(srv.close)
+
+        def peer():
+            c, _ = srv.accept()
+            with contextlib.suppress(OSError, IndexError), c, c.makefile("rb") as f:
+                while f.readline().strip():
+                    pass
+                c.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n\x82\x02ab")  # 첫 메시지가 머리글에 붙어 온다
+                while len(got) < 63 and len(h := f.read(2)) == 2:  # 보낸 60개와 ping의 답 3개
+                    n = h[1] & 0x7F
+                    n = int.from_bytes(f.read(2), "big") if n == 126 else n
+                    mask, data = f.read(4), f.read(n)
+                    got.append((h[0] & 15, bytes(b ^ mask[i % 4] for i, b in enumerate(data))))
+                    c.sendall(b"\x89\x01p" if len(got) in (10, 20, 30) else b"\x82\x7e\x01\x00" + b"x" * 256)
+        t = threading.Thread(target=peer, daemon=True)
+        t.start()
+        waited, ready = [], tr._wait
+
+        def wait(fd, write):
+            waited.append(write)
+            held.extend([1] if lock.owner == threading.get_ident() else [])
+            ready(fd, write)
+        ctx = mock.Mock(**{"wrap_socket.side_effect": lambda raw, server_hostname: self.Tls(raw)})
+        with mock.patch.object(tr.ssl, "create_default_context", lambda: ctx), mock.patch.object(tr, "_wait", wait):
+            ws = tr.WebSocket(f"127.0.0.1:{srv.getsockname()[1]}", "/")
+            ws.lock = lock
+            read = []
+
+            def reader():
+                try:
+                    while True:
+                        read.append(ws.recv())
+                except OSError:
+                    ws.close()
+
+            def writer(k):
+                try:
+                    for _ in range(20):
+                        ws.send(bytes([k]) * 5000)
+                except OSError:  # 빠진 메시지는 아래에서 센다
+                    pass
+            threads = [threading.Thread(target=writer, args=(k,), daemon=True) for k in range(3)]
+            threads.append(threading.Thread(target=reader, daemon=True))
+            for x in threads:
+                x.start()
+            if cut:
+                threads[0].join(0.1)
+                self.assertTrue(threads[0].is_alive() or not on)  # 보내는 도중이다
+                ws.close()
+            for x in (*threads, *([] if cut else [t])):
+                x.join(20)
+                self.assertFalse(x.is_alive())
+            self.assertTrue(waited or cut)
+        return ws.sock, held, got, read
+
+    def test_reads_and_writes_never_overlap_and_nobody_waits_with_the_lock(self):
+        sock, held, got, read = self.play()
+        self.assertEqual((sock.overlaps, held), (0, []))
+        self.assertGreater(sock.uses, 300)
+        self.assertEqual(sorted(d[0] for op, d in got if op == 2), [0] * 20 + [1] * 20 + [2] * 20)
+        self.assertTrue(all(len(d) == 5000 and len(set(d)) == 1 for op, d in got if op == 2))  # 메시지가 서로 섞이지 않는다
+        self.assertEqual([d for op, d in got if op == 10], [b"p"] * 3)
+        self.assertEqual((read[0], len(read)), ((2, b"ab"), 61))
+
+    def test_closing_in_the_middle_does_not_overlap_either(self):
+        for _ in range(5):
+            sock, held, _, _ = self.play(cut=True)
+            self.assertEqual((sock.overlaps, held), (0, []))
+
+    def test_this_check_fails_without_the_lock(self):
+        self.assertGreater(self.play(on=False, cut=True)[0].overlaps, 0)
+
+    @unittest.skipUnless(hasattr(select, "poll"), "윈도우의 select는 번호를 따지지 않는다")
+    def test_waiting_works_past_1024_sockets(self):
+        import fcntl
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard), hard))
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        a, b = socket.socketpair()
+        with a, b:
+            fd = fcntl.fcntl(a, fcntl.F_DUPFD, 2000)
+            self.addCleanup(os.close, fd)
+            tr._wait(fd, True)
+            t0 = time.monotonic()
+            tr._wait(fd, False)  # 읽을 것이 없으면 0.1초를 쉰다
+            self.assertGreater(time.monotonic() - t0, 0.08)
+            b.send(b"x")
+            t0 = time.monotonic()
+            tr._wait(fd, False)
+            self.assertLess(time.monotonic() - t0, 0.08)
 
 
 class Protocol(unittest.TestCase):

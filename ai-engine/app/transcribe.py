@@ -17,6 +17,7 @@ import http.client
 import json
 import logging
 import os
+import select
 import socket
 import ssl
 import struct
@@ -25,6 +26,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable, Iterable
+from ssl import SSLWantReadError, SSLWantWriteError
 from typing import Any
 from urllib.parse import quote
 
@@ -234,12 +236,30 @@ class HandshakeError(Exception):
         self.status, self.body = status, body
 
 
+def _wait(fd: int, write: bool) -> None:
+    """소켓이 준비될 때까지 쉰다. 길어도 0.1초다: 그 사이 닫혔는지 부른 쪽이 다시 본다."""
+    if hasattr(select, "poll"):  # select는 연결 번호가 1,024를 넘으면 쓰지 못한다
+        poll = select.poll()
+        poll.register(fd, select.POLLOUT if write else select.POLLIN)
+        poll.poll(100)
+    else:  # 윈도우의 select는 번호가 아니라 개수만 따진다
+        select.select([] if write else [fd], [fd] if write else [], [], 0.1)
+
+
 class WebSocket:
+    """TLS 연결 하나를 받는 스레드와 보내는 스레드가 함께 쓴다.
+
+    TLS를 동시에 읽고 쓰면 윈도우에서 프로그램이 통째로 꺼진다(LC-59).
+    연결을 맺은 뒤에는 읽기, 보내기, 끊기, 닫기를 모두 lock 안에서 한 번에 하나만 한다.
+    lock을 잡은 채 상대를 기다리지 않는다: 기다리는 일은 _use()가 lock 밖에서 한다.
+    """
+
     def __init__(self, host: str, path: str, timeout: float = CONNECT_S) -> None:
         name, port = host.rsplit(":", 1)
         raw = socket.create_connection((name, int(port)), timeout)
         self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=name)
-        self.f, self.wlock = self.sock.makefile("rb"), threading.Lock()
+        # 여기까지는 한 스레드만 쓴다. 앞서 읽어 두지 않아야 뒤에 온 메시지를 잃지 않는다
+        f = self.sock.makefile("rb", buffering=0)
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall(
             (
@@ -248,25 +268,50 @@ class WebSocket:
                 f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
             ).encode()
         )
-        first = self.f.readline().split()
+        first = f.readline().split()
         if len(first) < 2 or not first[1].isdigit():  # 응답 없이 끊겼다
             self.sock.close()
             raise ConnectionError("응답 없음")
         status = int(first[1])
         heads = {}
-        while line := self.f.readline().strip():
+        while line := f.readline().strip():
             k, _, v = line.decode("latin-1").partition(":")
             heads[k.strip().lower()] = v.strip()
         if status != 101:
-            body = self.f.read(min(int(heads.get("content-length", 0) or 0), 4096))
+            body, size = b"", min(int(heads.get("content-length", 0) or 0), 4096)
+            while len(body) < size and (more := f.read(size - len(body))):
+                body += more
             self.sock.close()
             raise HandshakeError(status, body.decode("utf-8", "replace"))
-        # 두 스레드가 함께 쓰는 TLS 소켓에 시간 제한을 걸면 보내기와 받기가 겹칠 때
-        # 멀쩡한 연결이 오류를 낸다. 제한은 watch()가 본다
-        self.sock.settimeout(None)
-        self.dead = False
+        f.close()
+        # 소켓은 기다리지 않는다. 멈춤은 watch()가 본다
+        self.sock.setblocking(False)
+        self.lock = threading.Lock()
+        self.got = bytearray()  # 받았지만 아직 읽지 않은 것
+        self.out = bytearray()  # 아직 TLS에 넣지 못한 메시지. 순서대로 나가 서로 섞이지 않는다
+        self.queued = self.sent = 0  # 지금까지 out에 넣은 바이트와 TLS로 나간 바이트
+        self.dead = self.closed = False
         self.asked: float | None = None  # 보냈는데 아직 답이 없는 첫 때
         self.sending: float | None = None  # 지금 보내기를 시작한 때
+
+    def _use[T](self, step: Callable[[], T]) -> T:
+        """step으로 TLS를 한 번 쓴다. 소켓이 준비되지 않았으면 lock을 놓고 기다렸다가 다시 한다.
+
+        먼저 써 보고 기다리므로 TLS가 이미 받아 둔 내용이 있으면 기다리지 않는다.
+        """
+        while True:
+            with self.lock:
+                if self.closed:
+                    raise ConnectionError("닫은 연결")
+                try:
+                    return step()
+                except SSLWantReadError:
+                    write = False
+                except SSLWantWriteError:
+                    write = True
+                fd = self.sock.fileno()
+            # 기다리는 사이 닫혀 번호가 다른 연결로 넘어가도, 다시 돌아가 closed를 본다
+            _wait(fd, write)
 
     def watch(self, done: threading.Event) -> None:
         """done이 될 때까지 멈춤을 지켜본다.
@@ -290,29 +335,52 @@ class WebSocket:
             else bytes([0x80 | 127]) + struct.pack(">Q", n)
         )
         body = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
-        with self.wlock:
-            self.sending = time.monotonic()
-            self.asked = self.asked or self.sending
-            try:
-                self.sock.sendall(head + mask + body)
-            finally:
-                self.sending = None
+        with self.lock:
+            now = time.monotonic()
+            self.asked, self.sending = self.asked or now, self.sending or now
+            self.out += head + mask + body
+            self.queued += len(head) + 4 + n
+            end = self.queued
+
+        def push() -> bool:
+            if self.sent < end:  # 다른 스레드가 내 것까지 보냈을 수 있다
+                k = self.sock.send(self.out)
+                del self.out[:k]
+                self.sent += k
+                if not self.out:
+                    self.sending = None
+            return self.sent >= end
+
+        try:
+            while not self._use(push):
+                pass
+        except OSError:
+            self.sending = None
+            raise
+
+    def _take(self, n: int) -> bytes:
+        while len(self.got) < n:
+            data = self._use(lambda: self.sock.recv(65536))
+            if not data:
+                raise ConnectionError("닫는다는 말 없이 끊겼다")
+            self.got += data
+        out = bytes(self.got[:n])
+        del self.got[:n]
+        return out
 
     def recv(self) -> tuple[int, bytes]:
         """다음 메시지 (op, 내용). 서버가 닫겠다고 알리면 op이 8이고, 알리지 않고 끊기면 오류다."""
         parts, op = [], None
         while True:
-            h = self.f.read(2)
-            if len(h) < 2:
-                raise ConnectionError("닫는다는 말 없이 끊겼다")
+            h = self._take(2)
             self.asked = None
             n = h[1] & 0x7F
             if n == 126:
-                n = struct.unpack(">H", self.f.read(2))[0]
+                n = struct.unpack(">H", self._take(2))[0]
             elif n == 127:
-                n = struct.unpack(">Q", self.f.read(8))[0]
-            mask = self.f.read(4) if h[1] & 0x80 else None
-            data = self.f.read(n)
+                n = struct.unpack(">Q", self._take(8))[0]
+            mask = self._take(4) if h[1] & 0x80 else None
+            data = self._take(n)
             if mask:
                 data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
             kind = h[0] & 0x0F
@@ -337,23 +405,16 @@ class WebSocket:
             log.debug("연결을 닫다가 난 오류(%s): %s", what, type(e).__name__)
 
     def close(self) -> None:
-        """닫는다고 알리고 끊는다. 받는 스레드가 깨어나 release()로 소켓을 놓아준다.
+        """닫는다고 알리고 끊는다. 여러 번 불러도 된다. 기다리던 스레드는 0.1초 안에 알아챈다.
 
         답이 없는 연결(dead)에는 알리지 않는다: 또 막힌다.
         """
         if not self.dead:
             self._quietly("알림", lambda: self.send(b"", 8))
-        self._quietly("끊기", lambda: self.sock.shutdown(socket.SHUT_RDWR))
-        # 상대도 멈췄으면 윈도우의 shutdown은 막힌 보내기와 받기를 깨우지 못한다.
-        # 읽기용 파일이 열려 있어도 소켓을 바로 닫는다
-        if self.dead:
-            self._quietly("바로 닫기", lambda: socket.close(self.sock.detach()))
-        self._quietly("닫기", self.sock.close)
-
-    def release(self) -> None:
-        """받는 스레드가 마지막에 부른다. 읽기용 파일까지 닫아야 운영체제가 소켓을 정리한다."""
-        self.close()
-        self._quietly("읽기용 파일", self.f.close)
+        with self.lock:
+            self.closed = True
+            self._quietly("끊기", lambda: self.sock.shutdown(socket.SHUT_RDWR))
+            self._quietly("닫기", self.sock.close)
 
 
 def _kind(text: str) -> str:
@@ -444,7 +505,7 @@ class Connection:
             why = NETWORK
         if self.ws.dead:
             why = STALLED
-        self.ws.release()
+        self.ws.close()
         done.set()
         self.on_close(why)
 
