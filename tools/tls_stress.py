@@ -165,10 +165,14 @@ def pace(a):
 
 def real(a):
     tr, _ = load(a.code)
+    from app import usage
+    ledger = usage.Usage(a.aws_usage_file, usage.price()["usd_per_second"], 1.0)  # 시연 페이지와 같은 기록, 같은 하루 한도($1)
     with wave.open(str(a.wav)) as w:
         if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (tr.SR, 1, 2):
             sys.exit("16kHz 16비트 단일 채널 wav가 필요하다")
         pcm = w.readframes(int(a.seconds * tr.SR))
+    if why := ledger.blocked(len(pcm) / 2 / tr.SR):
+        sys.exit(f"보내지 않았다: {why}")
     first, last, seen, closed, why = [], [], set(), threading.Event(), []
 
     def on_result(r):
@@ -181,10 +185,16 @@ def real(a):
     start = time.perf_counter()
     conn = tr.Service(a.aws_profile).connect(on_result, lambda k: (why.append(k), closed.set()))
     start = time.perf_counter()
-    for i in range(0, len(pcm), tr.PIECE):
-        time.sleep(max(0.0, start + (i + tr.PIECE) / 2 / tr.SR - time.perf_counter()))
-        conn.send(pcm[i:i + tr.PIECE])
-    conn.finish()
+    try:
+        for i in range(0, len(pcm), tr.PIECE):
+            time.sleep(max(0.0, start + (i + tr.PIECE) / 2 / tr.SR - time.perf_counter()))
+            conn.send(pcm[i:i + tr.PIECE])
+            ledger.add(len(pcm[i:i + tr.PIECE]) / 2 / tr.SR)
+        conn.finish()
+    except tr.AwsError as e:
+        why.append(f"보내다 끊김: {e.kind}")
+    finally:
+        ledger.flush()
     ok = closed.wait(10)
     print(json.dumps({"보낸 초": round(len(pcm) / 2 / tr.SR, 1), "확정 줄": len(last), "첫 글자 p50/p95_ms": [p(first, 50), p(first, 95)],
                       "확정 p50/p95_ms": [p(last, 50), p(last, 95)], "정상으로 닫힘": ok and why == [None], "이유": why}, ensure_ascii=False), flush=True)
@@ -225,6 +235,7 @@ def main(argv=None):
     ap.add_argument("--conns", type=int, default=1, help="pace: 연결 수")
     ap.add_argument("--wav", type=Path, help="real: 합성 음성")
     ap.add_argument("--aws-profile", help="real: 이 PC의 AWS 로그인 프로필 이름")
+    ap.add_argument("--aws-usage-file", type=Path, default=Path.home() / ".lc-private" / "aws-usage.json", help="real: 금액 기록 파일")
     a = ap.parse_args(argv)
     if a.runs:
         return 1 if repeat(a) else 0
