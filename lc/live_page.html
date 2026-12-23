@@ -445,6 +445,7 @@ function drawCls() {
   const picked = $("cls").selectedOptions[0].text;
   $("cls_note").textContent = clsConf.text + (clsUsed && clsUsed !== picked ? ` · 지금 재생: ${clsUsed} → 다음 재생부터: ${picked}` : "");
 }
+function heardCls(now) { if (now) clsConf = now; drawCls(); }  // 시작을 누르면 서버가 다시 연결해 본다. 그때 안 상태로 바꾼다. 끄기로 시작했으면 null
 async function checkCls() {
   try { clsConf = await (await fetch("/api/classifier")).json(); } catch { clsConf = { connected: false, text: "분류기 연결 안 됨: 서버에 연결하지 못했습니다" }; }
   drawCls();
@@ -491,7 +492,8 @@ $("text_go").onclick = async () => {
   setText(true); $("text_msg").textContent = "";
   try {
     let r = await api("/api/text/start", { ...textBody(), ask: $("text_ai").checked, classifier: $("cls").value, ...packPicked() });
-    if (r.error) { if (r.classifier_gone) await checkCls(); $("text_msg").textContent = r.error; return; }
+    heardCls(r.classifier_now);
+    if (r.error) { $("text_msg").textContent = r.error; return; }
     textId = r.id; drawText(r);
     while (!r.done) {
       await new Promise(ok => setTimeout(ok, 300));
@@ -520,9 +522,9 @@ async function start(edit) {
     const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked, judge_model: using.judge || null,
       context_model: using.context || null, classifier: $("cls").value, edit,
       fix: $("fix").checked, fix_model: using.fix || null, qa_model: using.qa || null, ...pack });
-    if (r.classifier_gone) await checkCls();
+    heardCls(r.classifier_now);
     if (r.error) throw Object.assign(new Error(r.error), { stop: r.stt_stop });
-    clsUsed = r.classifier; drawCls(); $("versus_rows").textContent = ""; $("versus_note").textContent = clsUsed === "비교" ? clsConf.text : "비교 모드가 아닙니다";
+    clsUsed = r.classifier; drawCls(); $("versus_rows").textContent = ""; $("versus_note").textContent = r.classifier_now ? `분류기: ${r.classifier_now.label}` : "비교 모드가 아닙니다";
     sid = lastSid = r.sid; since = 0; using = r.using; qaUsing = using.qa; showNotes();
     packUsed = { text: r.pack, picked: JSON.stringify(pack) }; drawPack();
     $("info").textContent = r.view;

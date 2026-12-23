@@ -3,6 +3,9 @@ import contextlib
 import csv
 import io
 import json
+import re
+import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -367,13 +370,47 @@ class TextTab(Server):  # Q-1, Q-2, Q-3, Q-5. Server의 기존 시험도 이 구
         self.cls.close()
         for path in ("/api/start", "/api/text/start"):
             code, d = self.post(path, {"text": "가", "classifier": "compare"})
-            self.assertEqual((code, d["classifier_gone"], d["error"].startswith("분류기 연결 안 됨")), (400, True, True))
+            self.assertEqual((code, d["classifier_now"]["connected"], d["error"].startswith("분류기 연결 안 됨")), (400, False, True))
         self.assertIsNone(self.app.session)
         self.assertFalse(json.loads(self.req("/api/classifier")[2])["connected"])
         self.assertIn("분류기 연결 안 됨", json.loads(self.req("/api/config")[2])["classifier"]["text"])
         self.assertTrue(self.run_text(["가"], ask=True)["done"])
         self.assertEqual(self.post("/api/start", {})[0], 200)
         self.cls = FakeClassifier()  # tearDown이 닫는다
+
+    def test_start_tells_which_classifier_answers(self):  # R1-2: 페이지를 연 뒤에 프로그램이 바뀔 수 있다
+        seen = [json.loads(self.req("/api/config")[2])["classifier"]["label"]]
+        for info in ({**INFO, "name": "나중", "mock": True}, INFO):
+            self.cls.info = info
+            for path in ("/api/start", "/api/text/start"):
+                now = self.post(path, {"text": "가", "classifier": "compare"})[1]["classifier_now"]
+                self.assertTrue(now["connected"] and now["label"] in now["text"])
+                seen.append(now["label"])
+            self.wait({"id": self.app.text_run.id, "done": False})
+        mock_name = f"나중 ({classifier.MOCK_NOTE})"
+        self.assertEqual(seen, ["가짜", mock_name, mock_name, "가짜", "가짜"])
+        for path in ("/api/start", "/api/text/start"):
+            self.assertIsNone(self.post(path, {"text": "가"})[1]["classifier_now"])
+
+    def test_late_once(self):  # R1-3: 첫 확인만 늦으면 알린 말과 분류기 칸이 같다. 화면의 두 함수를 그대로 돌린다
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node가 없어 분류기 칸을 확인하지 못함(미검증)")
+        page = live.PAGE.read_text(encoding="utf-8")
+        code = page[page.index("let clsConf ="):page.index("async function checkCls")]
+        self.assertEqual(len(re.findall(r"heardCls\(r\.classifier_now\);\n\s+if \(r\.error\)", page)), 2)  # 문장 시험과 방송 시험
+        for path in ("/api/start", "/api/text/start"):
+            good = json.loads(self.req("/api/classifier")[2])
+            with mock.patch.object(classifier, "connect", side_effect=classifier.Failed(classifier.LATE)):
+                gone = self.post(path, {"text": "가", "classifier": "compare"})[1]
+            self.assertIn("끄기로 바꿨습니다", gone["error"])
+            stub = ("const cls = { v: 'off', options: [{ text: '끄기' }, { text: '비교' }], get value() { return this.v; }, set value(x) { this.v = x; },"
+                    " get selectedOptions() { return [this.options[this.v === 'off' ? 0 : 1]]; } }, note = {}, $ = id => id === 'cls' ? cls : note;\n")
+            run = (f"{stub}{code}\nconst out = () => [cls.value, cls.options[1].disabled, note.textContent];\n"
+                   f"heardCls({json.dumps(good)}); cls.value = 'compare'; heardCls(null); const a = out(); heardCls({json.dumps(gone['classifier_now'])}); console.log(JSON.stringify([a, out()]))")
+            r = subprocess.run([node, "-e", run], capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout), [["compare", False, good["text"]], ["off", True, gone["classifier_now"]["text"]]])
 
 
 class CompareMode(Base, WithClassifier):  # Q-4, Q-5
@@ -429,7 +466,12 @@ class CompareMode(Base, WithClassifier):  # Q-4, Q-5
         self.assertEqual([(r["분류기"], r["의견이 다른가"]) for r in rows], [("걸림", "다름"), ("안 걸림", ""), ("안 걸림", "다름"), ("걸림", ""), ("안 걸림", ""), ("안 걸림", "")])
         self.assertTrue(all(classifier.MOCK_NOTE in r["분류기 이름"] for r in rows))
         with (self.out / f"live-ai-{s.run_id}.csv").open(encoding="utf-8-sig", newline="") as f:
-            self.assertEqual([(r["cls_result"], r["cls_claims"]) for r in csv.DictReader(f)][:2], [("걸림", "질병 치료·예방"), ("안 걸림", "")])
+            table = list(csv.DictReader(f))
+        self.assertEqual([(r["cls_result"], r["cls_claims"]) for r in table][:2], [("걸림", "질병 치료·예방"), ("안 걸림", "")])
+        self.assertEqual({r["cls_name"] for r in table}, {f"가짜 ({classifier.MOCK_NOTE})"})  # R1-1: mode가 "실제"여도 모의 분류기의 답임을 안다
+        off = self.play()[0]
+        with (self.out / f"live-ai-{off.run_id}.csv").open(encoding="utf-8-sig", newline="") as f:
+            self.assertEqual({(r["cls_result"], r["cls_claims"], r["cls_name"]) for r in csv.DictReader(f)}, {("", "", "")})
         for f in self.out.rglob("*"):  # 결과 요약과 수치 파일에 발언이 없다
             self.assertFalse([x for x in self.LINES if len(x) > 2 and x in f.read_text(encoding="utf-8-sig")], f.name)
 

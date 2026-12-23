@@ -44,7 +44,7 @@ QUIET_S = 3.0  # 이만큼 음성이 오지 않으면 이어질 줄이 없다고
 WARN_FIELDS = ["mode", "warn_id", "kind", "line_id", "line_end_s", "criterion_ids", "shown_clock_s", "latency_ms",
                "card_id", "card_state"]
 AI_FIELDS = ["mode", "line_id", "line_end_s", "status", "call_status", "detail", "queued_at_s", "done_at_s", "queue_wait_ms",
-             "judge_rtt_ms", "criterion_ids", "prompt_tokens", "completion_tokens", "line_ids", "stt_ms", "wait_ms", "ai_ms", "cls_result", "cls_claims"]
+             "judge_rtt_ms", "criterion_ids", "prompt_tokens", "completion_tokens", "line_ids", "stt_ms", "wait_ms", "ai_ms", "cls_result", "cls_claims", "cls_name"]
 FIX_FIELDS = ["mode", "line_id", "try_id", "method", "status", "reason", "chars", "fix_ms", "ai_rtt_ms", "prompt_tokens", "completion_tokens"]
 LINE_FIELDS = ["mode", "idx", "start_s", "end_s", "chars", "confirmed_at_s", "played_end_clock_s", "shown_clock_s", "latency_ms"]
 MAX_CHUNK_BYTES = 2 * SR * 10  # 10초 분량. 0.5초 조각이 기본이다
@@ -343,7 +343,8 @@ class Warner:
             self.cls_pool.shutdown(wait=True)
             for row in self.ai_rows:
                 r = self.compared[row["line_id"]][1]
-                row.update(cls_result=r["cls"], cls_claims="|".join(self.classifier.flagged(r["scores"])) if r["scores"] else r["cls_why"])
+                row.update(cls_result=r["cls"], cls_claims="|".join(self.classifier.flagged(r["scores"])) if r["scores"] else r["cls_why"],
+                           cls_name=export.safe(self.classifier.label))  # mode 칸은 음성 인식의 것이라 분류기가 모의인지 알리지 못한다
 
     def finish(self):
         self.drain()
@@ -724,7 +725,17 @@ class SttBlocked(ValueError):
 
 
 class ClassifierGone(ValueError):
-    """비교 모드를 골랐는데 분류기에 연결되지 않는다."""
+    """비교 모드를 골랐는데 분류기에 연결되지 않는다. now: 화면의 분류기 칸에 보일 지금 상태(classifier_now)."""
+
+    def __init__(self, reason):
+        self.now = classifier_now(reason=reason)
+        super().__init__(f"분류기 연결 안 됨: {reason}. 분류기를 끄기로 바꿨습니다. 그대로 다시 누르면 분류기 없이 시작하고, 비교하려면 연결 확인을 먼저 눌러 주세요")
+
+
+def classifier_now(cls=None, reason=""):
+    """방금 확인한 분류기의 상태. 화면의 분류기 칸과 비교 표 위의 이름은 이것을 쓴다. 프로그램은 언제든 바뀌거나 꺼질 수 있어 확인한 시각을 함께 적는다."""
+    text = f"분류기 연결됨: {cls.label}" if cls else f"분류기 연결 안 됨: {reason}"
+    return {"connected": bool(cls), "label": cls.label if cls else "", "text": f"{text} · {dt.datetime.now():%H:%M:%S}에 확인"}
 
 
 class App:
@@ -777,9 +788,9 @@ class App:
 
     def classifier_view(self):
         try:
-            return {"connected": True, "text": f"분류기 연결됨: {self.connect().label}"}
+            return classifier_now(self.connect())
         except classifier.Failed as e:
-            return {"connected": False, "text": f"분류기 연결 안 됨: {e}"}
+            return classifier_now(reason=e)
 
     def pick_classifier(self, mode):
         """모드에 맞는 분류기. 끄기면 None. 시작할 때마다 연결을 확인한다: 프로그램이 바뀌었거나 꺼졌을 수 있다."""
@@ -790,7 +801,7 @@ class App:
         try:
             return self.connect()
         except classifier.Failed as e:
-            raise ClassifierGone(f"분류기 연결 안 됨: {e}. 분류기를 끄기로 바꿨습니다. 다시 눌러 주세요") from None
+            raise ClassifierGone(e) from None
 
     def text_start(self, text, ask=False, judge_model=None, mode=None, category=None, product=None, approved=None):
         """문장 시험을 시작한다(LC-58). ask가 True일 때만 AI 호출부를 만든다."""
@@ -951,7 +962,7 @@ def make_handler(app, port_check=True):
                 if u.path == "/api/text/start":
                     run = app.text_start(body.get("text"), body.get("ask"), body.get("judge_model"), body.get("classifier"),
                                          body.get("category"), body.get("product"), body.get("approved"))
-                    return self._send(200, {"id": run.id, **run.view()})
+                    return self._send(200, {"id": run.id, "classifier_now": run.classifier and classifier_now(run.classifier), **run.view()})
                 if u.path == "/api/text/stop":
                     app.get_text(body.get("id", "")).stop()
                     return self._send(200, {"ok": True})
@@ -970,7 +981,8 @@ def make_handler(app, port_check=True):
                                   bool(body.get("fix")), body.get("fix_model"), body.get("qa_model"),
                                   body.get("category"), body.get("product"), body.get("approved"))
                     return self._send(200, {"sid": s.id, "mode": s.engine.label, "device": s.engine.device,
-                                            "model": s.engine.model_name, "using": app.using, "classifier": MODES["compare" if s.warner.classifier else "off"], "pack": f"{s.about['category']} · {display.product_text(s.about)}", "settings": {
+                                            "model": s.engine.model_name, "using": app.using, "classifier": MODES["compare" if s.warner.classifier else "off"],
+                                            "classifier_now": s.warner.classifier and classifier_now(s.warner.classifier), "pack": f"{s.about['category']} · {display.product_text(s.about)}", "settings": {
                                                 "max_buffer_s": s.max_buffer, "min_silence_s": s.min_silence,
                                                 "partial_interval_s": s.partial_interval, "hint": "켬" if s.engine.hotwords else "끔",
                                                 "period_s": s.ctx.period, "max_calls": s.ctx.max_calls,
@@ -1016,7 +1028,7 @@ def make_handler(app, port_check=True):
             except KeyError:
                 return self._send(404, {"error": "session"})
             except ClassifierGone as e:
-                return self._send(400, {"error": str(e), "classifier_gone": True})
+                return self._send(400, {"error": str(e), "classifier_now": e.now})
             except SttBlocked as e:
                 return self._send(400, {"error": str(e), "stt_stop": e.lines})
             except (ValueError, TypeError, IndexError) as e:
