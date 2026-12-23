@@ -18,7 +18,7 @@ def pick(category=None, product=None, approved=None):
     """재생 한 번에 쓸 것을 한꺼번에 고른다. approved: 인정받은 기능성 문구. None이면 고른 상품의 것을 쓴다.
     기준과 인정 문구가 다른 상품군의 것과 섞이지 않게, 인정 문구를 쓰지 않는 상품군에서는 받은 문구를 버린다."""
     packs = read()
-    pack = packs.get(category or next(iter(packs)))
+    pack = next((p for name, p in packs.items() if name == (category or next(iter(packs)))), None)  # 글이 아닌 값이 와도 거절한다
     if not pack:
         raise ValueError("목록에 없는 상품군입니다")
     item = next((x for x in pack["products"] if x["name"] == (product or pack["products"][0]["name"])), None)
