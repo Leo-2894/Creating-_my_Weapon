@@ -145,7 +145,7 @@ class Fixes(Base):  # 다-1, 다-2
         s.lines.append(x)
         if shown:
             s.shown(x["id"], 2.0)
-        s.warner.on_line(x)
+        s.warner.step([x], close=True)
         s.fixer.on_line(x)
         return x
 
@@ -233,7 +233,7 @@ class Fixes(Base):  # 다-1, 다-2
                              fix_executor=ThreadPoolExecutor(1))
             s.warner.on = True
             s.fixer.set_on(on)
-            s.engine.transcribe = lambda t0, t1: [(a, b, "가나다 향이 조아요") for a, b in s.engine.vad(t0, t1)]
+            s.engine.transcribe = lambda t0, t1: [(a, b, "가나다 향이 조아요.") for a, b in s.engine.vad(t0, t1)]
             feed_all(s, tone_pcm([(0.5, 0), (1, 1), (1, 0), (1, 1), (1, 0)]))
             limit = time.time() + 10
             while s.received > 0 and sum(e["type"] == "warn" for e in list(s.events)) < 4 and time.time() < limit:
@@ -252,7 +252,7 @@ class Fixes(Base):  # 다-1, 다-2
         for ev in self.fixes(s):
             s.fixer.shown(ev["fid"], 1)
         self.assertEqual([{k: v for k, v in e.items() if k != "seq"} for e in s.events if e["type"] == "warn"], plain)
-        self.assertTrue(all(x["text"] == "가나다 향이 조아요" for x in s.lines))
+        self.assertTrue(all(x["text"] == "가나다 향이 조아요." for x in s.lines))
         s.finish()
 
     def test_warm_up_does_not_block(self):

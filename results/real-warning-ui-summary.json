@@ -1,0 +1,156 @@
+{
+  "mode": "실제",
+  "device": "AWS 서울(외부 전송)",
+  "model": "Amazon Transcribe",
+  "fallback": "없음",
+  "settings": {
+    "max_buffer_s": 2.0,
+    "min_silence_s": 0.3,
+    "partial_interval_s": 1.0,
+    "hint": "끔"
+  },
+  "audio_s": 300.0,
+  "lines": 224,
+  "lines_shown": 224,
+  "latency_ms": {
+    "p50": 2146.0,
+    "p95": 2788.0,
+    "n": 224,
+    "note": "재생 시각 기준 말 끝 → 브라우저 화면 표시, 일시정지 제외"
+  },
+  "rtf": null,
+  "gpu_mem_peak_mib": 3378,
+  "gpu_mem_baseline_mib": 2624,
+  "context": {
+    "ticks": 0,
+    "calls": 0,
+    "max_calls": 30,
+    "valid": 0,
+    "invalid": 0,
+    "update_latency_ms": {
+      "n": 0,
+      "p50": null,
+      "p95": null
+    },
+    "tokens": "확인 불가"
+  },
+  "warnings": {
+    "rule": {
+      "count": 30,
+      "per_min": 6.0,
+      "latency_ms": {
+        "p50": 2216.0,
+        "p95": 2658.0,
+        "n": 30
+      }
+    },
+    "ai": {
+      "count": 28,
+      "per_min": 5.6,
+      "latency_ms": {
+        "p50": 3586.0,
+        "p95": 4266.0,
+        "n": 28
+      }
+    },
+    "ai_gap": {
+      "count": 0,
+      "per_min": 0.0,
+      "reasons": {}
+    },
+    "cards": {
+      "위반 의심": 28,
+      "확인 중": 0,
+      "해제": 12,
+      "판정 못 함": 0
+    },
+    "no_card": 0,
+    "first_ms": {
+      "n": 40,
+      "p50": 2316.0,
+      "p95": 4018.0
+    },
+    "final_ms": {
+      "n": 40,
+      "p50": 3436.0,
+      "p95": 4146.0
+    },
+    "parts_ms": {
+      "stt_ms": {
+        "n": 86,
+        "p50": 1970.0,
+        "p95": 2452.0
+      },
+      "wait_ms": {
+        "n": 86,
+        "p50": 219.0,
+        "p95": 1426.0
+      },
+      "ai_ms": {
+        "n": 86,
+        "p50": 871.0,
+        "p95": 1473.0
+      }
+    },
+    "ai_cap_lines": 0,
+    "ai_stop_lines": 0,
+    "ai_calls": 86,
+    "ai_max_calls": 110,
+    "ai_parallel": 3,
+    "ai_time_limit_s": 5.0,
+    "ai_status": {
+      "AI": 28,
+      "AI 통과": 58,
+      "AI 공백": 0,
+      "상한 초과": 0,
+      "정지 취소": 0
+    },
+    "judge_rtt_ms": {
+      "n": 86,
+      "p50": 861.9,
+      "p95": 1477.2
+    },
+    "tokens": {
+      "prompt": 48290,
+      "completion": 11989
+    },
+    "note": "경고 지연 = 말 끝(재생 시각) → 브라우저 카드 표시. 규칙은 걸린 줄의 끝, 결론은 묶은 발언의 끝부터. first: 카드가 처음 뜰 때, final: 카드의 결론이 뜰 때, parts: AI가 답한 모든 발언의 받아쓰기, 문장 기다림, AI 답(대기 포함)"
+  },
+  "models": {
+    "stt": "Amazon Transcribe",
+    "judge": "gpt-oss:120b-cloud",
+    "context": "gpt-oss:120b-cloud",
+    "fix": "qwen2.5:3b",
+    "qa": "gpt-oss:120b-cloud"
+  },
+  "edit": {
+    "start": 0.0,
+    "end": null,
+    "speed": 1.0,
+    "volume": 1.0,
+    "noise": 0.0
+  },
+  "classifier": {
+    "on": false
+  },
+  "fix": {
+    "on": false,
+    "lines": 0,
+    "applied": 0,
+    "calls": 0,
+    "dropped": 0,
+    "p50_ms": null,
+    "p95_ms": null
+  },
+  "stt": {
+    "engine": "Transcribe",
+    "sent_s": 300.0,
+    "usd": 0.05,
+    "revised_lines": 0,
+    "reconnects": 0,
+    "error": "없음",
+    "gaps": [],
+    "gap_s": 0
+  },
+  "note": "재생 1회 기준. 경고는 검토 후보이며 법적 위반 판정이 아니다. 원문은 private 경로에만 있다."
+}

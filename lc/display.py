@@ -1,7 +1,7 @@
 """화면·종료 요약·서버 시작 안내에 보일 쉬운 한국어(LC-21). CSV·JSON의 이름·단위·상태 값은 여기서 바꾸지 않는다."""
 NONE, UNKNOWN = "아직 없음", "확인 불가"
-# 파일의 상태 값 → 화면 표시
-KINDS = {"규칙": "규칙", "AI": "AI", "AI 공백": "AI 답 없음", "상한 초과": "AI 호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
+# 파일의 상태 값 → AI가 확인하지 못한 이유
+UNASKED = {"상한 초과": "한 번 재생의 AI 호출 한도에 닿아", "정지 취소": "묻기 전에 정지해서", "AI 꺼짐": "AI 판정이 꺼져 있어"}
 
 
 def number(v):
@@ -98,18 +98,49 @@ def criteria_text(ids, names):
     return ", ".join(f"{names.get(i, '기준')} ({i})" for i in ids)
 
 
-def warn_text(kind, line_id, ids=(), names=None, words=(), reason="", explanation="", joined=()):
-    parts = [f"[{KINDS[kind]}] {line_id}번 자막" + (f" ({gap_reason(reason)})" if reason else "")]
-    if ids:
-        parts.append(criteria_text(ids, names or {}))
+def clock(sec):
+    m, s = divmod(int(sec), 60)
+    return f"{m:02d}:{s:02d}"
+
+
+def card_view(kind, state, start, said, ids, names, words=(), joined=(), reason="", explanation=""):
+    """카드 하나의 글자. kind는 파일의 상태 값, state는 카드 상태(LC-50), words는 걸린 규칙 단어(joined는 앞줄과 이어서 찾은 것)."""
     own = [w for w in words if w not in joined]
-    if own:
-        parts.append("걸린 단어: " + ", ".join(own))
-    if joined:
-        parts.append("앞줄과 이어진 표현: " + ", ".join(joined))
-    if explanation:
-        parts.append(explanation)
-    return " · ".join(parts)
+    rule = " · ".join([f"걸린 단어: {', '.join(own)}"] * bool(own) + [f"앞줄과 이어진 표현: {', '.join(joined)}"] * bool(joined))
+    if kind == "규칙":
+        why = "AI가 문맥을 확인하고 있습니다"
+    elif kind in ("AI", "AI 통과"):
+        why = explanation
+    else:
+        why = (f"AI가 답하지 못해({gap_reason(reason)})" if kind == "AI 공백" else UNASKED[kind]) + " 확인하지 못했습니다. 경고를 유지합니다"
+    return {"state": state, "at": clock(start), "criteria": criteria_text(ids, names), "said": said, "why": why, "rule": rule}
+
+
+def base_text(s):
+    """보일 경고가 없을 때 맨 위 칸의 글. 경고가 없는 것과 검사하지 못한 것을 구별한다."""
+    if s["stt"]["error"] != "없음":
+        return "검사 멈춤"
+    if not s["ai_on"]:
+        return "규칙 단어만 찾는 중 · AI 판정 꺼짐"
+    if s["ai_failing"]:
+        return "규칙 단어만 찾는 중 · AI 답 없음"
+    return "경고 없음" if s["lines"] else "듣는 중"
+
+
+def notice_text(s):
+    """맨 위 안내: AI가 확인하지 못한 발언. 없으면 빈 글."""
+    if not s["no_card"] and not s["ai_failing"]:
+        return ""
+    now = ""
+    if s["ai_failing"]:
+        now = ("AI 호출 한도에 닿아 이제 규칙 단어만 찾습니다. " if s["ai_failing"].startswith("상한")
+               else f"AI가 답하지 못하고 있습니다({gap_reason(s['ai_failing'])}). ")
+    return now + (f"규칙 단어가 없고 AI도 확인하지 못한 발언이 {s['no_card']}개 있습니다. 경고가 없어도 문제없다는 뜻이 아닙니다" if s["no_card"] else "")
+
+
+def parts_text(p):
+    """최종 판정까지 걸린 시간을 나눈 것."""
+    return " / ".join(f"{name} {usual_slow(p[k]['p50'], p[k]['p95'])}" for k, name in (("stt_ms", "받아쓰기"), ("wait_ms", "문장 기다림"), ("ai_ms", "AI 답")))
 
 
 def edit_text(e):
@@ -141,10 +172,10 @@ def classifier_text(c):
     if not c or not c["on"]:
         return "꺼짐"
     share = "" if c["to_ai_ratio"] is None else f" ({c['to_ai_ratio'] * 100:.0f}%)"
-    failed = f" · 분류기 실패 {c['failed']}줄(AI로 넘김)" if c["failed"] else ""
+    failed = f" · 분류기 실패 {c['failed']}개(AI로 넘김)" if c["failed"] else ""
     ms = c["time_ms"]["p50"]
-    took = "" if ms is None else f" · 한 줄 처리 보통 {ms:g}밀리초"
-    return f"{c['label']} · {c['lines']}줄 중 AI로 {c['to_ai']}줄{share} · 분류기 통과 {c['skipped']}줄{failed}{took}"
+    took = "" if ms is None else f" · 한 번 처리 보통 {ms:g}밀리초"
+    return f"{c['label']} · 발언 {c['lines']}개 중 AI로 {c['to_ai']}개{share} · 분류기 통과 {c['skipped']}개{failed}{took}"
 
 
 def fix_text(f):
@@ -187,12 +218,14 @@ def stats_view(s):
         state = "" if c["state_status"] == "유효" else f" ({c['state_status']})"
         last = (f"최근 {duration(c['tick_s'])} 지점 · {c['call_status']}{state} · 답까지 {secs(c['update_latency_ms'], True)} · "
                 + usage(c["prompt_tokens"], c["completion_tokens"]))
-    return {"lines": f"{s['lines']}줄 (화면 표시 {s['shown']}줄)", "sub_lat": usual_slow(s["p50_ms"], s["p95_ms"]),
+    return {"now_base": base_text(s), "notice": notice_text(s), "counts": " · ".join(f"{k} {n}" for k, n in s["cards"].items()),
+            "first_lat": usual_slow(s["first_ms"]["p50"], s["first_ms"]["p95"]), "final_lat": usual_slow(s["final_ms"]["p50"], s["final_ms"]["p95"]),
+            "parts": parts_text(s["parts_ms"]), "lines": f"{s['lines']}줄 (화면 표시 {s['shown']}줄)", "sub_lat": usual_slow(s["p50_ms"], s["p95_ms"]),
             "audio_s": duration(s["audio_s"]), "speed": speed(s["rtf"]), "gpu": memory(s["gpu_mem_peak_mib"]),
             "rule_n": f"{s['rule_warns']}건", "rule_lat": usual_slow(s["rule_p50_ms"], s["rule_p95_ms"]),
             "ai_n": f"{s['ai_warns']}건", "ai_lat": usual_slow(s["ai_p50_ms"], s["ai_p95_ms"]),
-            "gap_n": f"{s['ai_gaps']}줄", "cap_n": f"{s['ai_caps']}줄", "stop_n": f"{s['ai_stops']}줄",
-            "ai_calls": f"{s['ai_calls']}회 (최대 {s['ai_max']}회)", "ai_pending": f"{s['ai_pending']}줄",
+            "gap_n": f"{s['ai_gaps']}개", "cap_n": f"{s['ai_caps']}개", "stop_n": f"{s['ai_stops']}개",
+            "ai_calls": f"{s['ai_calls']}회 (최대 {s['ai_max']}회)", "ai_pending": f"{s['ai_pending']}개",
             "calls": f"{s['context_calls']}회 (최대 {s['context_max']}회)", "clast": last,
             "cls_n": classifier_text(s.get("classifier")), "fix_n": fix_text(s.get("fix")), "stt_n": stt_text(s.get("stt"))}
 
@@ -221,11 +254,15 @@ def summary_view(s):
         f"처리 속도: {speed(s['rtf'])}",
         f"그래픽카드 메모리 최대: {memory(s['gpu_mem_peak_mib'])}",
         f"자막 설정: {settings(st['max_buffer_s'], st['min_silence_s'], st['hint'])}" if s["stt"]["engine"] == "Whisper" else "자막 설정: Transcribe 줄 나누기(확정, 문장 끝, 3초)",
+        "경고 카드: " + " · ".join(f"{k} {n}" for k, n in w["cards"].items()),
+        f"말한 뒤 카드가 처음 뜰 때까지: {usual_slow(w['first_ms']['p50'], w['first_ms']['p95'])}",
+        f"말한 뒤 AI의 결론이 뜰 때까지: {usual_slow(w['final_ms']['p50'], w['final_ms']['p95'])}",
+        f"결론까지 걸린 시간을 나누면: {parts_text(w['parts_ms'])}",
         warned("규칙 경고", w["rule"]),
         warned("AI 경고", w["ai"]),
-        f"AI 답 없음: {w['ai_gap']['count']}줄" + (" (" + ", ".join(f"{k} {n}줄" for k, n in reasons.items()) + ")" if reasons else ""),
-        f"AI 호출 한도 도달: {w['ai_cap_lines']}줄",
-        f"정지해서 판정 안 함: {w['ai_stop_lines']}줄",
+        f"AI 답 없음: {w['ai_gap']['count']}개" + (" (" + ", ".join(f"{k} {n}개" for k, n in reasons.items()) + ")" if reasons else ""),
+        f"AI 호출 한도 도달: {w['ai_cap_lines']}개",
+        f"정지해서 판정 안 함: {w['ai_stop_lines']}개",
         f"AI 호출: {w['ai_calls']}회 (최대 {w['ai_max_calls']}회, 동시에 {w['ai_parallel']}건까지)",
     ]
     if s["classifier"]["on"]:
