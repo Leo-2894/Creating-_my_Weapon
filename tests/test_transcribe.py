@@ -776,6 +776,26 @@ class Sockets(unittest.TestCase):  # P16: 끝난 연결은 서버를 켜 둔 채
             self.assertFalse(t.is_alive(), end)
 
 
+class Sent(unittest.TestCase):  # 보낸 초: 나간 소리는 그 직후에 끊겨도 보낸 것이다
+    def test_sound_that_left_counts_even_if_the_connection_ends_right_after(self):
+        for after in ("closed", "error"):
+            ws = tr.WebSocket.__new__(tr.WebSocket)
+            ws.lock, ws.out, ws.queued, ws.sent = threading.Condition(threading.Lock()), bytearray(b"mine"), 4, 0
+            ws.pushing, ws.pumping, ws.closed, ws.sending = False, True, False, None
+
+            def send(data):
+                if ws.sent:
+                    raise ConnectionResetError
+                ws.closed = after == "closed"
+                ws.out += b"other"  # 그 사이 다른 스레드가 더한 것
+                return len(data)
+            ws.sock = mock.Mock(**{"send.side_effect": send})
+            ws._push(4)
+            self.assertEqual(ws.sent, 4)
+            ws.closed = True
+            self.assertRaises(ConnectionError, ws._push, 9)  # 못 나간 것은 오류다
+
+
 class OneAtATime(unittest.TestCase):  # LC-59: 한 연결의 TLS는 한 번에 한 스레드만 쓴다
     class Tls:
         """TLS인 척하는 계산기. 두 스레드가 동시에 들어오면 센다. 풀 것이 없으면 ssl처럼 더 달라고 한다."""

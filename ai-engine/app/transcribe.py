@@ -398,16 +398,22 @@ class WebSocket:
         """
         while True:
             with self.lock:
+                # 내 것이 나갔으면 그 뒤에 닫혀도 보낸 것이다
+                mine = end is None or self.sent >= end
+                if not self.out or (mine and (self.pushing or self.closed)):
+                    return
                 if self.closed:
                     raise ConnectionError("닫은 연결")
-                if not self.out or (self.pushing and (end is None or self.sent >= end)):
-                    return
                 if self.pushing:
                     self.lock.wait(0.1)
                     continue
                 self.pushing, data, n = True, bytes(self.out[:65536]), 0
             try:
                 n = self.sock.send(data)
+            except OSError:
+                if not mine:
+                    raise
+                return
             finally:
                 with self.lock:
                     self.pushing = False
