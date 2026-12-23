@@ -219,7 +219,7 @@ python -m lc.compare --mode mock                                                
 
 ## 경고 카드 (LC-17~LC-20, LC-50. 검토 후보이며 법적 위반 판정이 아니다)
 
-발언 하나에 카드가 하나다. 완성된 줄은 규칙 단어를 바로 찾고, 문장 단위로 묶어 AI에 묻는다. 묶는 코드는 엔진의 `ai-engine/app/units.py`를 가져다 쓴다. 확정 전 자막은 검사하지 않는다.
+발언 하나에 카드가 하나다. 완성된 줄은 규칙 단어를 바로 찾고, 문장 단위로 묶어 바로 앞 30초의 말과 함께 AI에 묻는다. 판정 대상은 지금 문장뿐이다. 묶는 코드와 지시문은 엔진의 `ai-engine/app/units.py`, `judge.py`를 가져다 쓴다. 확정 전 자막은 검사하지 않는다.
 
 | 상태 | 언제 |
 |---|---|
@@ -485,7 +485,7 @@ python -m lc.stt_vs --mode mock
 
 ```text
 음성(/stt-ws) → Transcribe → 완성된 자막 줄 → 규칙(바로 전송)
-                                           └→ LLM_URL이 있을 때만: 문장 단위로 묶기 → 분류기 자리 → LLM → 찾은 것만 전송
+                                           └→ LLM_URL이 있을 때만: 문장 단위로 묶기 → 분류기 자리 → LLM(앞 30초의 말과 함께) → 찾은 것만 전송
 ```
 
 - 백엔드, 브라우저와의 약속: [AI 엔진 연동 형식 v0](docs/api/ai-engine-v0.md). 팀 연동 계약 초안을 따른다.
@@ -577,6 +577,19 @@ LLM의 지연은 묶음의 마지막 줄이 끝난 때부터 잰다. 자막 97�
 - `score`는 저장된 기록으로 다시 계산만 한다. `send`(AWS)와 `judge`·`recheck`(LLM)는 외부로 보내며 사용량을 쓴다. 이미 보낸 것은 다시 보내지 않고, 한도를 넘으면 하나도 보내지 않는다.
 - 음성, 자막, LLM의 답은 `~/.lc-private/judge-unit`에만 있다. `results/real-judge-unit*`에는 수치만 있다.
 - `tools/data/judge-unit/`의 문장 200개와 정답은 **채점 전용이다. 학습에 쓰지 않는다.**
+
+## 앞말을 함께 보는 판정 비교 (LC-51)
+
+지금 문장만 물을 때와 앞 30초의 말을 함께 물을 때를 비교한다. 결과와 결정은 [결정 문서 0002](docs/adr/0002-judge-routing.md#앞말을-함께-보기-lc-51)에 있다.
+
+```powershell
+.venv\Scripts\python tools\judge_context.py score
+```
+
+- `score`는 저장된 기록으로 다시 계산만 한다. 다른 명령은 LLM을 부르며 사용량을 쓴다.
+- LLM의 답은 `~/.lc-private/judge-context`에만 있다.
+- `tools/data/judge-context/`의 이야기 60개와 정답은 **채점 전용이다. 학습과 지시문 고치기에 쓰지 않는다.**
+- `tools/context_prompt.py`는 측정한 지시문의 기록이라 고치지 않는다. 엔진의 지시문과 글자까지 같은지는 시험이 본다. 지시문을 바꾸면 다시 재야 한다.
 
 ## 카테고리 확장 시험 (LC-56)
 

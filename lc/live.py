@@ -225,7 +225,7 @@ class Warner:
         timer = threading.Timer(self.time_limit, self._settle, (row, unit, AI_GAP), {"call_status": TIMEOUT, "detail": "시간 제한 초과"})
         timer.daemon = True
         timer.start()
-        self.executor.submit(self._judge, unit, row, free, timer)
+        self.executor.submit(self._judge, unit, self.units.before(unit), row, free, timer)
 
     def _settle(self, row, unit, status, ids=(), explanation="", call_status="", detail=""):
         """발언 하나의 결론을 낸다. 먼저 온 결론만 남는다: 기한이 지난 뒤에 온 답은 버린다."""
@@ -264,7 +264,7 @@ class Warner:
                 "failed": count("실패"), "to_ai": len(done) - count("통과"),
                 "to_ai_ratio": round(1 - count("통과") / len(done), 3) if done else None, "time_ms": {"p50": ms(50), "p95": ms(95)}}
 
-    def _judge(self, unit, row, free, timer):
+    def _judge(self, unit, before, row, free, timer):
         try:
             with self.lock:
                 late, stop = "status" in row, self.stopping and not free
@@ -274,7 +274,7 @@ class Warner:
                 self._settle(row, unit, AI_STOP, detail="정지 전 미시작")
                 return
             try:
-                result = self._ask(unit, row)
+                result = self._ask(unit, before, row)
             except Exception as e:  # 무엇이 잘못돼도 그 발언은 조용히 사라지지 않고 AI 공백으로 남는다
                 result = {"status": AI_GAP, "call_status": ERROR, "detail": f"예상 밖 오류: {type(e).__name__}"}
             self._settle(row, unit, **result)
@@ -283,10 +283,10 @@ class Warner:
             with self.lock:
                 self.pending -= 1
 
-    def _ask(self, unit, row):
+    def _ask(self, unit, before, row):
         """판정기를 한 번 부른다. 반환: _settle에 넘길 결론. 걸린 시간과 토큰은 답이 늦었어도 row에 남긴다."""
         start = self.s.at()
-        call, status, data, reason = judge.judge({"id": f"L{unit[0].id}", "text": " ".join(x.text for x in unit)}, self.client, self.criteria)
+        call, status, data, reason = judge.judge({"id": f"L{unit[0].id}", "text": " ".join(x.text for x in unit)}, self.client, self.criteria, before)
         late = call.rtt_ms is not None and call.rtt_ms > self.time_limit * 1000
         row.update(queue_wait_ms=round((start - row["queued_at_s"]) * 1000, 1),
                    judge_rtt_ms="" if call.rtt_ms is None else round(call.rtt_ms, 1),

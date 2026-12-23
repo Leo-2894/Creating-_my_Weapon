@@ -65,7 +65,7 @@ def criteria_of(category):
 
 
 def build_prompt(utterance, category, approved=""):
-    """엔진의 지시문에서 카테고리 이름과 기준 목록만 바꾸고, 인정 문구가 있으면 한 줄을 더한다. 화장품은 엔진과 글자까지 같다."""
+    """엔진의 지시문에서 카테고리 이름과 기준 목록만 바꾸고, 인정 문구가 있으면 한 줄을 더한다. 화장품은 측정할 때의 엔진(2b234de, 앞말을 보기 전)과 글자까지 같다."""
     text = judge.build_prompt(utterance, criteria_of(category))
     head, tail = text.split("발언 ID: ", 1)
     line = f"이 상품이 인정받은 기능성: {approved}\n" if approved else ""

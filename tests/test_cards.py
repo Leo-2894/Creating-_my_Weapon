@@ -27,11 +27,12 @@ class Judge:
     label = "시험"
 
     def __init__(self):
-        self.gate, self.asked = threading.Event(), []
+        self.gate, self.asked, self.prompts = threading.Event(), [], []
 
     def complete(self, prompt, u):
         text = u["text"]
         self.asked.append(text)
+        self.prompts.append(prompt)
         if "늦음" in text:
             self.gate.wait(10)
         if "실패" in text:
@@ -102,6 +103,14 @@ class States(Base):
         last = {e["card"]["id"]: e["card"] for e in s.events if e["type"] == "warn" and e["card"]}
         self.assertEqual((last[2]["why"], last[2]["criteria"], last[1]["criteria"]), ("이유", "합성1 (X1)", "합성2 (X2)"))
         self.assertIn("경고를 유지합니다", last[3]["why"])
+
+    def test_earlier_words_go_with_the_sentence_and_nowhere_else(self):  # V-8
+        s = self.session(workers=1)
+        self.say(s, "먼저 한 이야기.", "그거 위반.")
+        self.idle(s)
+        self.assertNotIn("앞말", self.judge.prompts[0])
+        self.assertIn("앞말: 먼저 한 이야기.\n발언 ID: L2\n발언: 그거 위반.\n", self.judge.prompts[1])
+        self.assertNotIn("먼저 한", json.dumps([s.warner.ai_rows, s.warner.warns, [e for e in s.events if e["type"] == "warn"]], ensure_ascii=False))
 
     def test_rule_warns_before_the_sentence_ends_and_one_card(self):
         s = self.session()
@@ -235,7 +244,7 @@ class SameUnits(Base):  # V-3
 
         class Keep(llm_stage.LlmStage):
             def _ask_all(self, units):
-                seen.extend([[x.text for x in u] for u in units])
+                seen.extend(([x.text for x in u], self.units.before(u)) for u in units)
         criteria, sent = load("criteria.json")["criteria"], []
         shared = llm_stage.LlmParts(criteria, self.judge)
         parts = broadcast.Parts(criteria, usage.Usage(self.dir / "e.json", RATE, 1.0), sent.append, lambda session, send: Keep(shared, session, send))
@@ -249,7 +258,7 @@ class SameUnits(Base):  # V-3
     def page_units(self, script, n, samples):
         s = self.session(engine=aws.Engine(script, aws.Usage(self.dir / f"p{samples}.json", RATE, 1.0)))
         seen, real = [], s.warner._send
-        s.warner._send = lambda unit: (seen.append([x.text for x in unit]), real(unit))
+        s.warner._send = lambda unit: (seen.append(([x.text for x in unit], s.warner.units.before(unit))), real(unit))
         pcm = bytes(PIECE * n)
         for i in range(0, len(pcm), samples * 2):
             s.feed(pcm[i:i + samples * 2], i / 32000)
@@ -261,7 +270,7 @@ class SameUnits(Base):  # V-3
         for words, late, every in ((self.WORDS, 3, 3), (self.WORDS, 8, 3), (self.WORDS, 16, 3), (self.WORDS, 24, 1), (self.EDGE, 20, 3)):
             got, n = results(words, late, every)
             want = self.engine_units(Script(got), n)
-            self.assertTrue(any(len(u) > 1 for u in want))
+            self.assertTrue(any(len(u) > 1 for u, _ in want) and any(b for _, b in want))
             for samples in (1600, 8192, 16000):  # 화면은 8192씩 보낸다. 크기와 관계없이 같다
                 with self.subTest(start=words[0][0], late=late, samples=samples):
                     self.assertEqual(self.page_units(Script(got), n, samples), want)

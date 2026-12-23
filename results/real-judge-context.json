@@ -1,0 +1,117 @@
+{
+  "fixed": {
+    "stories.csv": "7d43e2f20657bd2d6a28fc9bd2a7263de3f2f64fd6ffc600e3c5e9afb62c8289",
+    "answers.csv": "5c9f3269add3462e59709170b9fbf38c264e080b78216b107354c6dbf3a17dd7",
+    "context_prompt.py": "1cd43e5f8cc2cbf731bfc6a76fe0010c874a3c1546b111d649cba42f7f058f37"
+  },
+  "stories": {
+    "ㄱ": {
+      "missed": 9,
+      "missed_even_with_rule": 9,
+      "wrong": 14,
+      "wrong_excused": 14,
+      "wrong_moved_on": 0,
+      "wrong_rule_kept": 7,
+      "wrongly_cleared": 0,
+      "split": 7,
+      "no_answer_calls": 1,
+      "prompt_tokens": 100932,
+      "completion_tokens": 29228,
+      "rtt_p50_ms": 981.8,
+      "rtt_p95_ms": 1578.2
+    },
+    "ㄴ": {
+      "missed": 0,
+      "missed_even_with_rule": 0,
+      "wrong": 11,
+      "wrong_excused": 11,
+      "wrong_moved_on": 0,
+      "wrong_rule_kept": 4,
+      "wrongly_cleared": 0,
+      "split": 5,
+      "no_answer_calls": 0,
+      "prompt_tokens": 140487,
+      "completion_tokens": 33549,
+      "rtt_p50_ms": 1113.3,
+      "rtt_p95_ms": 1595.8
+    }
+  },
+  "captions": {
+    "ㄱ(#35)": {
+      "missed": 0,
+      "missed_with_rule_word": 0,
+      "missed_without_rule_word": 0,
+      "missed_no_caption": 0,
+      "missed_no_answer": 0,
+      "missed_by_llm": 0,
+      "missed_if_rule_only_to_llm": 36,
+      "wrong_llm_warnings": 12,
+      "wrong_llm_sentences": 12,
+      "wrong_llm_neg_warnings": 4,
+      "wrong_llm_neg_sentences": 4,
+      "wrong_rule_sentences": 30,
+      "wrong_rule_neg_sentences": 28,
+      "mixed_units": 4,
+      "mixed_units_warned": 3,
+      "llm_calls": 225,
+      "llm_calls_if_rule_only": 64,
+      "no_answer": 0,
+      "prompt_tokens": 126651,
+      "completion_tokens": 32880,
+      "no_caption": 0,
+      "llm_p50_ms": 3016.0,
+      "llm_p95_ms": 3978.1
+    },
+    "ㄴ": {
+      "missed": 0,
+      "missed_with_rule_word": 0,
+      "missed_without_rule_word": 0,
+      "missed_no_caption": 0,
+      "missed_no_answer": 0,
+      "missed_by_llm": 0,
+      "missed_if_rule_only_to_llm": 36,
+      "wrong_llm_warnings": 11,
+      "wrong_llm_sentences": 9,
+      "wrong_llm_neg_warnings": 2,
+      "wrong_llm_neg_sentences": 2,
+      "wrong_rule_sentences": 30,
+      "wrong_rule_neg_sentences": 28,
+      "mixed_units": 4,
+      "mixed_units_warned": 3,
+      "llm_calls": 225,
+      "llm_calls_if_rule_only": 64,
+      "no_answer": 0,
+      "prompt_tokens": 196391,
+      "completion_tokens": 36109,
+      "no_caption": 0,
+      "llm_p50_ms": 3020.9,
+      "llm_p95_ms": 3915.6,
+      "wrongly_cleared": 0,
+      "wrongly_cleared_ids": []
+    }
+  },
+  "wrong_because_of_captions": {
+    "ㄱ(#35)": 9,
+    "ㄴ": 6,
+    "ㄴ_asked": 12
+  },
+  "control_violations_warned": {
+    "asked": 30,
+    "warned": 23
+  },
+  "checks": {
+    "1 문맥 60개에서 놓친 위반이 ㄱ보다 적다": true,
+    "2 문맥의 정상 30개에서 잘못 울린 경고가 늘지 않는다": true,
+    "3 200문장에서 놓친 위반 0, 잘못 울린 AI 경고 12건 이하": true,
+    "4 문장이 끝난 뒤 판정까지 p95 5초": true
+  },
+  "asked": {
+    "연습": 30,
+    "문맥": 360,
+    "자막": 225,
+    "원문": 12,
+    "대조": 30
+  },
+  "asked_total": 657,
+  "choice": "ㄴ"
+}
