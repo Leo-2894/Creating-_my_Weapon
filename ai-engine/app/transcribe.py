@@ -17,6 +17,7 @@ import http.client
 import json
 import logging
 import os
+import queue
 import socket
 import ssl
 import struct
@@ -241,8 +242,8 @@ class WebSocket:
     TLS를 동시에 읽고 쓰면 윈도우에서 프로그램이 통째로 꺼진다(LC-59).
     그래서 TLS 계산(풀기, 잠그기)은 lock 안에서 한 번에 하나만 한다.
     소켓에서 받고 보내는 일은 상대를 기다릴 수 있어 lock 밖에서 한다.
-    받는 스레드는 늘 recv 안에서 기다린다: 도착한 것을 알고 나서 읽으면,
-    상대가 이유를 알리고 곧바로 강제로 끊을 때 윈도우가 읽지 않은 이유를 버린다.
+    도착한 암호문은 _pump() 스레드가 lock도 다른 스레드도 기다리지 않고 받아 둔다:
+    상대가 이유를 알리고 곧바로 강제로 끊으면 윈도우가 아직 받지 않은 이유를 버린다.
     """
 
     def __init__(self, host: str, path: str, timeout: float = CONNECT_S) -> None:
@@ -255,7 +256,9 @@ class WebSocket:
         self.out = bytearray()  # 아직 소켓에 넣지 못한 암호문. 잠근 순서대로 나간다
         self.queued = self.sent = 0  # 지금까지 out에 넣은 바이트와 소켓에 넣은 바이트
         self.pushing = False  # 한 스레드가 out을 소켓에 넣는 중
-        self.dead = self.closed = self.released = False
+        self.raw: queue.SimpleQueue[bytes | OSError] = queue.SimpleQueue()  # 받아 둔 암호문
+        self.pumping = False  # _pump()가 돌고 있다
+        self.dead = self.closed = False
         self.asked: float | None = None  # 보냈는데 아직 답이 없는 첫 때
         self.sending: float | None = None  # 지금 보내기를 시작한 때
         try:
@@ -269,6 +272,20 @@ class WebSocket:
             raise
         # 막힌 소켓을 깨우는 것은 watch()가 한다
         self.sock.settimeout(None)
+        self.pumping = True
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self) -> None:
+        end: bytes | OSError = b""
+        try:
+            while data := self.sock.recv(65536):
+                self.raw.put(data)
+        except OSError as e:
+            end = e
+        self.raw.put(end)
+        with self.lock:
+            self.pumping = False
+            self._free()
 
     def _handshake(self) -> None:
         while True:
@@ -339,23 +356,21 @@ class WebSocket:
             if isinstance(self.end, SSLError):
                 raise self.end
             return False
-        try:
-            data = self.sock.recv(65536)
-        except OSError:
-            if self.closed:
-                raise ConnectionError("닫은 연결") from None
-            raise
+        data = self.raw.get() if self.pumping or not self.raw.empty() else self.sock.recv(65536)
         with self.lock:
             if self.closed:
                 raise ConnectionError("닫은 연결")
+            if isinstance(data, OSError):
+                raise data
             if data:
                 self.coming.write(data)
             else:
                 self.coming.write_eof()
+            before = self.queued
             self._decrypt()
-            answer = bool(self.out)
-        if answer:  # TLS가 스스로 답할 것(키 바꾸기 등)
-            self._push(None)
+            answer = self.queued > before
+        if answer:  # TLS가 스스로 답할 것(키 바꾸기 등). 못 보내도 받아 둔 것은 마저 읽는다
+            self._quietly("답", lambda: self._push(None))
         return True
 
     def _write(self, data: bytes, wait: bool = True) -> None:
@@ -485,18 +500,13 @@ class WebSocket:
             self._free()
             self.lock.notify_all()
 
-    def release(self) -> None:
-        """받는 스레드가 마지막에 부른다. 이제 아무도 받지 않으니 소켓을 돌려준다."""
-        self.released = True
-        self.close()
-
     def _free(self) -> None:
         """끊은 소켓을 닫는다. lock 안에서 부른다.
 
         쓰는 스레드가 있을 때 닫으면 같은 번호를 받은 다른 연결에 읽고 쓸 수 있어 기다린다.
         윈도우의 shutdown은 막힌 스레드를 깨우지 못해 바로 닫는다.
         """
-        if self.closed and (os.name == "nt" or (self.released and not self.pushing)):
+        if self.closed and (os.name == "nt" or not (self.pumping or self.pushing)):
             self._quietly("닫기", self.sock.close)
 
 
@@ -588,7 +598,7 @@ class Connection:
             why = NETWORK
         if self.ws.dead:
             why = STALLED
-        self.ws.release()
+        self.ws.close()
         done.set()
         self.on_close(why)
 
