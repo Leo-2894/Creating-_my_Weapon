@@ -4,6 +4,7 @@
 """
 
 import concurrent.futures
+import dataclasses
 import datetime as dt
 import http.server
 import json
@@ -225,6 +226,12 @@ def product(number: int, sec: float, status: str = "UNKNOWN", codes: object = CO
             "updatedAt": at(sec),
         }
     )
+
+
+def gaps(count: int, broadcast: str = "b") -> list[events.Event]:
+    text = (events.SCHEMAS / "examples/analysis-gap-audio-lost.json").read_text("utf-8")
+    ids = [events.event_id(broadcast, str(n)) for n in range(count)]
+    return [events.Event(i, "ANALYSIS_GAP", broadcast, text) for i in ids]
 
 
 def rules(text: str, final_s: float = 0.4) -> Callable[[str], MockService]:
@@ -1503,10 +1510,7 @@ class Failures(Base):
     def test_overflow_drops_the_oldest(self) -> None:
         self.redis.down = True
         logging.disable(logging.NOTSET)
-        example = (events.SCHEMAS / "examples/analysis-gap-audio-lost.json").read_text("utf-8")
-        sent = [
-            events.Event(events.event_id(str(n)), "ANALYSIS_GAP", "b", example) for n in range(1007)
-        ]
+        sent = gaps(1007)
         with (
             mock.patch.object(outbox, "RETRY_S", 0.05),
             self.assertLogs("app.outbox", "WARNING") as logs,
@@ -1519,6 +1523,71 @@ class Failures(Base):
             wait(lambda: not box.q)
             box.close()
         self.assertEqual([i["eventId"] for _, i in self.redis.items], [e.id for e in sent[7:]])
+
+    def test_a_broken_event_does_not_hold_back_the_others(self) -> None:
+        """G-6: 형식이 틀린 이벤트만 버리고, Redis가 멈춰 모아 둔 것은 순서대로 보낸다."""
+        (a, b), (c,) = gaps(2), gaps(1, "다른 방송")
+        broken = [
+            events.Event(events.event_id("x"), "ANALYSIS_GAP", "", "비밀 자막"),
+            events.Event(events.event_id("y"), "ANALYSIS_GAP", "7\n가짜 줄", "비밀 자막\ud800"),
+        ]
+        self.redis.down = True
+        logging.disable(logging.NOTSET)
+        with (
+            mock.patch.object(outbox, "RETRY_S", 0.05),
+            self.assertLogs("app.outbox", "WARNING") as logs,
+        ):
+            box = outbox.Outbox(self.redis, "x")
+            for e in (broken[0], a, broken[1], b, broken[0]):
+                box.put(e)
+            wait(lambda: not box.ok)
+            self.assertEqual((len(box.q), box.dropped), (4, 1))  # 맨 앞의 것은 멈춘 동안에도 버린다
+            self.redis.down = False
+            box.put(c)
+            wait(lambda: not box.q)
+            box.close()
+        self.assertEqual([i["eventId"] for _, i in self.redis.items], [a.id, b.id, c.id])
+        self.assertEqual(box.dropped, 3)
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("보낼 수 없는 이벤트를 버렸다"), 3)
+        self.assertIn("'7\\n가짜 줄' ANALYSIS_GAP", text)  # 방송 ID의 줄바꿈이 로그를 나누지 않는다
+        self.assertIn("broadcastId", text)  # 무엇이 틀렸는지 알 수 있다
+        self.assertNotIn("비밀", text)
+        self.assertNotIn("넘어", text)  # 넘쳐서 버린 것으로 세지 않는다
+
+    def test_broken_events_while_the_oldest_are_dropped(self) -> None:
+        """G-6: 넘쳐서 버려지는 중에 틀린 이벤트가 나와도 정상은 남고, 버린 것은 한 번씩만 센다."""
+        sent = gaps(9)
+        for n in (0, 6):
+            sent[n] = dataclasses.replace(sent[n], type="틀린 종류")
+        real, during = outbox.entry, iter([sent[4:]])
+
+        def entry(e: events.Event) -> dict[str, str]:
+            if e is sent[0]:  # 맨 앞의 틀린 것을 보는 동안 다섯 개가 더 와서 넘친다
+                for x in next(during, []):
+                    box.put(x)
+            return real(e)
+
+        self.redis.down = True
+        logging.disable(logging.NOTSET)
+        with (
+            mock.patch.multiple(outbox, RETRY_S=0.05, HOLD=4, entry=entry),
+            self.assertLogs("app.outbox", "WARNING") as logs,
+        ):
+            box = outbox.Outbox(self.redis, "x")
+            with box.wake:  # 네 개가 모두 쌓인 뒤에 보내기 시작한다
+                for e in sent[:4]:
+                    box.put(e)
+            wait(lambda: "넘어" in "".join(logs.output))
+            self.assertEqual((len(box.q), box.dropped), (4, 5))
+            self.redis.down = False
+            wait(lambda: not box.q)
+            box.close()
+        self.assertEqual(
+            [i["eventId"] for _, i in self.redis.items], [sent[n].id for n in (5, 7, 8)]
+        )
+        self.assertEqual(box.dropped, 6)
+        self.assertIn("5개(모두 5개)", "".join(logs.output))
 
     def test_connections_that_never_answer_are_one_gap_and_wait(self) -> None:
         """R1-2: 연결은 되지만 결과 없이 끊기는 일이 이어진다."""
