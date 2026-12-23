@@ -1,0 +1,7 @@
+{
+  "eventId": "43b17afd-0e46-5808-91e1-4ac70a77ba50",
+  "eventType": "STT_JUDGMENT_RESULT",
+  "broadcastId": "42",
+  "timestamp": "2027-01-05T11:01:24.630Z",
+  "payload": "{\"broadcastSessionId\":\"sess-42-01\",\"utteranceId\":\"utt-42-81240\",\"productId\":101,\"spokenAt\":\"2027-01-05T11:01:23.120Z\",\"judgedAt\":\"2027-01-05T11:01:24.620Z\",\"stage\":\"RULE\",\"ruleVersion\":\"9738a91d394d\",\"criterionIds\":[\"C02\"],\"violationTypes\":[\"MEDICAL_MISCONCEPTION\"],\"severity\":\"HIGH\",\"reviewRequired\":false,\"utteranceText\":\"바르면 피부 재생됩니다\",\"reason\":\"검토 후보: 신체 구조·기능 개선 표방 (걸린 말: 재생)\",\"lawRef\":\"화장품법 제13조 제1항 제1호\",\"alternative\":\"피부를 가꾸기 위해 바르는 화장품입니다\"}"
+}

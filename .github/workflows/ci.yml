@@ -24,7 +24,6 @@ jobs:
       - name: Docker 이미지를 만들고 Redis와 함께 띄워 모의로 끝까지 보내기
         env:
           ENGINE_MODE: mock  # 외부 AI와 AWS를 부르지 않는다
-          ENGINE_TOKEN: ci
         run: |
           docker compose up --build --wait --wait-timeout 120
           docker compose exec -T engine python -V

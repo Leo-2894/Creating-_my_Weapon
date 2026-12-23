@@ -30,8 +30,8 @@ from lc.bench import pct, write_csv  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 from lc.runner import load  # noqa: E402
 from app import judge, transcribe as tr, usage  # noqa: E402
-from app.broadcast import LLM_PARALLEL, LLM_S  # noqa: E402
-from app.events import utterance_id  # noqa: E402
+from app.llm_stage import LLM_PARALLEL, LLM_S  # noqa: E402
+from app.events import position_ms  # noqa: E402
 from app.model_client import ERROR, OK, UNREACHABLE, MockClient, OllamaClient  # noqa: E402
 from app.units import Units  # noqa: E402
 
@@ -206,7 +206,7 @@ def replay(events, criteria):
         elif kind == "take":
             new = []
             for start, end, text in lines.take():
-                last = utterance_id(start, last)
+                last = position_ms(start, last)
                 now = {"start": start, "end": end, "text": text}
                 t0 = time.perf_counter()
                 hits = judge.rule_hits(text, criteria) + judge.joined_hits(prev if prev and prev["start"] <= start else None, now, criteria)

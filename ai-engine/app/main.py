@@ -30,8 +30,6 @@ DONE, WRONG = 1000, 1008
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.hub = hub = app.state.hub or Hub(Settings.from_env())
-    if not hub.settings.token:
-        log.warning("ENGINE_TOKEN이 비어 있어 음성 연결을 모두 거절한다")
     yield
     await asyncio.to_thread(hub.close)
     app.state.hub = None
@@ -76,13 +74,10 @@ async def _hello(ws: WebSocket) -> Broadcast | None:
     except (TimeoutError, KeyError, ValidationError) as e:
         log.warning("음성 연결 거절: 첫 메시지 %s", type(e).__name__)
         return None
-    if not hub.allowed(hello.token):
-        log.warning("음성 연결 거절: 토큰")
-        return None
     try:
-        return hub.open(hello)
+        return await asyncio.to_thread(hub.admit, hello)  # Redis를 기다리는 동안 서버를 막지 않는다
     except Refused as e:
-        log.warning("음성 연결 거절: %r %s", hello.sessionId, e)
+        log.warning("음성 연결 거절: %s", e)
         return None
 
 

@@ -13,6 +13,7 @@ import collections
 import datetime as dt
 import hashlib
 import hmac
+import http.client
 import json
 import logging
 import os
@@ -49,6 +50,9 @@ SILENT_S = 5.0
 # 가장 길어도 첫 연결 실패 + 다시 연결 + 답 없음 = 5 + 5 + 5 = 15초다
 # (여기에 화면이 알아채는 1초 안팎이 더해진다).
 CONNECT_S = 5.0
+# EC2가 자기 서버에만 알려 주는 주소. 세 번 묻는 시간이 CONNECT_S보다 짧아야 한다
+METADATA, METADATA_S = "169.254.169.254", 1.0
+ROLE_PATH = "/latest/meta-data/iam/security-credentials/"
 
 
 class AwsError(Exception):
@@ -96,7 +100,7 @@ def credentials(
 
 
 def env_credentials(profile: str) -> Creds:
-    """환경변수의 임시 키(컨테이너에는 AWS CLI가 없다). 없으면 profile로 AWS CLI에 묻는다(LC-46)."""
+    """환경변수의 키 → profile이 있으면 AWS CLI → EC2 서버에 붙은 권한(LC-46, LC-54)."""
     env = os.environ
     if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
         return {
@@ -105,9 +109,39 @@ def env_credentials(profile: str) -> Creds:
             "SessionToken": env.get("AWS_SESSION_TOKEN") or None,
             "Expiration": None,  # 만료되면 AWS가 거절해 로그인 만료로 알게 된다
         }
-    if not profile:
-        raise AwsError(LOGIN)
-    return credentials(profile)
+    return credentials(profile) if profile else instance_credentials()
+
+
+def instance_credentials() -> Creds:
+    """EC2 서버에 붙은 권한의 임시 키(IMDSv2). 못 받으면 까닭의 종류만 로그에 적는다."""
+
+    def ask(method: str, path: str, headers: dict[str, str]) -> str:
+        conn = http.client.HTTPConnection(METADATA, timeout=METADATA_S)
+        try:
+            conn.request(method, path, headers=headers)
+            r = conn.getresponse()
+            body = r.read(65536).decode()
+            if r.status != 200:
+                raise ValueError
+            return body
+        finally:
+            conn.close()
+
+    try:
+        token = ask("PUT", "/latest/api/token", {"X-aws-ec2-metadata-token-ttl-seconds": "60"})
+        seen = {"X-aws-ec2-metadata-token": token}
+        role = ask("GET", ROLE_PATH, seen).split()[0]
+        d = json.loads(ask("GET", ROLE_PATH + quote(role), seen))
+        dt.datetime.fromisoformat(d["Expiration"])
+        return {
+            "AccessKeyId": d["AccessKeyId"],
+            "SecretAccessKey": d["SecretAccessKey"],
+            "SessionToken": d["Token"],
+            "Expiration": d["Expiration"],
+        }
+    except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError) as e:
+        log.warning("EC2 서버에 붙은 AWS 권한을 받지 못했다: %s", type(e).__name__)
+        raise AwsError(LOGIN) from None
 
 
 def presign(
@@ -420,13 +454,17 @@ class Service:
     def login(self) -> Creds:
         """로그인 정보를 준비한다. 못 읽으면 AwsError."""
         exp = (self.creds or {}).get("Expiration")
-        if (
-            not self.creds
-            or exp
-            and dt.datetime.fromisoformat(exp.replace("Z", "+00:00"))
-            < dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
-        ):
-            self.creds = self.get(self.profile)
+        left = (
+            dt.datetime.fromisoformat(exp) - dt.datetime.now(dt.timezone.utc)
+            if exp
+            else dt.timedelta.max
+        )
+        if not self.creds or left < dt.timedelta(minutes=2):
+            try:
+                self.creds = self.get(self.profile)
+            except AwsError:
+                if not self.creds or left <= dt.timedelta(0):
+                    raise  # 아직 만료되지 않았으면 있던 것을 쓰고 다음에 다시 받는다
         return self.creds
 
     def connect(self, on_result: OnResult, on_close: OnClose) -> Connection:

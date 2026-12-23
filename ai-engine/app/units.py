@@ -3,7 +3,7 @@
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
-from .judge import JOIN_GAP_S
+from .rules import JOIN_GAP_S
 from .transcribe import ENDERS
 
 UNIT_S = 6.0  # 첫 줄이 시작된 때부터 이만큼 지나면 문장이 끝나지 않았어도 보낸다

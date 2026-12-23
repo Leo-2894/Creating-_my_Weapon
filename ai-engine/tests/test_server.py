@@ -1,16 +1,25 @@
-"""엔진 서버(LC-46). Redis, AWS, 외부 AI를 부르지 않는다. 음성은 실제보다 빠르게 넣는다."""
+"""엔진 서버(LC-46, LC-53, LC-54). Redis, AWS, 외부 AI를 부르지 않는다.
 
+음성은 실제보다 빠르게 넣는다.
+"""
+
+import concurrent.futures
 import datetime as dt
+import http.server
 import json
 import logging
 import os
 import random
+import re
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 import urllib.request
+import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -18,18 +27,21 @@ from unittest import mock
 
 import uvicorn
 from redis import ConnectionError as RedisDown
+from redis import SSLConnection
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-from app import broadcast, events, hub, main, outbox, transcribe
-from app.broadcast import Hello
+from app import broadcast, events, hub, llm_stage, main, outbox, transcribe
+from app.broadcast import AUDIO_LOST, STT_DISCONNECTED, Hello
 from app.hub import Hub, Settings
+from app.llm_stage import Answer, LlmStage
 from app.model_client import ERROR, OK, TIMEOUT, CallResult
-from app.transcribe import DENIED, LOGIN, NETWORK, PIECE, MockService
+from app.transcribe import DENIED, LOGIN, NETWORK, PIECE, STALLED, MockService
 from devtools.read_events import Reader
 
 FIRST = dt.datetime(2027, 1, 5, 11, 0, tzinfo=dt.UTC)
 PCM = bytes(PIECE)
+TICKET = "비밀티켓-1"
 Event = dict[str, Any]
 
 
@@ -38,6 +50,7 @@ class FakeRedis:
         self.items: list[tuple[str, dict[str, str]]] = []
         self.keys: dict[str, str | bytes] = {}
         self.down = False
+        self.lock = threading.Lock()
         # 받은 bytes를 실제 엔진의 연결 설정대로 푼다. 글자로 푸는 설정이면 틀린 값에서 오류가 난다
         self.encoder = outbox.connect("unused", 1).get_encoder()
 
@@ -53,21 +66,34 @@ class FakeRedis:
         raws = [v.encode() if isinstance(v, str) else v for v in raws]
         return [None if v is None else self.encoder.decode(v) for v in raws]
 
+    def getdel(self, key: str) -> bytes | None:
+        if self.down:
+            raise RedisDown(f"꺼짐 {key}")
+        with self.lock:
+            value = self.keys.pop(key, None)
+        return value.encode() if isinstance(value, str) else value
+
+    def issue(self, ticket: str = TICKET, broadcast: str = "b1", session: str = "s1") -> None:
+        value = {"broadcastId": broadcast, "broadcastSessionId": session, "issuedBy": "시험"}
+        self.keys[hub.TICKET + ticket] = json.dumps(value)
+
 
 class FakeLlm:
-    """그대로 둔 답은 '후보 아님'. reply를 바꿔 실패와 느린 답을 흉내 낸다."""
+    """답은 '후보 아님'. reply를 바꿔 실패와 느린 답을 흉내 낸다. bad가 든 글은 C01이다."""
 
     def __init__(self) -> None:
         self.texts: list[str] = []
+        self.bad = "없는 말"
         self.reply: Callable[[], CallResult | None] = lambda: None
 
     def complete(self, prompt: str, utterance: Event) -> CallResult:
         self.texts.append(utterance["text"])
+        found = self.bad in utterance["text"]
         answer = {
             "utterance_id": utterance["id"],
-            "violation_candidate": False,
-            "criterion_ids": [],
-            "explanation": "문제없음",
+            "violation_candidate": found,
+            "criterion_ids": ["C01"] if found else [],
+            "explanation": "낫는다는 말" if found else "문제없음",
         }
         return self.reply() or CallResult(OK, json.dumps(answer))
 
@@ -100,19 +126,38 @@ class Base(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        # 문제없음과 판정 못 함은 이벤트로 나가지 않으므로 LLM 단계의 답을 여기서 본다
+        self.answers: list[tuple[str, broadcast.Line, Answer]] = []
+        real = LlmStage._answered
+
+        def keep(stage: LlmStage, line: broadcast.Line, a: Answer) -> None:
+            real(stage, line, a)
+            self.answers.append((stage.session, line, a))
+
+        patch = mock.patch.object(LlmStage, "_answered", keep)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def hub(self, stt: Callable[[str], MockService] | None = None, **k: object) -> Hub:
-        settings = Settings(token="t", usage_dir=self.folder, mock=bool(k.pop("mock", False)))
+        settings = Settings(usage_dir=self.folder, mock=bool(k.pop("mock", False)))
         settings.llm_max_calls = int(k.pop("calls", 1000))
         k.setdefault("llm", self.llm)
         made = Hub(settings, self.redis, stt or (lambda _: MockService(final_s=2.0)), **k)
         self.addCleanup(made.close)
         return made
 
+    def hello(self, name: str = "1", first: dt.datetime = FIRST) -> Hello:
+        ids = {"broadcastId": f"b{name}", "sessionId": f"s{name}"}
+        return Hello(token=TICKET, capturedAt=events.utc(first), **ids)
+
     def open(self, h: Hub, name: str = "1", first: dt.datetime = FIRST) -> broadcast.Broadcast:
-        at = events.utc(first)
-        ids = {"broadcastId": f"b{name}", "sessionId": f"s{name}", "capturedAt": at}
-        return h.open(Hello(token="t", **ids))
+        return h.open(self.hello(name, first))
+
+    def no_poll(self) -> None:
+        """상품을 see_product로 직접 넣는 시험: 비어 있는 Redis 키를 읽어 지우지 않게 한다."""
+        patch = mock.patch.object(hub, "PRODUCT_POLL_S", 60)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def feed(self, b: broadcast.Broadcast, seqs: Iterable[int]) -> None:
         for seq in seqs:
@@ -120,22 +165,32 @@ class Base(unittest.TestCase):
 
     def finish(self, b: broadcast.Broadcast) -> None:
         b.end()
-        b.thread.join(15)
+        b.thread.join(20)
         self.assertFalse(b.thread.is_alive())
         wait(lambda: self.redis.down or not b.parts.send.__self__.q)
 
-    def events(self, session: str = "s1") -> list[Event]:
-        got = [json.loads(item["payload"]) for _, item in list(self.redis.items)]
-        return [e for e in got if e["sessionId"] == session]
+    def payloads(self, kind: str, session: str = "s1") -> list[Event]:
+        got = [
+            json.loads(i["payload"]) for _, i in list(self.redis.items) if i["eventType"] == kind
+        ]
+        return [e for e in got if e["broadcastSessionId"] == session]
 
-    def judged(self, session: str = "s1", stage: str = "LLM") -> list[Event]:
-        return [e for e in self.events(session) if e.get("stage") == stage]
+    def results(self, session: str = "s1", stage: str = "RULE") -> list[Event]:
+        """판정 결과. at은 발언 번호의 밀리초다."""
+        got = [e for e in self.payloads("STT_JUDGMENT_RESULT", session) if e["stage"] == stage]
+        return [e | {"at": int(e["utteranceId"].rsplit("-", 1)[1])} for e in got]
 
-    def statuses(self) -> list[Event]:
-        return [e for e in self.events() if "phase" in e]
+    def gaps(self, session: str = "s1") -> list[tuple[str, str, str]]:
+        got = self.payloads("ANALYSIS_GAP", session)
+        return [(e["gapStartedAt"], e["gapEndedAt"], e["reason"]) for e in got]
+
+    def asked(self, session: str = "s1") -> list[tuple[broadcast.Line, Answer]]:
+        """LLM 단계가 끝낸 묶음, 시각 순서."""
+        got = [(line, a) for s, line, a in list(self.answers) if s == session]
+        return sorted(got, key=lambda x: x[0].id)
 
     def tearDown(self) -> None:
-        """나간 이벤트는 모두 스키마와 맞고 겹치지 않는다."""
+        """나간 이벤트는 모두 계약의 스키마와 맞고 겹치지 않는다."""
         reader = Reader()
         for _, item in self.redis.items:
             reader.take(item, FIRST)
@@ -146,9 +201,22 @@ def at(sec: float) -> str:
     return events.utc(FIRST + dt.timedelta(seconds=sec))
 
 
-def line_ids(got: Iterable[Event]) -> list[int]:
-    """이벤트의 줄 번호를 모두 모은 것."""
-    return sorted(i for e in got for i in e["lineIds"])
+def product(number: int, sec: float, status: str = "UNKNOWN") -> str:
+    """계약 2장의 상품 스냅샷."""
+    return json.dumps(
+        {
+            "broadcastId": 42,
+            "productId": number,
+            "productName": "앰플",
+            "price": 29900,
+            "functionalStatus": status,
+            "functionalCertifications": None,
+            "verifiedClaimScope": None,
+            "ingredients": ["판테놀"],
+            "discountConditions": None,
+            "updatedAt": at(sec),
+        }
+    )
 
 
 def rules(text: str, final_s: float = 0.4) -> Callable[[str], MockService]:
@@ -157,135 +225,272 @@ def rules(text: str, final_s: float = 0.4) -> Callable[[str], MockService]:
 
 
 class Flow(Base):
+    def test_one_result_with_everything_the_team_needs(self) -> None:
+        """W-2."""
+        b = self.open(self.hub(rules("바르면 피부 재생됩니다", 1.2), llm=None))
+        self.feed(b, range(12))
+        self.finish(b)
+        ((_, item),) = self.redis.items
+        self.assertEqual(set(item), {"eventId", "eventType", "broadcastId", "timestamp", "payload"})
+        self.assertEqual((item["eventType"], item["broadcastId"]), ("STT_JUDGMENT_RESULT", "b1"))
+        got = json.loads(item["payload"])
+        self.assertLessEqual(got.pop("judgedAt"), item["timestamp"])
+        self.assertRegex(got.pop("ruleVersion"), "^[0-9a-f]{12}$")
+        self.assertEqual(
+            got,
+            {
+                "broadcastSessionId": "s1",
+                "utteranceId": "utt-b1-0",
+                "productId": None,
+                "spokenAt": at(1.16),
+                "stage": "RULE",
+                "criterionIds": ["C02"],
+                "violationTypes": ["MEDICAL_MISCONCEPTION"],
+                "severity": "HIGH",
+                "reviewRequired": False,
+                "utteranceText": "바르면 피부 재생됩니다",
+                "reason": "검토 후보: 신체 구조·기능 개선 표방 (걸린 말: 재생)",
+                "lawRef": "화장품법 제13조 제1항 제1호",
+                "alternative": "피부를 가꾸기 위해 바르는 화장품입니다",
+            },
+        )
+
+    def test_several_criteria_are_one_event_with_the_highest_severity(self) -> None:
+        b = self.open(self.hub(rules("최고 아토피 크림", 1.2), llm=None))
+        self.feed(b, range(12))
+        self.finish(b)
+        (got,) = self.results()
+        self.assertEqual((got["criterionIds"], got["severity"]), (["C01", "C07"], "HIGH"))
+        self.assertEqual(
+            got["violationTypes"], ["MEDICAL_MISCONCEPTION", "UNSUPPORTED_SUPERLATIVE"]
+        )
+
+    def test_nothing_is_sent_when_nothing_is_found(self) -> None:
+        """W-1: 문제없음, 판정 못 함, 엔진 상태는 계약에 값이 없어 보내지 않는다."""
+        for reply in (lambda: None, lambda: CallResult(ERROR)):
+            self.answers.clear()
+            self.llm.reply = reply
+            b = self.open(self.hub(rules("촉촉해요.")))
+            self.feed(b, range(20))
+            self.finish(b)
+            self.assertEqual(len(self.asked()), 5)
+        self.assertEqual(self.redis.items, [])
+
+    def test_spoken_at_does_not_depend_on_when_the_sound_arrives(self) -> None:
+        """W-3."""
+        got = []
+        for delay in (0.0, 0.6):
+            self.redis.items.clear()
+            b = self.open(self.hub(rules("촉촉한 아토피 크림", 1.2), llm=None))
+            self.feed(b, range(6))
+            time.sleep(delay)
+            self.feed(b, range(6, 12))
+            time.sleep(delay)
+            self.finish(b)
+            got += [(e["spokenAt"], e["utteranceId"]) for e in self.results()]
+        self.assertEqual(got, [(at(1.16), "utt-b1-0")] * 2)
+
+    def test_event_id_is_the_same_when_made_again(self) -> None:
+        """서버가 다시 켜져 같은 소리를 다시 판정해도 같다. 세션이나 단계가 다르면 다르다."""
+        seen = []
+        for name in ("1", "1", "2"):
+            b = self.open(self.hub(rules("아토피", 0.4), llm=None), name)
+            self.feed(b, range(8))
+            self.finish(b)
+            seen.append([i["eventId"] for _, i in self.redis.items])
+            self.redis.items.clear()
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(len(set(seen[0] + seen[2])), 4)
+        self.assertEqual({uuid.UUID(i).version for i in seen[0]}, {5})
+        self.assertNotEqual(events.event_id("a", "bc"), events.event_id("ab", "c"))
+
     def test_rule_goes_first_and_does_not_wait_for_the_llm(self) -> None:
         """E-6: LLM이 답하지 않아도 규칙 이벤트가 나간다."""
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.llm.reply = lambda: gate.wait(20) and None
-        with mock.patch.object(broadcast, "LLM_S", 1.0):
+        with mock.patch.object(llm_stage, "LLM_S", 1.0):
             b = self.open(self.hub(rules("아토피 치료 크림이에요.", 2.0)))
             self.feed(b, range(25))
-            wait(lambda: self.judged(stage="RULE"), 0.9)
-            self.assertEqual(self.judged(), [])
-            wait(self.judged)
-        rule, llm = self.judged(stage="RULE")[0], self.judged()[0]
-        self.assertEqual(rule["violations"][0]["matchedWords"], ["치료", "아토피"])
-        self.assertEqual((llm["verdict"], llm["reason"]), ("UNJUDGED", "시간 초과"))
-        self.assertEqual(llm["utteranceId"], rule["utteranceId"])
-        self.assertEqual(rule["classifier"], {"status": "NOT_CONNECTED", "score": None})
+            wait(self.results, 0.9)
+            self.assertEqual(self.asked(), [])
+            wait(self.asked)
+        self.assertIn("걸린 말: 치료, 아토피", self.results()[0]["reason"])
+        self.assertEqual(self.asked()[0][1], Answer(None, "시간 초과"))
 
     def test_every_line_goes_to_the_llm_once(self) -> None:
         b = self.open(self.hub())
         self.feed(b, range(100))
         self.finish(b)
-        got = self.judged()
-        self.assertEqual(sorted(e["transcript"] for e in got), sorted(self.llm.texts))
-        words = " ".join(e["transcript"] for e in sorted(got, key=lambda e: e["utteranceId"]))
-        self.assertEqual(words, " ".join(f"모의{i + 1}" for i in range(25)))
-        self.assertEqual([e["phase"] for e in self.statuses()], ["STARTED", "ENDED"])
-        self.assertIn("phase", self.events()[-1])
+        got = [line.text for line, _ in self.asked()]
+        self.assertEqual(sorted(got), sorted(self.llm.texts))
+        self.assertEqual(" ".join(got), " ".join(f"모의{i + 1}" for i in range(25)))
 
     def test_llm_candidate(self) -> None:
-        h = self.hub(rules("아토피 크림이에요."), llm=None, mock=True)
-        b = self.open(h)
-        self.feed(b, range(20))
+        """규칙과 LLM이 같은 발언을 찾으면 단계가 다른 두 이벤트다."""
+        self.llm.bad = "병원"
+        b = self.open(self.hub(rules("병원 안 가요.")))
+        self.feed(b, range(12))
         self.finish(b)
-        first = min(self.judged(), key=lambda e: e["utteranceId"])
-        self.assertEqual(first["verdict"], "VIOLATION_CANDIDATE")
-        self.assertEqual(first["violations"][0]["criterionId"], "C01")
-        self.assertEqual(first["violations"][0]["matchedWords"], [])
+        (got,) = self.results(stage="LLM_RAG")
+        self.assertEqual((got["criterionIds"], got["reason"]), (["C01"], "낫는다는 말"))
+        self.assertEqual((got["at"], got["spokenAt"]), (0, at(1.16)))
+        self.assertEqual(self.results(), [])
 
     def test_words_split_over_two_lines_are_found(self) -> None:
-        b = self.open(self.hub(lambda _: MockService(final_s=0.4, words=["주름", "개선"])))
+        b = self.open(self.hub(rules("주름 개선")))
         self.feed(b, range(8))
         self.finish(b)
-        self.assertEqual([e["utteranceId"] for e in self.judged(stage="RULE")], [400])
+        self.assertEqual([e["at"] for e in self.results()], [400])
+
+
+class Review(Base):
+    """LC-53: 운영자에게만 보낼 경고. 경고를 없애지는 않는다."""
+
+    def review(self, text: str, snapshot: str | None = None) -> list[bool]:
+        self.no_poll()
+        self.redis.items.clear()
+        words = text.split()
+        b = self.open(self.hub(rules(text, 0.4 * len(words)), llm=None))
+        if snapshot:
+            b.see_product(snapshot.encode())
+        self.feed(b, range(4 * len(words)))
+        self.finish(b)
+        return [e["reviewRequired"] for e in self.results()]
+
+    def test_negation_or_quotation_in_the_same_line(self) -> None:
+        for text in (
+            "아토피 치료제는 아니에요",
+            "아토피를 치료하지 않습니다",
+            "최고 라는 글 봤어요",
+        ):
+            self.assertEqual(self.review(text), [True], text)
+        self.assertEqual(self.review("부작용이 전혀 없어요"), [False])
+
+    def test_negation_in_the_next_line_is_not_seen(self) -> None:
+        """알려진 한계: 줄마다 바로 보내므로 다음 줄의 부정은 모른다."""
+        b = self.open(self.hub(rules("아토피가 아니에요"), llm=None))
+        self.feed(b, range(8))
+        self.finish(b)
+        self.assertEqual([e["reviewRequired"] for e in self.results()], [False])
+
+    def test_negation_in_either_line_of_a_split_expression(self) -> None:
+        self.no_poll()
+        stt = MockService(final_s=0.8, words=["아니고", "주름", "개선", "크림"])
+        b = self.open(self.hub(lambda _: stt, llm=None))
+        b.see_product(product(1, 0, "VERIFIED_NON_FUNCTIONAL").encode())
+        self.feed(b, range(16))
+        self.finish(b)
+        self.assertEqual([(e["at"], e["reviewRequired"]) for e in self.results()], [(800, True)])
+
+    def test_functional_claims_need_a_product_known_not_to_be_functional(self) -> None:
+        text = "미백 효과 좋아요"
+        self.assertEqual(self.review(text), [True])
+        for status, want in (
+            ("VERIFIED_NON_FUNCTIONAL", False),
+            ("VERIFIED_FUNCTIONAL", True),
+            ("UNKNOWN", True),
+            ("새 값", True),
+        ):
+            self.assertEqual(self.review(text, product(1, 0, status)), [want], status)
+            self.assertEqual(self.review("아토피 좋아요", product(1, 0, status)), [False])
+
+    def test_broken_product_is_not_trusted_as_not_functional(self) -> None:
+        self.no_poll()
+        b = self.open(self.hub(rules("미백 효과", 0.8), llm=None))
+        b.see_product(product(7, 0, "VERIFIED_NON_FUNCTIONAL").encode())
+        with mock.patch.object(broadcast, "utc", return_value=at(0.8)):
+            b.see_product(b"{")
+        self.feed(b, range(16))
+        self.finish(b)
+        got = [(e["productId"], e["reviewRequired"]) for e in self.results()]
+        self.assertEqual(got, [(7, False), (7, True)])
 
 
 class OneSentence(Base):
     """LC-43: 여러 줄로 나뉜 문장은 LLM에 한 번만 간다. 단어 하나가 한 줄이다."""
 
-    def test_two_warnings_in_one_sentence_are_tied_by_line_ids(self) -> None:
-        """T6-4, T6-5: 규칙 경고는 묶음이 닫히기 전에 나간다."""
+    def units(self, session: str = "s1") -> list[list[int]]:
+        """묶음마다 [첫 줄 번호, 끝 시각(ms)]."""
+        return [[x.id, round(x.end * 1000)] for x, _ in self.asked(session)]
+
+    def test_warnings_go_out_before_the_sentence_closes(self) -> None:
+        """T6-4, T6-5."""
         b = self.open(self.hub(rules("아토피에 좋고 최고예요.")))
         self.feed(b, range(8))
-        wait(lambda: self.judged(stage="RULE"))
-        self.assertEqual((self.llm.texts, self.judged()), ([], []))
+        wait(self.results)
+        self.assertEqual((self.llm.texts, self.asked()), ([], []))
         self.feed(b, range(8, 12))
-        wait(self.judged)
+        wait(self.asked)
         self.assertEqual(self.llm.texts, ["아토피에 좋고 최고예요."])
-        (llm,), warned = self.judged(), self.judged(stage="RULE")
-        self.assertEqual([e["utteranceId"] for e in warned], [0, 800])
-        self.assertEqual([e["lineIds"] for e in warned], [[0], [800]])
-        self.assertEqual((llm["utteranceId"], llm["lineIds"]), (0, [0, 400, 800]))
-        self.assertEqual((llm["spokenAt"], llm["spokenEndAt"]), (at(0), at(1.16)))
+        self.assertEqual([e["at"] for e in self.results()], [0, 800])
+        self.assertEqual(self.units(), [[0, 1160]])
         self.finish(b)
 
     def test_five_seconds_start_when_the_sentence_closes(self) -> None:
         """묶는 데 LLM의 기한보다 오래 걸려도 답을 받는다."""
         self.llm.reply = lambda: time.sleep(0.2)
-        with mock.patch.object(broadcast, "LLM_S", 0.6):
+        with mock.patch.object(llm_stage, "LLM_S", 0.6):
             b = self.open(self.hub(rules("이 크림은 좋아요.")))
             self.feed(b, range(8))
             time.sleep(0.8)
             self.feed(b, range(8, 12))
-            wait(self.judged)
-        self.assertEqual(self.judged()[0]["verdict"], "CLEAR")
+            wait(self.asked)
+        self.assertEqual(self.asked()[0][1].criteria, [])
 
     def test_missing_sound_closes_at_once(self) -> None:
         """T6-6: 0.3초만 빠져도 앞뒤를 잇지 않는다. 쉼(1초)보다 짧다."""
         b = self.open(self.hub(rules("가")))
         self.feed(b, range(8))
-        wait(lambda: len(b.units.open) == 2)
+        wait(lambda: len(b.later.units.open) == 2)
         self.feed(b, [11])
-        wait(self.judged, 1.0)
+        wait(self.asked, 1.0)
         self.feed(b, range(12, 20))
         self.finish(b)
-        got = sorted(self.judged(), key=lambda e: e["utteranceId"])
-        self.assertEqual([e["lineIds"] for e in got], [[0, 400], [1100, 1500]])
+        self.assertEqual(self.units(), [[0, 760], [1100, 1860]])
 
     def test_new_product_closes_at_once(self) -> None:
         """T6-6: 다음 줄이 오기 전이라도 닫는다."""
+        self.no_poll()
         b = self.open(self.hub(rules("가")))
-        b.see_product(json.dumps({"productId": "a", "changedAt": at(0)}).encode())
+        b.see_product(product(1, 0).encode())
         self.feed(b, range(8))
-        wait(lambda: len(b.units.open) == 2)
-        b.see_product(json.dumps({"productId": "b", "changedAt": at(0.8)}).encode())
-        wait(self.judged, 1.0)  # 음성이 멈춰서(QUIET_S) 닫힌 것이 아니다
+        wait(lambda: len(b.later.units.open) == 2)
+        b.see_product(product(2, 0.8).encode())
+        wait(self.asked, 1.0)  # 음성이 멈춰서(QUIET_S) 닫힌 것이 아니다
         self.feed(b, range(8, 16))
         self.finish(b)
-        got = sorted(self.judged(), key=lambda e: e["utteranceId"])
-        self.assertEqual(
-            [(e["productId"], e["lineIds"]) for e in got], [("a", [0, 400]), ("b", [800, 1200])]
-        )
+        self.assertEqual(self.units(), [[0, 760], [800, 1560]])
+        self.assertEqual([x.product.id for x, _ in self.asked()], [1, 2])
 
     def test_lines_that_came_together_are_split_by_product(self) -> None:
+        self.no_poll()
         b = self.open(self.hub())
-        for name, sec in (("a", 0), ("b", 0.4)):
-            b.see_product(json.dumps({"productId": name, "changedAt": at(sec)}).encode())
+        for number, sec in ((1, 0), (2, 0.4)):
+            b.see_product(product(number, sec).encode())
         b.stream.lines.out += [(0, 0.3, "가"), (0.4, 0.7, "나")]
         self.feed(b, [0])
         self.finish(b)
-        got = {(e["productId"], *e["lineIds"]) for e in self.judged()}
-        self.assertEqual(got, {("a", 0), ("b", 400)})
+        self.assertEqual([(x.product.id, x.id) for x, _ in self.asked()], [(1, 0), (2, 400)])
 
     def test_lines_waiting_are_sent_even_if_the_end_fails(self) -> None:
         b = self.open(self.hub(rules("가")))
         self.feed(b, range(8))
-        wait(lambda: len(b.units.open) == 2)
+        wait(lambda: len(b.later.units.open) == 2)
         with mock.patch.object(b.stream, "finish", side_effect=RuntimeError):
             self.finish(b)
-        self.assertEqual([e["lineIds"] for e in self.judged()], [[0, 400]])
-        self.assertEqual(self.statuses()[-1]["phase"], "ENDED")
+        self.assertEqual(self.units(), [[0, 760]])
 
     def test_no_line_is_lost_or_sent_twice(self) -> None:
         """T6-6: 소리 빠짐, 끊김, 상품 변경, 문장 끝, 재시작을 섞는다. 모든 줄이 규칙에 걸린다.
 
-        두 번 간 줄과 겹친 eventId는 tearDown이 본다.
+        겹친 eventId는 tearDown이 본다. 빠진 구간은 서로 겹치지 않고, 그 안에서 시작한 줄은 없다.
         """
+        self.no_poll()
         for seed in range(12):
             pick = random.Random(seed)
             self.redis.items.clear()
+            self.answers.clear()
             seq, before = 0, None
             for _ in range(2):  # 두 번째는 다시 켜진 서버다
                 drops = [(pick.uniform(0.3, 6), NETWORK) for _ in range(4)]
@@ -297,8 +502,7 @@ class OneSentence(Base):
                     if pick.random() < 0.3:
                         seq += pick.randint(1, 15)
                     if pick.random() < 0.3:
-                        value = {"productId": pick.choice("ab"), "changedAt": at(seq / 10)}
-                        b.see_product(json.dumps(value).encode())
+                        b.see_product(product(pick.choice([1, 2]), seq / 10).encode())
                     n = pick.randint(1, 12)
                     self.feed(b, range(seq, seq + n))
                     seq += n
@@ -306,55 +510,61 @@ class OneSentence(Base):
                 wait(b.inbox.empty)
                 if before is None:
                     h.close()
+                    wait(lambda b=b: not b.thread.is_alive())
                     before = seq * 100
                 else:
                     self.finish(b)
-            warned = {e["utteranceId"]: e for e in self.judged(stage="RULE")}
+            warned = sorted(self.results(), key=lambda e: e["at"])
             self.assertGreater(len(warned), 5, seed)
-            self.assertEqual(line_ids(self.judged()), sorted(warned), seed)
-            for e in self.judged():
-                mine = [warned[i] for i in e["lineIds"]]
-                self.assertEqual(e["transcript"], " ".join(x["transcript"] for x in mine), seed)
-                self.assertEqual({x["productId"] for x in mine}, {e["productId"]}, seed)
-                self.assertEqual(len({i < before for i in e["lineIds"]}), 1, seed)
-                for gap in [s["gap"] for s in self.statuses() if s["gap"]]:
-                    after = {x["spokenAt"] >= gap["endAt"] for x in mine}
-                    self.assertEqual(len(after), 1, (seed, gap, e["lineIds"]))
+            units = [x for x, _ in self.asked()]
+            text = " ".join(x.text for x in units)
+            self.assertEqual(text, " ".join(e["utteranceText"] for e in warned), seed)
+            gaps = sorted(self.gaps())
+            for (_, end, _), (start, _, _) in zip(gaps, gaps[1:], strict=False):
+                self.assertLessEqual(end, start, seed)
+            for unit, after in zip(units, [*units[1:], None], strict=True):
+                last = after.id if after else 10**9
+                mine = [e for e in warned if unit.id <= e["at"] < last]
+                self.assertEqual({e["productId"] for e in mine}, {unit.product.id}, seed)
+                self.assertEqual(len({e["at"] < before for e in mine}), 1, seed)
+                for start, end, _ in gaps:
+                    self.assertEqual(len({at(e["at"] / 1000) >= end for e in mine}), 1, seed)
+                    inside = [e for e in mine if start <= at(e["at"] / 1000) < end]
+                    self.assertEqual(inside, [], (seed, start, end))
 
 
 class Sound(Base):
     """E-7: 모의 자막의 단어는 연결을 연 때부터 0.4초마다 하나씩 나온다."""
 
-    def assert_times(self, starts: list[float]) -> None:
-        got = sorted(self.judged(), key=lambda e: e["utteranceId"])
-        self.assertEqual([e["spokenAt"] for e in got], [at(s) for s in starts])
-        self.assertEqual([e["utteranceId"] for e in got], [round(s * 1000) for s in starts])
+    def words(self) -> Callable[[str], MockService]:
+        return lambda _: MockService(final_s=2.0, words=["아토피"])
+
+    def assert_starts(self, ms: list[int]) -> None:
+        self.assertEqual(sorted(e["at"] for e in self.results()), ms)
 
     def test_missing_sound_does_not_shift_the_time(self) -> None:
-        b = self.open(self.hub())
+        b = self.open(self.hub(self.words()))
         self.feed(b, [*range(20), *range(50, 70)])
         self.finish(b)
-        self.assert_times([0, 5])
-        gaps = [e["gap"] for e in self.statuses() if e["gap"]]
-        self.assertEqual(gaps, [{"startAt": at(2), "endAt": at(5)}])
+        self.assert_starts([0, 5000])
+        self.assertEqual(self.gaps(), [(at(2), at(5), AUDIO_LOST)])
 
     def test_repeated_sound_is_dropped(self) -> None:
-        b = self.open(self.hub(lambda _: MockService(final_s=2.0, punct_every=5)))
+        b = self.open(self.hub(self.words()))
         self.feed(b, [*range(20), *range(10), *range(15, 40)])
         self.finish(b)
-        self.assert_times([0, 2])
+        self.assert_starts([0, 2000])
         self.assertAlmostEqual(b.stream.sent_s, 4.0)
-        self.assertFalse([e for e in self.statuses() if e["gap"]])
+        self.assertEqual(self.gaps(), [])
 
     def test_reconnecting_with_the_same_session_continues(self) -> None:
-        h = self.hub()
+        h = self.hub(self.words())
         b = self.open(h)
         self.feed(b, range(20))
         self.assertIs(self.open(h), b)
         self.feed(b, range(30, 50))
         self.finish(b)
-        self.assert_times([0, 3])
-        self.assertEqual([e["phase"] for e in self.statuses()], ["STARTED", "CHANGED", "ENDED"])
+        self.assert_starts([0, 3000])
 
     def test_another_broadcast_cannot_take_the_session(self) -> None:
         h = self.hub()
@@ -362,28 +572,68 @@ class Sound(Base):
         with self.assertRaises(hub.Refused):
             self.open(h, first=FIRST + dt.timedelta(seconds=1))
 
-    def test_silent_connection_is_reported_and_resumed(self) -> None:
-        with mock.patch.object(broadcast, "QUIET_S", 0.3):
-            b = self.open(self.hub())
-            self.feed(b, range(13))
-            wait(lambda: len(self.statuses()) == 2)
-            wait(self.judged)  # 확정되지 않았던 말도 나온다
-            self.feed(b, range(13, 33))
-            wait(lambda: len(self.statuses()) == 3)
-            self.finish(b)
-        _, lost, back, _ = self.statuses()
-        self.assertEqual(lost["mode"], "NOT_ANALYZING")
-        self.assertEqual(lost["gap"], {"startAt": at(1.3), "endAt": None})
-        self.assertEqual(back["mode"], "RULE_LLM")
-        self.assertEqual(back["gap"], {"startAt": at(1.3), "endAt": at(1.3)})
-        self.assertEqual(min(e["spokenAt"] for e in self.judged()[1:]), at(1.3))
+    def test_ending_or_closing_does_not_take_new_sound(self) -> None:
+        """마무리하는 방송에 이으면 소리가 사라지므로 거절하고, 끝나면 새로 연다."""
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        h = self.hub()
+        b = self.open(h)
+        with mock.patch.object(b.stream, "finish", lambda wait: gate.wait(10)):
+            b.end()
+            wait(lambda: b.ended)
+            with self.assertRaises(hub.Refused):
+                self.open(h)
+            gate.set()
+            b.thread.join(10)
+        self.assertIsNot(self.open(h), b)
+        h.close()
+        with self.assertRaises(hub.Refused):
+            self.open(h, "9")
 
-    def test_forgotten_broadcast_ends(self) -> None:
-        with mock.patch.object(broadcast, "KEEP_S", 0.3):
+    def test_quiet_sound_closes_transcribe_and_is_told_once_when_it_returns(self) -> None:
+        """W-8."""
+        conns = []
+
+        class Kept(MockService):
+            def connect(self, *a: object) -> object:
+                conns.append(super().connect(*a))
+                return conns[-1]
+
+        with mock.patch.object(broadcast, "QUIET_S", 0.3):
+            b = self.open(self.hub(lambda _: Kept(final_s=2.0, words=["아토피"])))
+            self.feed(b, range(13))
+            wait(lambda: b.mode() == "NOT_ANALYZING")
+            wait(lambda: not conns[0].alive)
+            wait(self.results)  # 확정되지 않았던 말도 나온다
+            self.assertEqual(self.gaps(), [])  # 아직 끝나지 않았다
+            self.feed(b, range(43, 63))
+            wait(self.gaps)
+            self.assertEqual(b.mode(), "RULE_LLM")
+            self.finish(b)
+        self.assertEqual(self.gaps(), [(at(1.3), at(4.3), AUDIO_LOST)])
+        self.assertEqual([c.alive for c in conns], [False, False])
+
+    def test_sound_that_never_returns_is_closed_at_the_end(self) -> None:
+        """W-8: 다시 오지 않으면 끝난 시각으로 닫는다."""
+        with (
+            mock.patch.object(broadcast, "QUIET_S", 0.2),
+            mock.patch.object(broadcast, "KEEP_S", 1.0),
+        ):
             h = self.hub()
-            self.open(h)
+            b = self.open(h)
+            self.feed(b, range(10))
             wait(lambda: not h.broadcasts)
-        wait(lambda: self.statuses()[-1]["phase"] == "ENDED")
+        wait(self.gaps)
+        ((start, end, why),) = self.gaps()
+        self.assertEqual((start, why), (at(1), AUDIO_LOST))
+        self.assertGreater(end, at(1.9))
+        self.assertLess(end, at(4))
+
+    def test_normal_end_has_no_gap(self) -> None:
+        b = self.open(self.hub())
+        self.feed(b, range(20))
+        self.finish(b)
+        self.assertEqual(self.gaps(), [])
 
     def test_restarted_server_does_not_reuse_ids(self) -> None:
         """E-18: 새 서버는 앞의 상태를 모르고 순번만 이어 받는다(겹침은 tearDown이 본다).
@@ -396,42 +646,27 @@ class Sound(Base):
             wait(lambda h=h, last=seqs[-1]: h.broadcasts["s1"].next == last + 1)
             wait(lambda h=h: h.broadcasts["s1"].inbox.empty())
             h.close()
-        self.assertEqual([e["phase"] for e in self.statuses()], ["STARTED", "STARTED"])
-        ruled = line_ids(self.judged(stage="RULE"))
-        self.assertEqual(line_ids(self.judged()), ruled)
+        ruled = sorted(e["at"] for e in self.results())
         self.assertEqual((ruled[0], ruled[7:9]), (0, [2800, 3400]))
-        for e in self.judged():
-            self.assertEqual(max(e["lineIds"]) < 3400, e["lineIds"][0] < 3400)
+        units = [x for x, _ in self.asked()]
+        self.assertEqual(sum(len(x.text.split()) for x in units), len(ruled))
+        for x in units:
+            self.assertEqual(x.end < 3.4, x.id < 3400)
 
 
 class Classifiers(Base):
     """E-8. 실제 분류기는 없다. 서버 코드를 고치지 않고 Hub에 끼운다."""
 
-    def run_with(self, score: object) -> list[Event]:
+    def run_with(self, score: object) -> None:
         stt = rules("촉촉해요. 아토피.")
         b = self.open(self.hub(stt, classifier=Word(score), threshold=0.5))
         self.feed(b, range(8))
         self.finish(b)
-        return self.events()
-
-    def test_not_connected_is_written_on_every_event(self) -> None:
-        b = self.open(self.hub(rules("아토피 크림이에요.")))
-        self.feed(b, range(30))
-        self.finish(b)
-        for e in self.events():
-            state = e["classifier"] if "stage" in e else {"status": e["components"]["classifier"]}
-            self.assertEqual(state["status"], "NOT_CONNECTED")
 
     def test_low_score_skips_the_llm_unless_a_rule_matched(self) -> None:
-        got = {(e["transcript"], e["stage"]): e for e in self.run_with(0.2) if "stage" in e}
-        texts = {"촉촉해요.", "아토피."}
-        self.assertEqual({t for t, _ in got}, texts)
-        self.assertEqual(
-            got["촉촉해요.", "CLASSIFIER"]["classifier"], {"status": "OK", "score": 0.2}
-        )
-        self.assertNotIn(("촉촉해요.", "LLM"), got)
-        self.assertEqual(got["아토피.", "LLM"]["classifier"]["score"], 0.2)
+        self.run_with(0.2)
         self.assertEqual(self.llm.texts, ["아토피."])
+        self.assertEqual([a.criteria for _, a in self.asked()], [[], []])
 
     def test_score_at_the_threshold_goes_to_the_llm(self) -> None:
         self.run_with(0.5)
@@ -442,23 +677,21 @@ class Classifiers(Base):
             self.redis.items.clear()
             self.llm.texts.clear()
             logging.disable(logging.NOTSET)
-            with self.assertLogs("app.broadcast", "WARNING") as logs:
-                got = self.run_with(score)
+            with self.assertLogs("app.llm_stage", "WARNING") as logs:
+                self.run_with(score)
             self.assertIn("분류기 실패", logs.output[0])
             self.assertNotIn("비밀", "".join(logs.output))
             self.assertEqual(len(self.llm.texts), 2, score)
-            states = [e["classifier"]["status"] for e in got if e.get("stage") == "LLM"]
-            self.assertEqual(states, ["UNAVAILABLE"] * 2)
-            self.assertEqual(got[-1]["components"]["classifier"], "UNAVAILABLE")
 
 
 class Many(Base):
+    KEY = "broadcast:b{}:product-context"
+
     def test_three_broadcasts_do_not_mix(self) -> None:
         """E-9: 한 방송이 멈춰도 나머지는 계속한다."""
-        h = self.hub(lambda i: MockService(final_s=0.4, words=[f"{i}-자막."]))
+        h = self.hub(lambda i: MockService(final_s=0.4, words=[f"{i}-아토피."]))
         for n in "123":
-            value = {"productId": f"p{n}", "changedAt": at(0)}
-            self.redis.keys[f"analysis:broadcast:b{n}:product"] = json.dumps(value)
+            self.redis.keys[self.KEY.format(n)] = product(int(n), 0)
         made = [self.open(h, n) for n in "123"]
         wait(lambda: all(b.products for b in made))
         with mock.patch.object(made[1].stream, "pump", side_effect=RuntimeError):
@@ -468,65 +701,71 @@ class Many(Base):
             for b in (made[0], made[2]):
                 self.finish(b)
         for n in "13":
-            got = self.judged(f"s{n}")
+            got = self.results(f"s{n}")
             self.assertEqual(len(got), 15)
             self.assertEqual(
-                {(e["broadcastId"], e["transcript"], e["productId"]) for e in got},
-                {(f"b{n}", f"b{n}-자막.", f"p{n}")},
+                {(e["utteranceId"][:7], e["utteranceText"], e["productId"]) for e in got},
+                {(f"utt-b{n}-", f"b{n}-아토피.", int(n))},
             )
+        sent = {
+            (i["broadcastId"], json.loads(i["payload"])["broadcastSessionId"])
+            for _, i in self.redis.items
+        }
+        self.assertLessEqual(sent, {("b1", "s1"), ("b2", "s2"), ("b3", "s3")})
 
     def test_product_at_the_time_of_speech(self) -> None:
-        b = self.open(self.hub(lambda _: MockService(final_s=2.0, punct_every=5)))
-        key = "analysis:broadcast:b1:product"
-        for product, sec in (("a", 1.0), ("b", 4.0)):
-            self.redis.keys[key] = json.dumps({"productId": product, "changedAt": at(sec)})
-            wait(lambda p=product: b.products and b.products[-1][1] == p)
-        self.redis.keys[key] = "깨짐"  # 틀린 값은 앞의 상품을 지우지 않는다
-        wait(lambda: b.product_raw == "깨짐".encode())
+        b = self.open(self.hub(lambda _: MockService(final_s=2.0, words=["아토피"])))
+        for number, sec in ((1, 1.0), (2, 4.0)):
+            self.redis.keys[self.KEY.format(1)] = product(number, sec)
+            wait(lambda n=number: b.products and b.products[-1][1].id == n)
         self.feed(b, range(60))
         self.finish(b)
-        got = {e["utteranceId"]: e["productId"] for e in self.judged()}
-        self.assertEqual(got, {0: None, 2000: "a", 4000: "b"})
+        got = {e["at"]: e["productId"] for e in self.results()}
+        self.assertEqual(got, {0: None, 2000: 1, 4000: 2})
+
+    def test_product_whose_time_is_older_still_replaces_the_last_one(self) -> None:
+        """updatedAt이 상품을 바꾼 때가 아니라 상품 정보를 고친 때여도 앞의 상품에 머물지 않는다."""
+        self.no_poll()
+        b = self.open(self.hub())
+        b.see_product(product(1, 5).encode())
+        b.see_product(product(2, 1).encode())
+        b.see_product(None)
+        self.assertEqual([p.id for _, p in b.products], [1, 2, None])
+        self.assertEqual([b._product(s).id for s in (4, 5)], [None, None])
+        times = [t for t, _ in b.products]
+        self.assertEqual(times, sorted(times))
 
     def test_one_broken_product_does_not_stop_the_others(self) -> None:
         """R1-1: Spring의 기본 직렬화처럼 UTF-8이 아닌 값이 남아 있는 동안에도."""
-
-        def put(name: str, value: str | bytes) -> None:
-            self.redis.keys[f"analysis:broadcast:b{name}:product"] = value
-
-        def product(name: str, sec: float) -> str:
-            return json.dumps({"productId": name, "changedAt": at(sec)})
-
-        h = self.hub(lambda _: MockService(final_s=0.4))
+        h = self.hub(lambda _: MockService(final_s=0.4, words=["아토피"]))
         bad, good = self.open(h, "1"), self.open(h, "2")
-        put("1", product("앞", 0))
-        put("2", product("a", 0))
+        self.redis.keys[self.KEY.format(1)] = product(1, 0)
+        self.redis.keys[self.KEY.format(2)] = product(3, 0)
         wait(lambda: bad.products and good.products)
         logging.disable(logging.NOTSET)
         with self.assertLogs("app.broadcast", "WARNING") as logs:
-            put("1", b"\xac\xed\x00\x05t\x00\x01x")
-            put("2", product("b", 1.2))
-            wait(lambda: good.products[-1][1] == "b")
+            self.redis.keys[self.KEY.format(1)] = b"\xac\xed\x00\x05t\x00\x01x"
+            self.redis.keys[self.KEY.format(2)] = product(4, 1.2)
+            wait(lambda: good.products[-1][1].id == 4)
             wait(lambda: logs.output)
         self.assertEqual(len(logs.output), 1)
         self.assertIn("형식이 맞지 않는다: 'b1'", logs.output[0])
         self.assertEqual(h.health()["redis"], "OK")
-        put("1", product("뒤", 1.2))  # 고치면 돌아온다
-        wait(lambda: bad.products[-1][1] == "뒤")
+        self.redis.keys[self.KEY.format(1)] = product(2, 1.2)  # 고치면 돌아온다
+        wait(lambda: bad.products[-1][1].id == 2)
         for b in (bad, good):
             self.feed(b, range(24))
             self.finish(b)
-        for name, want in (("s1", ["앞"] * 3 + ["뒤"] * 3), ("s2", ["a"] * 3 + ["b"] * 3)):
-            got = {i: e["productId"] for e in self.judged(name) for i in e["lineIds"]}
-            self.assertEqual([got[i] for i in sorted(got)], want)
+        for name, want in (("s1", [1] * 3 + [2] * 3), ("s2", [3] * 3 + [4] * 3)):
+            got = sorted(self.results(name), key=lambda e: e["at"])
+            self.assertEqual([e["productId"] for e in got], want)
 
     def test_product_thread_survives_unexpected_errors(self) -> None:
         h = self.hub()
         b = self.open(h)
         with mock.patch.object(self.redis, "mget", side_effect=RuntimeError):
             wait(lambda: h.health()["redis"] == "UNAVAILABLE")
-        value = {"productId": "a", "changedAt": at(0)}
-        self.redis.keys["analysis:broadcast:b1:product"] = json.dumps(value)
+        self.redis.keys[self.KEY.format(1)] = product(1, 0)
         wait(lambda: b.products)
         self.assertEqual(h.health()["redis"], "OK")
 
@@ -538,37 +777,38 @@ class Failures(Base):
         self.llm.reply = lambda: CallResult(ERROR if len(self.llm.texts) % 2 else TIMEOUT)
         b = self.open(self.hub(rules("아토피.")))
         self.feed(b, range(8))
-        wait(lambda: len(self.judged()) == 2)
+        wait(lambda: len(self.asked()) == 2)
+        self.assertEqual(b.mode(), "RULE_LLM")
         self.feed(b, range(8, 12))
-        wait(lambda: len(self.statuses()) == 2)
-        self.assertEqual({e["verdict"] for e in self.judged()}, {"UNJUDGED"})
+        wait(lambda: b.mode() == "RULE_ONLY")
+        self.assertEqual({a.criteria for _, a in self.asked()}, {None})
         self.llm.reply = lambda: None
         self.feed(b, range(12, 16))
-        wait(lambda: len(self.statuses()) == 3)
+        wait(lambda: b.mode() == "RULE_LLM")
         self.finish(b)
-        modes = [e["mode"] for e in self.statuses()]
-        self.assertEqual(modes, ["RULE_LLM", "RULE_ONLY", "RULE_LLM", "RULE_LLM"])
         self.assertEqual(len(self.llm.texts), 4)  # 재시도하지 않는다
-        self.assertEqual(len(self.judged(stage="RULE")), 4)
+        self.assertEqual(len(self.results()), 4)
 
-    def test_unusable_answers_are_unjudged(self) -> None:
+    def test_unusable_answers_are_not_sent(self) -> None:
         def boom() -> CallResult:
             raise ConnectionResetError("비밀 자막")
 
         for reply in (lambda: CallResult(OK, '{"비밀 자막'), boom):
-            self.redis.items.clear()
+            self.answers.clear()
             self.llm.reply = reply
             logging.disable(logging.NOTSET)
-            with self.assertLogs("app.broadcast", "WARNING") as logs:
+            with self.assertLogs("app.llm_stage", "WARNING") as logs:
                 b = self.open(self.hub())
                 self.feed(b, range(4))
                 self.finish(b)
             self.assertNotIn("비밀", "".join(logs.output))
-            self.assertEqual([e["reason"] for e in self.judged()], ["오류"])
+            self.assertEqual([a for _, a in self.asked()], [Answer(None, "오류")])
+        self.assertEqual(self.redis.items, [])
 
-    def test_answer_that_cannot_be_sent_is_unjudged(self) -> None:
+    def test_answer_that_cannot_be_sent_does_not_stop_the_rest(self) -> None:
         """R1-2: 설명에 짝 없는 유니코드 조각이 있으면 이벤트를 JSON으로 만들 수 없다."""
         ask = self.llm.complete
+        self.llm.bad = "아토피"
 
         def broken(prompt: str, utterance: Event) -> CallResult:
             answer = json.loads(ask(prompt, utterance).text) | {"explanation": "비밀 \ud83d"}
@@ -577,24 +817,45 @@ class Failures(Base):
         logging.disable(logging.NOTSET)
         with (
             mock.patch.object(self.llm, "complete", broken),
-            self.assertLogs("app.broadcast", "WARNING") as logs,
+            self.assertLogs("app.llm_stage", "WARNING") as logs,
         ):
             b = self.open(self.hub(rules("아토피.")))
             self.feed(b, range(16))
             self.finish(b)
-        self.assertEqual([e["reason"] for e in self.judged()], ["오류"] * 4)
-        self.assertEqual(self.statuses()[-1]["mode"], "RULE_ONLY")
+        self.assertEqual([a.reason for _, a in self.asked()], ["오류"] * 4)
+        self.assertEqual((len(self.results()), self.results(stage="LLM_RAG")), (4, []))
         self.assertNotRegex("".join(logs.output), "비밀|아토피")
 
     def test_broken_letters_in_the_transcript_do_not_lose_lines(self) -> None:
         b = self.open(self.hub(rules("아토피\ud83d. 촉촉해요.")))
         self.feed(b, range(8))
         self.finish(b)
-        self.assertEqual([e["transcript"] for e in self.judged(stage="RULE")], ["아토피?."])
-        self.assertEqual({e["transcript"] for e in self.judged()}, {"아토피?.", "촉촉해요."})
+        self.assertEqual([e["utteranceText"] for e in self.results()], ["아토피?."])
+        self.assertEqual({x.text for x, _ in self.asked()}, {"아토피?.", "촉촉해요."})
+
+    def test_one_line_that_cannot_be_sent_does_not_lose_the_next(self) -> None:
+        b = self.open(self.hub(llm=None))
+        real, fails = b._send, [RuntimeError("비밀 자막")]
+
+        def send(*a: object) -> None:
+            if fails:
+                raise fails.pop()
+            real(*a)
+
+        b.stream.lines.out += [(0, 0.3, "아토피"), (0.4, 0.7, "무좀")]
+        logging.disable(logging.NOTSET)
+        with (
+            mock.patch.object(b, "_send", send),
+            self.assertLogs("app.broadcast", "ERROR") as logs,
+        ):
+            self.feed(b, [0])
+            wait(self.results)
+        self.finish(b)
+        self.assertEqual([e["utteranceText"] for e in self.results()], ["무좀"])
+        self.assertNotIn("비밀", "".join(logs.output))
 
     def test_unexpected_errors_do_not_end_the_broadcast(self) -> None:
-        b = self.open(self.hub())
+        b = self.open(self.hub(rules("아토피")))
         with mock.patch.object(b.stream, "skip_to", side_effect=RuntimeError):
             self.feed(b, [0, 5])
             wait(lambda: b.inbox.empty())
@@ -602,53 +863,96 @@ class Failures(Base):
         self.feed(b, range(6, 20))
         with mock.patch.object(b.stream, "finish", side_effect=RuntimeError):
             self.finish(b)
-        self.assertEqual(self.statuses()[-1]["phase"], "ENDED")
+        self.assertTrue(self.results())
 
     def test_sending_survives_unexpected_errors(self) -> None:
         with (
             mock.patch.object(outbox, "RETRY_S", 0.05),
             mock.patch.object(self.redis, "xadd", side_effect=RuntimeError),
         ):
-            h = self.hub()
+            h = self.hub(rules("아토피"), llm=None)
             b = self.open(h)
+            self.feed(b, range(4))
             wait(lambda: not h.outbox.ok)
         self.finish(b)
-        self.assertEqual([e["phase"] for e in self.statuses()], ["STARTED", "ENDED"])
+        self.assertEqual(len(self.results()), 1)
 
     def test_call_limit(self) -> None:
         b = self.open(self.hub(rules("아토피."), calls=2))
         self.feed(b, range(20))
         self.finish(b)
         self.assertEqual(len(self.llm.texts), 2)
-        self.assertEqual([e["reason"] for e in self.judged()].count("한도"), 3)
-        self.assertEqual(len(self.judged(stage="RULE")), 5)
-        self.assertEqual(self.statuses()[-1]["mode"], "RULE_ONLY")
+        self.assertEqual([a.reason for _, a in self.asked()].count("한도"), 3)
+        self.assertEqual(len(self.results()), 5)
+        self.assertEqual(b.mode(), "RULE_ONLY")
 
     def test_transcribe_reconnects_every_time(self) -> None:
+        """W-8: 받아쓰기가 끊길 때마다 한 번씩 알린다."""
         drops = [(1.0, NETWORK), (1.0, NETWORK), (1.0, NETWORK)]
-        b = self.open(self.hub(lambda _: MockService(final_s=2.0, drops=drops)))
+        stt = MockService(final_s=2.0, drops=drops, words=["아토피"])
+        b = self.open(self.hub(lambda _: stt))
         self.feed(b, range(50))
         self.finish(b)
-        self.assertEqual({e["mode"] for e in self.statuses()}, {"RULE_LLM"})
-        self.assertEqual(len([e for e in self.statuses() if e["gap"]]), 3)
-        self.assertEqual(max(e["spokenEndAt"] for e in self.judged()), at(4.96))
+        self.assertEqual([why for *_, why in self.gaps()], [STT_DISCONNECTED] * 3)
+        self.assertEqual(max(e["spokenAt"] for e in self.results()), at(4.96))
+        self.assertEqual(stt.connects, 4)
 
-    def test_transcribe_that_cannot_run_is_reported_and_retried(self) -> None:
-        for kind in (LOGIN, DENIED):
+    def test_transcribe_that_cannot_run_is_told_once_when_it_returns(self) -> None:
+        for kind in (LOGIN, DENIED, STALLED):
             self.redis.items.clear()
-            stt = MockService(final_s=1.0, fail=[kind])
-            with mock.patch.object(broadcast, "RETRY_LONG_S", 0.2):
+            stt = MockService(final_s=1.0, fail=[kind, kind], words=["아토피"])
+            with (
+                mock.patch.object(broadcast, "RETRY_LONG_S", 0.2),
+                mock.patch.object(broadcast, "RETRY_S", 0.2),
+            ):
                 b = self.open(self.hub(lambda _, stt=stt: stt))
-                self.feed(b, range(10))
-                wait(lambda: len(self.statuses()) == 2)
-                time.sleep(0.2)
-                self.feed(b, range(10, 30))
+                for seqs in (range(10), range(10, 20)):
+                    self.feed(b, seqs)
+                    wait(lambda b=b: b.inbox.empty() and b.mode() == "NOT_ANALYZING")
+                    self.assertEqual(self.gaps(), [])
+                    time.sleep(0.3)
+                self.feed(b, range(20, 40))
                 self.finish(b)
-            _, lost, back, _ = self.statuses()
-            self.assertEqual(lost["mode"], "NOT_ANALYZING")
-            self.assertEqual(lost["gap"], {"startAt": at(0), "endAt": None})
-            self.assertEqual(back["gap"], {"startAt": at(0), "endAt": at(1)})
-            self.assertEqual(self.judged()[0]["spokenAt"], at(1))
+            self.assertEqual(self.gaps(), [(at(0), at(2), STT_DISCONNECTED)])
+            self.assertEqual(self.results()[0]["at"], 2000)
+
+    def test_transcribe_that_never_returns_is_closed_at_the_end(self) -> None:
+        b = self.open(self.hub(lambda _: MockService(fail=[DENIED])))
+        self.feed(b, range(10))
+        self.finish(b)
+        self.assertEqual(self.gaps(), [(at(0), at(1), STT_DISCONNECTED)])
+
+    def test_gaps_survive_a_server_that_is_turned_off(self) -> None:
+        h = self.hub(lambda _: MockService(fail=[DENIED]))
+        b = self.open(h)
+        self.feed(b, range(10))
+        wait(lambda: b.next == 10)
+        h.close()
+        self.assertEqual(self.gaps(), [(at(0), at(1), STT_DISCONNECTED)])
+
+    def test_two_reasons_do_not_overlap(self) -> None:
+        """받아쓰기가 멈춘 채 소리까지 빠졌다."""
+        stt = MockService(final_s=1.0, fail=[DENIED], words=["아토피"])
+        with mock.patch.object(broadcast, "RETRY_LONG_S", 0.2):
+            b = self.open(self.hub(lambda _: stt))
+            self.feed(b, range(10))
+            wait(lambda: b.next == 10 and b.mode() == "NOT_ANALYZING")
+            time.sleep(0.3)
+            self.feed(b, range(20, 40))
+            self.finish(b)
+        want = [(at(0), at(1), STT_DISCONNECTED), (at(1), at(2), AUDIO_LOST)]
+        self.assertEqual(self.gaps(), want)
+
+    def test_sound_lost_right_after_transcribe_was_cut(self) -> None:
+        """끊긴 것을 처리하기 전에 소리도 빠졌다: 같은 때를 두 번 알리지 않는다."""
+        stt = MockService(final_s=0.4, drops=[(1.0, NETWORK)], words=["아토피"])
+        b = self.open(self.hub(lambda _: stt))
+        self.feed(b, range(10))
+        wait(lambda: b.stream.lost)
+        self.feed(b, range(20, 30))
+        self.finish(b)
+        want = [(at(0.76), at(1), STT_DISCONNECTED), (at(1), at(2), AUDIO_LOST)]
+        self.assertEqual(self.gaps(), want)
 
     def test_daily_money_limit_is_shared_and_survives(self) -> None:
         """E-19: 앞 서버가 쓴 금액이 파일로 이어진다."""
@@ -658,56 +962,94 @@ class Failures(Base):
             self.finish(b)
             spent = self.hub().usage.today_s()
             self.assertAlmostEqual(spent, 4.0)
-            self.redis.items.clear()
-            b = self.open(self.hub(), "2")
-            self.feed(b, range(40))
-            self.finish(b)
-        modes = [e["mode"] for e in self.events("s2") if "phase" in e]
-        self.assertEqual(modes, ["RULE_LLM", "NOT_ANALYZING", "NOT_ANALYZING"])
+            logging.disable(logging.NOTSET)
+            with self.assertLogs("app.broadcast", "WARNING") as logs:
+                b = self.open(self.hub(), "2")
+                self.feed(b, range(40))
+                self.finish(b)
+        self.assertIn("하루 한도 도달", "".join(logs.output))
+        ((_, end, why),) = self.gaps("s2")
+        self.assertEqual((end, why), (at(4), STT_DISCONNECTED))
         self.assertGreater(b.stream.sent_s, 1.8)
         self.assertLessEqual(self.hub().usage.today_s(), 6.0)
 
     def test_events_wait_for_redis_in_order(self) -> None:
         self.redis.down = True
         with mock.patch.object(outbox, "RETRY_S", 0.05):
-            h = self.hub()
+            h = self.hub(rules("아토피"), llm=None)
             b = self.open(h)
             self.feed(b, range(100))
             self.finish(b)
             self.assertEqual(self.redis.items, [])
             self.assertEqual(h.health()["redis"], "UNAVAILABLE")
-            waiting = [dict(i) for i in h.outbox.q]
+            waiting = [(e.id, e.payload) for e in h.outbox.q]
+            self.assertEqual(len(waiting), 25)
             self.redis.down = False
             wait(lambda: not h.outbox.q)
-        self.assertEqual([i for _, i in self.redis.items], waiting)  # eventId까지 그대로
+        self.assertEqual([(i["eventId"], i["payload"]) for _, i in self.redis.items], waiting)
         self.assertEqual(h.health()["redis"], "OK")
 
     def test_overflow_drops_the_oldest(self) -> None:
         self.redis.down = True
         logging.disable(logging.NOTSET)
-        example = (events.SCHEMAS / "examples/engine-status-started.json").read_text("utf-8")
-        sent = []
+        example = (events.SCHEMAS / "examples/analysis-gap-audio-lost.json").read_text("utf-8")
+        sent = [
+            events.Event(events.event_id(str(n)), "ANALYSIS_GAP", "b", example) for n in range(1007)
+        ]
         with (
             mock.patch.object(outbox, "RETRY_S", 0.05),
             self.assertLogs("app.outbox", "WARNING") as logs,
         ):
             box = outbox.Outbox(self.redis, "x")
-            for _ in range(1007):
-                made = json.loads(example) | {"eventId": events.status_id("session-1")}
-                sent.append(made["eventId"])
-                box.put(events.EngineStatus(**made))
+            for e in sent:
+                box.put(e)
             wait(lambda: "모두 7개" in "".join(logs.output))
             self.redis.down = False
             wait(lambda: not box.q)
             box.close()
-        got = [json.loads(i["payload"])["eventId"] for _, i in self.redis.items]
-        self.assertEqual(got, sent[7:])
+        self.assertEqual([i["eventId"] for _, i in self.redis.items], [e.id for e in sent[7:]])
+
+
+class RulesOnly(Base):
+    """W-10: LLM_URL이 비어 있으면 LLM을 부르지 않는다."""
+
+    def test_no_llm_unless_the_address_is_set(self) -> None:
+        with mock.patch.object(hub, "OllamaClient") as made:
+            h = self.hub(rules("아토피."), llm=None)
+            b = self.open(h)
+            self.feed(b, range(8))
+            wait(lambda: len(self.results()) == 2)
+            self.assertEqual((h.health()["llm"], b.mode()), ("OFF", "RULE_ONLY"))
+            self.finish(b)
+            made.assert_not_called()
+            on = Hub(Settings(usage_dir=self.folder, llm_url="http://x:1"), self.redis)
+            self.addCleanup(on.close)
+            made.assert_called_once_with(host="http://x:1", timeout=llm_stage.LLM_S)
+            self.assertEqual(on.health()["llm"], "ON")
+        self.assertEqual((self.answers, len(self.results())), ([], 2))
+
+    def test_llm_code_can_be_taken_out(self) -> None:
+        """hub.py만 LLM 코드를 부른다. LLM 파일이 없어도 나머지는 불러올 수 있다."""
+        llm = ("llm_stage", "judge", "model_client", "units")
+        code = (
+            "import sys\n"
+            f"for m in {llm}: sys.modules['app.' + m] = None\n"
+            "import app.broadcast, app.events, app.outbox, app.rules, app.transcribe, app.usage\n"
+        )
+        folder = Path(broadcast.__file__).parents[1]
+        subprocess.run([sys.executable, "-c", code], cwd=folder, check=True, timeout=60)
+        for path in (folder / "app").glob("*.py"):
+            if path.stem not in (*llm, "hub"):
+                used = re.findall(r"^from \.(\w+) import", path.read_text("utf-8"), re.M)
+                self.assertFalse(set(used) & set(llm), path.name)
 
 
 class Server(Base):
     """실제 WebSocket과 HTTP로 붙어 본다."""
 
-    def serve(self, h: Hub) -> str:
+    GOOD = {"broadcastId": "b1", "sessionId": "s1", "capturedAt": at(0), "token": TICKET}
+
+    def serve(self, h: Hub | None) -> str:
         main.app.state.hub = h
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -731,42 +1073,246 @@ class Server(Base):
                 ws.recv(timeout=5)
         self.assertEqual(closed.exception.rcvd.code, 1008)
 
+    def health(self, address: str) -> Event:
+        for path in ("health", "stt-health"):
+            with urllib.request.urlopen(f"http://{address}/{path}", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                got = json.load(r)
+        return got
+
     def test_whole_way_and_health(self) -> None:
-        address = self.serve(self.hub(mock=True))
-        hello = {"broadcastId": "b1", "sessionId": "s1", "capturedAt": at(0), "token": "t"}
+        address = self.serve(self.hub(hub.mock_stt, mock=True))
+        self.redis.issue()
         with connect(f"ws://{address}/stt-ws", proxy=None) as ws:
-            ws.send(json.dumps(hello))
+            ws.send(json.dumps(self.GOOD | {"새 필드": 1}))
             for seq in range(70):
                 ws.send(seq.to_bytes(4, "big") + PCM)
-            wait(self.judged)
-            for path in ("health", "stt-health"):
-                with urllib.request.urlopen(f"http://{address}/{path}", timeout=5) as r:
-                    got = json.load(r)
-                self.assertEqual(
-                    (r.status, got["mode"], got["analysis"]), (200, "mock", "RULE_LLM")
-                )
+            wait(self.results)
+            got = self.health(address)
+            self.assertEqual((got["mode"], got["analysis"], got["llm"]), ("mock", "RULE_LLM", "ON"))
             ws.send('{"type": "end"}')
             with self.assertRaises(ConnectionClosed):
                 ws.recv(timeout=5)
-        wait(lambda: self.statuses()[-1]["phase"] == "ENDED")
         self.assertEqual({s for s, _ in self.redis.items}, {"stream:analysis:results:mock"})
 
-    def test_wrong_connections_are_refused(self) -> None:
-        """E-11."""
-        h = self.hub()
+    def test_connections_without_a_good_ticket_are_refused(self) -> None:
+        """E-11, W-6, W-7."""
+        stt = mock.Mock(side_effect=AssertionError)
+        h = self.hub(stt)
         address = self.serve(h)
-        good = {"broadcastId": "b1", "sessionId": "s1", "capturedAt": at(0), "token": "t"}
         logging.disable(logging.NOTSET)
-        with self.assertLogs("app.main", "WARNING") as logs:
-            for change in ({"token": "비밀값"}, {"token": ""}, {"capturedAt": "어제"}):
-                self.refused(address, json.dumps(good | change))
+        with self.assertLogs("app", "INFO") as logs:
+            for change in ({"token": ""}, {"token": "비밀" * 200}, {"capturedAt": "어제"}, {}):
+                self.refused(address, json.dumps(self.GOOD | change))  # {}: 없거나 만료된 티켓
             self.refused(address, "비밀값")
             self.refused(address, b"\0")
-            h.settings.token = ""
-            for token in ("", "t"):
-                self.refused(address, json.dumps(good | {"token": token}))
-        self.assertNotIn("비밀값", "".join(logs.output))
+            for other in ({"broadcast": "b2"}, {"session": "s2"}):
+                self.redis.issue(**other)
+                self.refused(address, json.dumps(self.GOOD))
+                self.assertEqual(self.redis.keys, {})  # 거절해도 티켓은 쓴 것이다
+            for value in ("{", b"\xac\xed", '{"broadcastId": "b1"}', "null"):
+                self.redis.keys[hub.TICKET + TICKET] = value
+                self.refused(address, json.dumps(self.GOOD))
+            self.redis.issue()
+            self.redis.down = True
+            self.refused(address, json.dumps(self.GOOD))
+        self.assertNotIn("비밀", "".join(logs.output))
+        self.assertIn("Redis에서 티켓을 읽지 못했다(ConnectionError)", "".join(logs.output))
         self.assertEqual((h.broadcasts, self.redis.items), ({}, []))
+        stt.assert_not_called()
+
+    def test_ticket_works_once_and_reconnecting_needs_a_new_one(self) -> None:
+        """W-6."""
+        h = self.hub()
+        address = self.serve(h)
+        self.redis.issue()
+        with connect(f"ws://{address}/stt-ws", proxy=None) as ws:
+            ws.send(json.dumps(self.GOOD))
+            ws.send((0).to_bytes(4, "big") + PCM)
+            wait(lambda: h.broadcasts and h.broadcasts["s1"].next == 1)
+        first = h.broadcasts["s1"]
+        self.refused(address, json.dumps(self.GOOD))
+        self.redis.issue("새 티켓")
+        with connect(f"ws://{address}/stt-ws", proxy=None) as ws:
+            ws.send(json.dumps(self.GOOD | {"token": "새 티켓"}))
+            ws.send((10).to_bytes(4, "big") + PCM)
+            wait(lambda: first.next == 11)
+        self.assertIs(h.broadcasts["s1"], first)
+
+    def test_same_ticket_at_the_same_time_lets_one_in(self) -> None:
+        """W-6."""
+        h = self.hub()
+        address = self.serve(h)
+        self.redis.issue()
+        ready = threading.Barrier(8)
+
+        def go(_: int) -> bool:
+            with connect(f"ws://{address}/stt-ws", proxy=None) as ws:
+                ready.wait(5)
+                ws.send(json.dumps(self.GOOD))
+                try:
+                    ws.recv(timeout=1.5)
+                except TimeoutError:
+                    return True  # 열려 있다
+                except ConnectionClosed:
+                    return False
+
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            self.assertEqual(sum(pool.map(go, range(8))), 1)
+
+    def test_empty_settings_still_serve_health_and_refuse_sound(self) -> None:
+        """W-10: 설정이 비어 있고 Redis도 없다."""
+        names = [k for k in os.environ if re.match("REDIS_|LLM_|AWS_|ENGINE_", k)]
+        with (
+            mock.patch.dict(os.environ, {"USAGE_DIR": str(self.folder), "REDIS_PORT": "1"}),
+            mock.patch.object(transcribe, "instance_credentials", side_effect=AssertionError),
+        ):
+            for k in names:
+                os.environ.pop(k, None)
+            os.environ["REDIS_PORT"] = "1"  # 이 PC에서 켜 둔 Redis에 붙지 않게 한다
+            address = self.serve(None)
+            self.assertEqual(self.health(address)["llm"], "OFF")
+            self.refused(address, json.dumps(self.GOOD))
+            self.assertEqual(self.health(address)["analysis"], "IDLE")
+
+
+class Secrets(Base):
+    """W-7: 티켓, 비밀번호, AWS 키, 자막이 로그와 헬스에 없다."""
+
+    def test_nothing_secret_in_logs_or_health(self) -> None:
+        self.no_poll()
+        settings = Settings(usage_dir=self.folder, redis_password="비밀번호", redis_port=1)
+        self.assertNotIn("비밀번호", repr(settings))
+        self.assertNotIn(TICKET, repr(self.hello()))
+        logging.disable(logging.NOTSET)
+        drops = [(1.0, NETWORK), (0.5, LOGIN)]
+        stt = MockService(final_s=0.4, drops=drops, words=["비밀자막", "아토피"])
+        with self.assertLogs("app", "DEBUG") as logs:
+            h = Hub(settings, None, lambda _: stt)
+            self.addCleanup(h.close)
+            with self.assertRaises(hub.Refused):  # 실제 연결을 해 보고 실패한다
+                h.admit(self.hello())
+            b = self.open(h)
+            b.see_product(b"\xff")
+            self.feed(b, [*range(30), *range(40, 60)])
+            b.end()
+            b.thread.join(15)
+            health = json.dumps(h.health(), ensure_ascii=False)
+        text = "".join(logs.output) + health
+        self.assertIn("Transcribe가 멈췄다: 's1' 로그인 만료", text)
+        self.assertNotRegex(text, "비밀|아토피")
+
+
+class Metadata(http.server.BaseHTTPRequestHandler):
+    """가짜 EC2 메타데이터(IMDSv2)."""
+
+    def do_PUT(self) -> None:
+        ok = (
+            self.path == "/latest/api/token"
+            and self.headers["X-aws-ec2-metadata-token-ttl-seconds"]
+        )
+        self.answer(200 if ok else 400, "SECRETTOKEN")
+
+    def do_GET(self) -> None:
+        s = self.server
+        s.asked += 1
+        if self.headers["X-aws-ec2-metadata-token"] != "SECRETTOKEN":
+            return self.answer(401, "")
+        if s.status != 200:
+            return self.answer(s.status, "비밀 오류")
+        if self.path == transcribe.ROLE_PATH:
+            return self.answer(200, "secret-role\n")
+        if self.path != transcribe.ROLE_PATH + "secret-role":
+            return self.answer(404, "")
+        s.made += 1
+        until = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=s.life)
+        keys = {
+            "AccessKeyId": f"SECRETKEY{s.made}",
+            "SecretAccessKey": "비밀키",
+            "Token": "비밀세션",
+        }
+        keys["Expiration"] = until.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.answer(200, json.dumps({"Code": "Success"} | keys) if s.body is None else s.body)
+
+    def answer(self, status: int, text: str) -> None:
+        body = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a: object) -> None: ...
+
+
+class ServerRole(Base):
+    """W-9: EC2 서버에 붙은 권한. 가짜 메타데이터 서버로만 본다."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.meta = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Metadata)
+        self.meta.status, self.meta.life, self.meta.body = 200, 3600, None
+        self.meta.asked = self.meta.made = 0
+        threading.Thread(target=self.meta.serve_forever, daemon=True).start()
+        self.addCleanup(self.meta.server_close)
+        self.addCleanup(self.meta.shutdown)
+        for patch in (
+            mock.patch.object(transcribe, "METADATA", f"127.0.0.1:{self.meta.server_port}"),
+            mock.patch.dict(os.environ, {"AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": ""}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.aws = transcribe.Service("", transcribe.env_credentials)
+
+    def test_keys_are_reused_and_renewed_before_they_expire(self) -> None:
+        got = [self.aws.login()["AccessKeyId"] for _ in range(3)]
+        self.assertEqual(got, ["SECRETKEY1"] * 3)
+        self.assertEqual(self.aws.login()["SessionToken"], "비밀세션")
+        self.aws.creds = None
+        self.meta.life = 100  # 2분도 남지 않았다
+        got = [self.aws.login()["AccessKeyId"] for _ in range(2)]
+        self.assertEqual(got, ["SECRETKEY2", "SECRETKEY3"])
+
+    def test_keys_that_still_work_are_used_when_renewing_fails(self) -> None:
+        self.meta.life = 100
+        self.aws.login()
+        self.meta.status = 500
+        self.assertEqual(self.aws.login()["AccessKeyId"], "SECRETKEY1")
+        self.aws.creds["Expiration"] = "2026-01-01T00:00:00Z"
+        with self.assertRaises(transcribe.AwsError):
+            self.aws.login()
+
+    def test_no_permission_is_logged_and_the_server_stays_up(self) -> None:
+        logging.disable(logging.NOTSET)
+        for status, body in (
+            (404, None),
+            (200, "비밀 깨짐"),
+            (200, '{"Code": "Failed"}'),
+            (200, "[]"),
+        ):
+            self.meta.status, self.meta.body = status, body
+            self.redis.items.clear()
+            with self.assertLogs("app", "WARNING") as logs:
+                h = self.hub(lambda _: self.aws, llm=None)
+                b = self.open(h)
+                self.feed(b, range(5))
+                wait(lambda b=b: b.mode() == "NOT_ANALYZING")
+                self.assertEqual(h.health()["analysis"], "NOT_ANALYZING")
+                self.finish(b)
+            text = "".join(logs.output)
+            self.assertIn("EC2 서버에 붙은 AWS 권한을 받지 못했다", text)
+            self.assertNotRegex(text, "비밀|SECRET|secret")
+            self.assertEqual(self.gaps(), [(at(0), at(0.5), STT_DISCONNECTED)])
+
+    def test_unreachable_metadata_fails_in_time(self) -> None:
+        with socket.socket() as s:  # 받기만 하고 답하지 않는다
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            start = time.monotonic()
+            with mock.patch.object(transcribe, "METADATA", f"127.0.0.1:{s.getsockname()[1]}"):
+                with self.assertRaises(transcribe.AwsError) as e:
+                    self.aws.login()
+        self.assertEqual(e.exception.kind, LOGIN)
+        self.assertLess(time.monotonic() - start, transcribe.CONNECT_S)
 
 
 class Setup(unittest.TestCase):
@@ -774,17 +1320,31 @@ class Setup(unittest.TestCase):
         env = {
             "ENGINE_MODE": "",
             "REDIS_HOST": "redis",
+            "REDIS_PASSWORD": "p",
+            "REDIS_SSL_ENABLED": "True",
             "LLM_URL": "http://x:1",
-            "ENGINE_TOKEN": "t",
         }
         with mock.patch.dict(os.environ, env):
             got = Settings.from_env()
         self.assertEqual((got.mock, got.redis_host, got.llm_url), (False, "redis", "http://x:1"))
+        self.assertEqual((got.redis_password, got.redis_ssl), ("p", True))
         for value, want in (("mock", True), ("real", False)):
             with mock.patch.dict(os.environ, {"ENGINE_MODE": value}):
                 self.assertIs(Settings.from_env().mock, want)
-        with mock.patch.dict(os.environ, {"ENGINE_MODE": "Mock"}), self.assertRaises(ValueError):
-            Settings.from_env()
+        for name, value in (("ENGINE_MODE", "Mock"), ("REDIS_SSL_ENABLED", "yes")):
+            with mock.patch.dict(os.environ, {name: value}), self.assertRaises(ValueError):
+                Settings.from_env()
+        with mock.patch.dict(os.environ, dict.fromkeys(env, "")):
+            got = Settings.from_env()
+        self.assertEqual((got.llm_url, got.redis_password, got.redis_ssl), ("", "", False))
+
+    def test_redis_uses_the_password_and_checks_the_certificate(self) -> None:
+        plain, secure = outbox.connect("h", 1), outbox.connect("h", 1, "p", True)
+        self.assertIsNone(plain.connection_pool.make_connection().password)
+        made = secure.connection_pool.make_connection()
+        self.assertIsInstance(made, SSLConnection)
+        self.assertEqual((made.password, made.check_hostname), ("p", True))
+        self.assertEqual(made.cert_reqs.name, "CERT_REQUIRED")
 
     def test_aws_keys_from_the_environment_come_first(self) -> None:
         env = {"AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b", "AWS_SESSION_TOKEN": "c"}
@@ -795,11 +1355,11 @@ class Setup(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, empty),
             mock.patch.object(transcribe, "credentials", return_value={"x": "cli"}) as cli,
+            mock.patch.object(transcribe, "instance_credentials", return_value={"x": "ec2"}),
         ):
             self.assertEqual(transcribe.env_credentials("p"), {"x": "cli"})
             cli.assert_called_once_with("p")
-            with self.assertRaises(transcribe.AwsError):
-                transcribe.env_credentials("")
+            self.assertEqual(transcribe.env_credentials(""), {"x": "ec2"})
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""AI 엔진의 실행 환경(LC-44, LC-47)과 이벤트 형식 v0(LC-45). Redis와 외부 AI를 부르지 않는다."""
+"""AI 엔진의 실행 환경(LC-44, LC-47)과 이벤트 형식(LC-53). Redis와 외부 AI를 부르지 않는다."""
 
 import copy
 import datetime as dt
@@ -13,15 +13,19 @@ from typing import Any
 from pydantic import ValidationError
 
 from app import events, main, resources
-from app.judge import rule_hits
+from app.rules import doubted, rule_hits
 from devtools.read_events import valid
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "ai-engine"
 DOC = ROOT / "docs/api/ai-engine-v0.md"
 EXAMPLES = sorted((events.SCHEMAS / "examples").glob("*.json"))
-CRITERIA = resources.load("criteria.json")
-MODELS = {"judgment": events.Judgment, "engine-status": events.EngineStatus}
+CRITERIA = resources.load("criteria.json")["criteria"]
+MODELS = {
+    "envelope": events.Envelope,
+    "stt-judgment-result": events.Judgment,
+    "analysis-gap": events.AnalysisGap,
+}
 PINNED = (
     ".python-version",
     "ai-engine/pyproject.toml",
@@ -127,6 +131,32 @@ class Python312(unittest.TestCase):
                 self.assertFalse((ROOT / "lc" / path.name).exists(), f"두 벌: {path.name}")
 
 
+# 팀 연동 계약 v0(팀 PR #83, fdbbb78)의 예시를 그대로 옮긴 것. 우리 형식이 계약에서 벗어나면 걸린다
+TEAM_RESULT = {
+    "broadcastSessionId": "sess-42-01",
+    "utteranceId": "utt-42-0019",
+    "productId": 101,
+    "spokenAt": "2026-12-22T04:30:05.120Z",
+    "judgedAt": "2026-12-22T04:30:05.520Z",
+    "stage": "RULE",
+    "ruleVersion": "v2026.12.22-1",
+    "criterionIds": ["C02"],
+    "violationTypes": ["MEDICAL_MISCONCEPTION"],
+    "severity": "HIGH",
+    "reviewRequired": False,
+    "utteranceText": "바르면 피부 재생됩니다",
+    "reason": "화장품을 의약품·신체 구조 개선 효능으로 오인하게 하는 표현 후보입니다.",
+    "lawRef": "화장품법 제13조 제1항 제1호",
+    "alternative": "피부 컨디션 관리에 도움을 줍니다",
+}
+TEAM_GAP = {
+    "broadcastSessionId": "sess-42-01",
+    "gapStartedAt": "2026-12-22T04:30:05.120Z",
+    "gapEndedAt": "2026-12-22T04:30:09.120Z",
+    "reason": "STT_DISCONNECTED",
+}
+
+
 class Contract(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -149,58 +179,60 @@ class Contract(unittest.TestCase):
         return engine, valid(payload, self.schemas[kind], self.schemas[kind])
 
     def test_schema_files_are_current(self) -> None:
-        for name, text in events.schemas().items():
+        made = events.schemas()
+        for name, text in made.items():
             self.assertEqual(
                 read(events.SCHEMAS / name), text, "python -m app.events로 다시 만든다"
             )
+        self.assertEqual({p.name for p in events.SCHEMAS.glob("*.json")}, set(made))
+
+    def test_same_fields_as_the_team_contract(self) -> None:
+        """W-1."""
+        for name, team in (("stt-judgment-result", TEAM_RESULT), ("analysis-gap", TEAM_GAP)):
+            self.assertEqual(self.both(name, team), (True, True))
+            self.assertEqual(list(self.schemas[name]["properties"]), list(team))
+        self.assertEqual(
+            list(self.schemas["envelope"]["properties"]),
+            ["eventId", "eventType", "broadcastId", "timestamp", "payload"],
+        )
 
     def test_examples_pass(self) -> None:
         for name, payload in self.examples.items():
             self.assertEqual(self.both(name, payload), (True, True), name)
-        got = {
-            (p.get("stage"), p.get("verdict"), p.get("mode"), p.get("phase"))
-            for p in self.examples.values()
-        }
-        self.assertLessEqual(
-            {
-                ("RULE", "VIOLATION_CANDIDATE", None, None),
-                ("LLM", "VIOLATION_CANDIDATE", None, None),
-                ("LLM", "CLEAR", None, None),
-                ("LLM", "UNJUDGED", None, None),
-                (None, None, "RULE_LLM", "STARTED"),
-                (None, None, "RULE_ONLY", "CHANGED"),
-                (None, None, "NOT_ANALYZING", "CHANGED"),
-                (None, None, "RULE_LLM", "ENDED"),
-            },
-            got,
-        )
+        self.assertEqual({self.kind(name) for name in self.examples}, set(MODELS))
+        for name in ("rule", "review-required"):  # 규칙이 실제로 이렇게 답한다
+            e = self.examples[f"stt-judgment-result-{name}"]
+            ids = {c for c, _ in rule_hits(e["utteranceText"], CRITERIA)}
+            self.assertEqual(e, e | events.findings(CRITERIA, ids))
+            self.assertEqual(e["reviewRequired"], doubted(e["utteranceText"]))
+        e = self.examples["envelope"]
+        result = events.Judgment.model_validate_json(e["payload"])
+        self.assertEqual(result.model_dump(), self.examples["stt-judgment-result-rule"])
+        self.assertEqual(events.judgment_event(e["broadcastId"], result).id, e["eventId"])
 
     def test_wrong_payloads_are_rejected_by_engine_and_schema(self) -> None:
-        rule, clear, unjudged = "judgment-rule", "judgment-llm-clear", "judgment-llm-unjudged"
+        rule, gap = "stt-judgment-result-rule", "analysis-gap-audio-lost"
         for name, change in (
             (rule, {"spokenAt": "2027-01-05T20:00:00+09:00"}),
+            (rule, {"spokenAt": "2027-01-05T11:00:00Z"}),
             (rule, {"spokenAt": None}),
             (rule, {"extra": 1}),
-            (rule, {"schemaVersion": "1"}),
-            (rule, {"utteranceId": "2"}),
-            (rule, {"utteranceId": -1, "eventId": "session-1:-1:RULE", "lineIds": [-1]}),
-            (rule, {"lineIds": [12400, 14000]}),
-            (clear, {"lineIds": []}),
-            (clear, {"lineIds": [3000, "3500"]}),
-            (rule, {"broadcastId": ""}),
-            (rule, {"alternative": "촉촉한 크림"}),
-            (rule, {"violations": []}),
-            (rule, {"verdict": "CLEAR", "violations": []}),
-            (rule, {"stage": "LLM", "eventId": "session-1:12400:LLM"}),
-            (clear, {"violations": self.examples["judgment-llm-candidate"]["violations"]}),
-            (clear, {"classifier": {"status": "NOT_CONNECTED", "score": 0.2}}),
-            (clear, {"stage": "CLASSIFIER", "eventId": "session-1:3000:CLASSIFIER"}),
-            (unjudged, {"reason": "모름"}),
-            ("engine-status-started", {"mode": "RULE_ONLY"}),
-            ("engine-status-rule-only", {"mode": "RULE_LLM"}),
-            ("engine-status-gap-open", {"mode": "RULE_LLM"}),
-            ("engine-status-gap-open", {"mode": "RULE_ONLY"}),
-            ("engine-status-gap-open", {"gap": {"startAt": None, "endAt": None}}),
+            (rule, {"utteranceId": 81240}),
+            (rule, {"utteranceId": "utt-42"}),
+            (rule, {"productId": "101"}),
+            (rule, {"stage": "LLM"}),
+            (rule, {"criterionIds": []}),
+            (rule, {"violationTypes": ["EFFICACY"]}),
+            (rule, {"severity": "높음"}),
+            (rule, {"reviewRequired": None}),
+            (rule, {"reviewRequired": 1}),
+            (rule, {"alternative": None}),
+            (gap, {"reason": "LIMIT"}),
+            (gap, {"gapEndedAt": None}),
+            ("envelope", {"eventType": "ENGINE_STATUS"}),
+            ("envelope", {"broadcastId": 42}),
+            ("envelope", {"payload": {}}),
+            ("envelope", {"eventId": "s1:1:RULE"}),
         ):
             self.assertEqual(
                 self.both(name, self.examples[name] | change), (False, False), (name, change)
@@ -208,64 +240,26 @@ class Contract(unittest.TestCase):
         for name, payload in self.examples.items():
             for key in payload:
                 less = {k: v for k, v in payload.items() if k != key}
-                self.assertFalse(self.both(name, less)[1], (name, key))
-
-    def test_classifier_can_be_connected_later(self) -> None:
-        clear = self.examples["judgment-llm-clear"]
-        ok = {
-            "stage": "CLASSIFIER",
-            "eventId": "session-1:3000:CLASSIFIER",
-            "classifier": {"status": "OK", "score": 0.1},
-        }
-        self.assertEqual(self.both("judgment", clear | ok), (True, True))
-        self.assertEqual(
-            self.both("judgment", clear | {"classifier": {"status": "UNAVAILABLE", "score": None}}),
-            (True, True),
-        )
-
-    def test_first_word_at_zero_is_accepted(self) -> None:
-        first = {"utteranceId": 0, "eventId": "session-1:0:RULE", "lineIds": [0]}
-        self.assertEqual(
-            self.both("judgment", self.examples["judgment-rule"] | first), (True, True)
-        )
+                self.assertEqual(self.both(name, less), (False, False), (name, key))
 
     def test_engine_rejects_what_the_schema_cannot_say(self) -> None:
-        rule, gap = self.examples["judgment-rule"], self.examples["engine-status-gap-closed"]
-        clear = self.examples["judgment-llm-clear"]
-        for name, payload in (
-            ("judgment", rule | {"spokenEndAt": "2027-01-05T10:00:00.000Z"}),
-            ("judgment", rule | {"eventId": "x"}),
-            ("judgment", clear | {"lineIds": [3500, 4000]}),
-            ("judgment", clear | {"lineIds": [3000, 4000, 3500]}),
-            ("judgment", clear | {"lineIds": [3000, 3500, 3500]}),
-            ("judgment", rule | {"judgedAt": "2027-02-30T11:00:00.000Z"}),
-            ("engine-status", gap | {"eventId": "session-1:STATUS:1"}),
-            ("engine-status", gap | {"sessionId": "session-2"}),
-            (
-                "engine-status",
-                gap | {"gap": {"startAt": gap["gap"]["endAt"], "endAt": gap["gap"]["startAt"]}},
-            ),
+        gap = self.examples["analysis-gap-audio-lost"]
+        for change in (
+            {"gapEndedAt": gap["gapStartedAt"]},
+            {"gapEndedAt": "2027-01-05T10:00:00.000Z"},
+            {"gapEndedAt": "2027-02-30T11:00:00.000Z"},
         ):
-            self.assertFalse(self.both(name, payload)[0], payload)
+            self.assertFalse(self.both("analysis-gap", gap | change)[0], change)
 
     def test_document_lists_the_same_fields(self) -> None:
         text = read(DOC)
-        self.assertTrue(text.startswith("**팀 합의 전 제안이다."))
         tables = [
-            set(re.findall(r"^\| `(\w+)` \|", t, re.M))
+            re.findall(r"^\| `(\w+)` \|", t, re.M)
             for t in re.findall(r"^\| 필드 \| 형식 \| 뜻 \|\n(?:\|.*\n)+", text, re.M)
         ]
-        j, s = self.schemas["judgment"], self.schemas["engine-status"]
-        want = [
-            j,
-            j["$defs"]["Violation"],
-            j["$defs"]["Classifier"],
-            s,
-            s["$defs"]["Components"],
-            s["$defs"]["Gap"],
-        ]
-        self.assertEqual(tables, [set(x["properties"]) for x in want])
-        for value in re.findall(r'"enum": (\[[^\]]*\])', json.dumps([j, s], ensure_ascii=False)):
+        self.assertEqual(tables, [list(s["properties"]) for s in self.schemas.values()])
+        dumped = json.dumps(list(self.schemas.values()), ensure_ascii=False)
+        for value in re.findall(r'"enum": (\[[^\]]*\])', dumped):
             for word in json.loads(value):
                 self.assertIn(f"`{word}`", text)
         self.assertEqual(
@@ -274,55 +268,80 @@ class Contract(unittest.TestCase):
         )
 
     def test_document_maps_criteria_the_same_way(self) -> None:
-        rows = re.findall(r"^\| (C0\d[^|]*)\| `(\w+)` \| `(\w+)` \|$", read(DOC), re.M)
+        text = read(DOC)
+        rows = re.findall(r"^\| (C0\d[^|]*)\| `(\w+)` \| `(\w+)` \|$", text, re.M)
         doc = {
             cid: (kind, severity)
             for ids, kind, severity in rows
             for cid in re.findall(r"C\d\d", ids)
         }
-        data = {c["id"]: (c["violation_type"], c["severity"]) for c in CRITERIA["criteria"]}
-        self.assertEqual(doc, data)
+        self.assertEqual(doc, {c["id"]: (c["violation_type"], c["severity"]) for c in CRITERIA})
         self.assertEqual(len(doc), 7)
+        laws = re.findall(r"^\| (C0\d) \| ([^|]+) \| [^|]+ \| ([^|]+) \|$", text, re.M)
+        want = [(c["id"], c["law_ref"] or "(비어 있음)", c["alternative"]) for c in CRITERIA]
+        self.assertEqual(laws, want)
 
+
+class Criteria(unittest.TestCase):
     def test_every_criterion_has_a_known_type_and_severity(self) -> None:
         """LC-49: 빠지거나 모르는 이름이 criteria.json에 있으면 여기서 걸린다."""
-        ids = [c["id"] for c in CRITERIA["criteria"]]
+        for c in CRITERIA:
+            got = events.findings(CRITERIA, [c["id"]])
+            events.Judgment.model_validate_json(json.dumps(TEAM_RESULT | got))
+            for key in ("violation_type", "severity", "law_ref", "alternative"):
+                broken = copy.deepcopy(c)
+                del broken[key]
+                with self.assertRaises(KeyError):
+                    events.findings([broken], [c["id"]])
+
+    def test_alternatives_do_not_break_a_rule(self) -> None:
+        """W-4: 대신 쓸 표현이 규칙에 걸리지 않고, 확인하지 못한 조항만 비어 있다."""
+        self.assertEqual(len(CRITERIA), 7)
+        for c in CRITERIA:
+            self.assertTrue(c["alternative"])
+            self.assertEqual(rule_hits(c["alternative"], CRITERIA), [], c["id"])
+        together = " ".join(c["alternative"] for c in CRITERIA)
+        self.assertEqual(rule_hits(together, CRITERIA), [])
+        self.assertEqual([c["id"] for c in CRITERIA if not c["law_ref"]], ["C04"])
+        for c in CRITERIA:
+            self.assertRegex(c["law_ref"], r"^$|^화장품법 제13조 제[12]항")
+
+    def test_several_criteria(self) -> None:
+        got = events.findings(CRITERIA, ["C07", "C04", "C02", "C01"])
+        self.assertEqual(got["criterionIds"], ["C01", "C02", "C04", "C07"])
         self.assertEqual(
-            [v.criterionId for v in events.violations(CRITERIA, [(i, None) for i in ids])], ids
+            got["violationTypes"], ["MEDICAL_MISCONCEPTION", "UNSUPPORTED_SUPERLATIVE"]
         )
-        for key in ("violation_type", "severity"):
-            broken = copy.deepcopy(CRITERIA)
-            broken["criteria"][0][key] = "EFFICACY_EXAGGERATION"
-            with self.assertRaises(ValidationError):
-                events.violations(broken, [("C01", None)])
-            del broken["criteria"][0][key]
-            with self.assertRaises(KeyError):
-                events.violations(broken, [("C01", None)])
+        self.assertEqual(got["severity"], "HIGH")
+        self.assertEqual(
+            got["lawRef"],
+            "화장품법 제13조 제1항 제1호 / 화장품법 제13조 제2항, 시행규칙 별표 5 제2호 사목",
+        )
+        self.assertEqual(got["alternative"].count(" / "), 3)
+        self.assertEqual(events.findings(CRITERIA, ["C04"])["lawRef"], "")
+
+    def test_words_that_need_an_operator(self) -> None:
+        for text in (
+            "치료제 아니에요",
+            "낫지 않습니다",
+            "낫 는 다 는 말은",
+            "최고라는 글",
+            "정정할게요",
+        ):
+            self.assertTrue(doubted(text), text)
+        for text in ("부작용이 전혀 없어요", "끈적이지 않고 주름 개선", "", "최고예요"):
+            self.assertFalse(doubted(text), text)
+        self.assertTrue(doubted("최고예요", "아니에요"))
 
 
 class Build(unittest.TestCase):
-    def test_one_violation_per_criterion(self) -> None:
-        got = events.violations(
-            CRITERIA, rule_hits("아토피 치료에 최고인 크림이에요.", CRITERIA["criteria"])
-        )
-        self.assertEqual(
-            [(v.criterionId, v.violationType, v.severity, v.matchedWords) for v in got],
-            [
-                ("C01", "MEDICAL_MISCONCEPTION", "HIGH", ["치료", "아토피"]),
-                ("C07", "UNSUPPORTED_SUPERLATIVE", "MEDIUM", ["최고"]),
-            ],
-        )
-        self.assertEqual(
-            [v.matchedWords for v in events.violations(CRITERIA, [("C06", None)])], [[]]
-        )
-
-    def test_rule_version_follows_the_list(self) -> None:
+    def test_rule_version_follows_the_lists(self) -> None:
         changed = copy.deepcopy(CRITERIA)
-        changed["criteria"][0]["rule_words"].append("새 단어")
-        self.assertEqual(
-            events.rule_version(CRITERIA), events.rule_version(copy.deepcopy(CRITERIA))
-        )
-        self.assertNotEqual(events.rule_version(CRITERIA), events.rule_version(changed))
+        changed[0]["rule_words"].append("새 단어")
+        now = events.rule_version(CRITERIA, ["아니"])
+        self.assertEqual(now, events.rule_version(copy.deepcopy(CRITERIA), ["아니"]))
+        self.assertNotEqual(now, events.rule_version(changed, ["아니"]))
+        self.assertNotEqual(now, events.rule_version(CRITERIA, ["아니", "않"]))
 
     def test_time_is_utc_milliseconds(self) -> None:
         kst = dt.timezone(dt.timedelta(hours=9))
@@ -332,54 +351,38 @@ class Build(unittest.TestCase):
         with self.assertRaises(ValueError):
             events.utc(dt.datetime(2027, 1, 5))
 
-    def test_utterance_id_is_the_position_in_milliseconds(self) -> None:
-        self.assertEqual([events.utterance_id(s, None) for s in (0, 12.4, 4.35)], [0, 12400, 4350])
+    def test_position_is_in_milliseconds(self) -> None:
+        self.assertEqual([events.position_ms(s, None) for s in (0, 12.4, 4.35)], [0, 12400, 4350])
         for n in range(200_000):  # 순번 × 0.1초가 부동소수점 때문에 1ms 작아지지 않는다
-            if events.utterance_id(n * 0.1, None) != n * 100:
+            if events.position_ms(n * 0.1, None) != n * 100:
                 self.fail(n)
-        self.assertEqual(events.utterance_id(12.4, 3000), 12400)
-        self.assertEqual(events.utterance_id(12.4, 12399), 12400)
-        self.assertEqual(events.utterance_id(12.4, 12400), 12401)
-        self.assertEqual(events.utterance_id(12.4, 13000), 13001)
+        self.assertEqual(events.position_ms(12.4, 3000), 12400)
+        self.assertEqual(events.position_ms(12.4, 12399), 12400)
+        self.assertEqual(events.position_ms(12.4, 12400), 12401)
+        self.assertEqual(events.position_ms(12.4, 13000), 13001)
 
-    def test_ids_do_not_repeat_after_a_restart(self) -> None:
-        """두 번째 서버는 앞 번호를 모른다(last=None). 순번이 이어지면 소리의 위치가 앞선다."""
+    def test_event_ids(self) -> None:
+        """같은 방송, 세션, 발언, 단계면 같고 하나라도 다르면 다르다."""
+        base = events.Judgment(**TEAM_RESULT)
+        seen = [events.judgment_event("42", base).id, events.judgment_event("43", base).id]
+        for change in (
+            {"broadcastSessionId": "x"},
+            {"utteranceId": "utt-42-1"},
+            {"stage": "LLM_RAG"},
+        ):
+            seen.append(events.judgment_event("42", base.model_copy(update=change)).id)
+        self.assertEqual(len(set(seen)), 5)
+        later = base.model_copy(update={"judgedAt": "2026-12-22T04:31:05.520Z"})
+        self.assertEqual(events.judgment_event("42", later).id, seen[0])
+        # 값이 바뀌면 이미 나간 이벤트와 같은 것인지 알 수 없게 된다
+        self.assertEqual(seen[0], "32a0915d-90ff-5540-b769-88468bec5f7a")
 
-        def serve(first_piece: int, starts: list[float]) -> list[str]:
-            last, out = None, []
-            for start in starts:
-                last = events.utterance_id(first_piece * 0.1 + start, last)
-                out.append(events.judgment_id("session-1", last, "LLM"))
-            return [*out, events.status_id("session-1")]
-
-        before = serve(0, [0.0, 0.0, 3.2, 12.3999])  # 12.4초까지 받고 꺼졌다
-        after = serve(124, [0.0, 0.0, 3.2])
-        self.assertEqual(len(set(before + after)), len(before + after), before + after)
-
-    def test_status_id_is_made_once(self) -> None:
-        payload = json.loads(read(events.SCHEMAS / "examples/engine-status-started.json"))
-        ids = {events.status_id("a:1") for _ in range(1000)}
-        self.assertEqual(len(ids), 1000)
-        event = events.EngineStatus(**payload | {"sessionId": "a:1", "eventId": ids.pop()})
-        self.assertEqual(events.entry(event), events.entry(event))  # 다시 보내도 같다
-
-    def test_example_ids_follow_the_first_sound(self) -> None:
-        first = dt.datetime(2027, 1, 5, 11, 0, tzinfo=dt.UTC)
-        for path in (events.SCHEMAS / "examples").glob("judgment-*.json"):
-            e = json.loads(read(path))
-            at = first + dt.timedelta(milliseconds=e["utteranceId"])
-            self.assertEqual(events.utc(at), e["spokenAt"], path.name)
-
-    def test_stream_entry(self) -> None:
-        event = events.Judgment.model_validate_json(
-            read(events.SCHEMAS / "examples/judgment-rule.json")
-        )
-        got = events.entry(event)
-        self.assertEqual((set(got), got["type"]), ({"type", "payload"}, "JUDGMENT"))
-        self.assertEqual(
-            json.loads(got["payload"]),
-            json.loads(read(events.SCHEMAS / "examples/judgment-rule.json")),
-        )
+    def test_stream_entry_keeps_the_id_and_the_payload(self) -> None:
+        event = events.gap_event("42", events.AnalysisGap(**TEAM_GAP))
+        one, two = events.entry(event), events.entry(event)
+        self.assertEqual((one["eventId"], one["payload"]), (two["eventId"], two["payload"]))
+        self.assertEqual((one["eventType"], one["broadcastId"]), ("ANALYSIS_GAP", "42"))
+        self.assertEqual(json.loads(one["payload"]), TEAM_GAP)
 
 
 if __name__ == "__main__":

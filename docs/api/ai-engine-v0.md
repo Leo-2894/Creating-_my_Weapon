@@ -1,140 +1,121 @@
-**팀 합의 전 제안이다. 바뀔 수 있다.**
+**팀 계약 초안을 따른다. 계약이 바뀌면 함께 바뀐다.**
 
 # AI 엔진 연동 형식 v0
 
-AI 엔진이 방송 발언을 판정한 결과를 백엔드로 보내는 형식(LC-45)이다. 팀 안건 T18의 후보를 바탕으로 했고, 다른 점은 [아래 표](#t18-후보와-다른-점)에 모았다. 실제 백엔드와 연결해 본 것은 아니다. 엔진 서버(LC-46)가 이 형식으로 보낸다.
+AI 엔진이 팀의 앱 간 연동 계약 v0([팀 PR #83](https://github.com/pinn99k/final_jungle/pull/83), 커밋 `fdbbb78`, 2026-12-23 확인)을 어떻게 지키는지 적는다(LC-53, LC-54). 계약은 아직 머지되지 않았다. 음성 연결 방법은 계약에 없어 [우리 제안](#팀에-아직-확인하지-않은-것)대로 만들었다. 실제 백엔드, 브라우저와 연결해 본 것은 아니다.
 
 | 방향 | 방법 | 형식 |
 |---|---|---|
-| 엔진 → 백엔드 | Redis Streams `stream:analysis:results` | [`JUDGMENT`](#judgment-판정-결과), [`ENGINE_STATUS`](#engine_status-엔진-상태) |
-| 백엔드 → 엔진 | Redis 키 | [소개 중인 상품](#백엔드--엔진-소개-중인-상품) |
+| 엔진 → 백엔드 | Redis Streams `stream:analysis:results` | [`STT_JUDGMENT_RESULT`](#stt_judgment_result-판정-결과), [`ANALYSIS_GAP`](#analysis_gap-검사하지-못한-구간) |
+| 백엔드 → 엔진 | Redis 키 | [소개 중인 상품](#백엔드--엔진-소개-중인-상품), [음성 연결 티켓](#연결-허가-1회용-티켓) |
 | 브라우저 → 엔진 | WebSocket `/stt-ws` | [음성](#브라우저--엔진-음성) |
 
 백엔드 테스트에 쓸 파일:
 
-- 스키마(JSON Schema 2020-12): [judgment.schema.json](ai-engine-v0/judgment.schema.json), [engine-status.schema.json](ai-engine-v0/engine-status.schema.json)
-- 예시(모두 지어낸 문장): [규칙에 걸림](ai-engine-v0/examples/judgment-rule.json), [같은 발언을 LLM도 후보로 봄](ai-engine-v0/examples/judgment-llm-candidate.json), [후보 아님](ai-engine-v0/examples/judgment-llm-clear.json), [판정 못 함](ai-engine-v0/examples/judgment-llm-unjudged.json), [방송 시작](ai-engine-v0/examples/engine-status-started.json), [LLM을 못 씀](ai-engine-v0/examples/engine-status-rule-only.json), [자막이 끊김](ai-engine-v0/examples/engine-status-gap-open.json), [자막이 돌아옴](ai-engine-v0/examples/engine-status-gap-closed.json), [방송 끝](ai-engine-v0/examples/engine-status-ended.json)
+- 스키마(JSON Schema 2020-12): [envelope.schema.json](ai-engine-v0/envelope.schema.json), [stt-judgment-result.schema.json](ai-engine-v0/stt-judgment-result.schema.json), [analysis-gap.schema.json](ai-engine-v0/analysis-gap.schema.json)
+- 예시(모두 지어낸 문장): [스트림 항목 하나](ai-engine-v0/examples/envelope.json), [규칙에 걸림](ai-engine-v0/examples/stt-judgment-result-rule.json), [운영자에게만 보낼 경고](ai-engine-v0/examples/stt-judgment-result-review-required.json), [LLM이 찾음](ai-engine-v0/examples/stt-judgment-result-llm.json), [소리가 오지 않음](ai-engine-v0/examples/analysis-gap-audio-lost.json), [받아쓰기가 끊김](ai-engine-v0/examples/analysis-gap-stt-disconnected.json)
 
 ## 엔진 → 백엔드: 받는 방법
 
-스트림 항목 하나에 필드가 두 개 있다. `type`은 `JUDGMENT` 또는 `ENGINE_STATUS`, `payload`는 아래 형식의 JSON 문자열이다. 스키마와 예시는 `payload`의 내용이다. 스트림에는 최근 약 10,000개만 남는다. 엔진을 모의(`ENGINE_MODE=mock`)로 켜면 `stream:analysis:results:mock`으로만 보낸다.
-
-- 같은 항목이 두 번 올 수 있다. `eventId`가 같으면 하나만 처리한다.
-- 필드는 빠지지 않는다. 값이 없으면 `null`이나 빈 목록이다.
-- 시각은 모두 UTC이고 밀리초까지 적는다: `2027-01-05T11:00:12.400Z`.
-
-## JUDGMENT: 판정 결과
+스트림 항목 하나에 필드가 다섯 개 있고 값은 모두 문자열이다. 스트림에는 최근 약 10,000개만 남는다. 엔진을 모의(`ENGINE_MODE=mock`)로 켜면 `stream:analysis:results:mock`으로만 보낸다.
 
 | 필드 | 형식 | 뜻 |
 |---|---|---|
-| `schemaVersion` | `"0"` | 이 형식의 버전 |
-| `eventId` | 문자열 | `sessionId:utteranceId:stage`. 다시 보내도 같다 |
+| `eventId` | UUID | 같은 방송, 세션, 발언, 단계면 다시 만들어도 같다. 백엔드는 같은 값이면 하나만 처리한다 |
+| `eventType` | `STT_JUDGMENT_RESULT` / `ANALYSIS_GAP` | 이벤트 유형 |
 | `broadcastId` | 문자열 | 방송 ID |
-| `sessionId` | 문자열 | 음성 연결 ID. 끊겼다 다시 연결해도, 서버가 다시 켜져도 같다. 방송마다 새로 만든다 |
-| `productId` | 문자열 또는 `null` | 발언한 시각에 소개 중이던 상품. 모르면 `null` |
-| `utteranceId` | 0 이상의 정수 | 발언 번호. 방송의 첫 소리부터 발언 시작까지의 밀리초다(12.4초에 시작했으면 `12400`). `LLM`과 `CLASSIFIER`는 함께 판정한 줄 가운데 첫 줄의 번호다 |
-| `lineIds` | 정수 목록 | 판정에 쓴 자막 줄의 번호. 작은 것부터 적고 첫 값은 `utteranceId`와 같다. `RULE`은 그 줄 하나, `LLM`과 `CLASSIFIER`는 함께 판정한 모든 줄 |
-| `spokenAt` | 시각 | 발언(여러 줄이면 첫 줄)을 시작한 시각. 자막이 나온 시각이 아니다 |
-| `spokenEndAt` | 시각 | 발언이 끝난 시각 |
-| `transcript` | 문자열 | 자막. 여러 줄이면 빈칸으로 이어 붙인 것 |
-| `stage` | `RULE` / `LLM` / `CLASSIFIER` | 판정한 단계. `CLASSIFIER`는 분류기를 붙인 뒤에만 나온다 |
-| `verdict` | `VIOLATION_CANDIDATE` / `CLEAR` / `UNJUDGED` | 검토 후보 / 후보 아님 / 판정하지 못함 |
-| `violations` | 목록 | 걸린 기준마다 하나. `VIOLATION_CANDIDATE`일 때만 있다 |
-| `reason` | 문자열 | 판단 이유. `UNJUDGED`면 `시간 초과`, `오류`, `한도` 가운데 하나 |
-| `alternative` | `null` | 대체 표현. v0에서는 항상 `null` |
-| `ruleVersion` | 문자열 | 기준과 규칙 단어 목록이 바뀌면 달라지는 값 |
-| `classifier` | 객체 | 분류기 상태. 지금은 늘 `{"status": "NOT_CONNECTED", "score": null}` |
-| `judgedAt` | 시각 | 판정이 끝난 시각 |
+| `timestamp` | 시각 | 스트림에 보낸 시각. Redis가 멈췄다가 돌아오면 발언보다 많이 늦을 수 있다 |
+| `payload` | 문자열 | 아래 본문의 JSON |
 
-`violations`의 항목:
+시각은 모두 UTC이고 밀리초까지 적는다: `2027-01-05T11:00:12.400Z`.
+
+**같은 항목이 두 번 올 수 있다.** Redis가 받았는데 엔진이 답을 못 받으면 다시 보낸다. `eventId`와 `payload`는 같고 `timestamp`만 다르다.
+
+**위반 후보와 검사하지 못한 구간만 보낸다.** "문제없음", "판정 못 함", 엔진 상태는 계약에 값이 없어 보내지 않는다. 엔진 상태는 `/stt-health`와 로그에만 있다. 그래서 이벤트가 없다는 것만으로 "문제없음"인지 "엔진이 꺼짐"인지 알 수 없다.
+
+## STT_JUDGMENT_RESULT: 판정 결과
 
 | 필드 | 형식 | 뜻 |
 |---|---|---|
-| `violationType` | [위반 유형](#위반-유형) | 팀의 6종 가운데 하나 |
-| `severity` | `HIGH` / `MEDIUM` | 심각도 |
-| `criterionId` | 문자열 | 엔진의 기준 ID(`C01`~`C07`) |
-| `criterionName` | 문자열 | 기준 이름 |
-| `source` | 문자열 목록 | 기준의 출처(법령·지침 이름) |
-| `matchedWords` | 문자열 목록 | 걸린 규칙 단어. `LLM` 단계에서는 빈 목록 |
+| `broadcastSessionId` | 문자열 | 음성 연결의 `sessionId`. 끊겼다 다시 이어도 같다 |
+| `utteranceId` | 문자열 | `utt-{방송 ID}-{밀리초}`. 밀리초는 방송의 첫 소리부터 발언 시작까지다. 1씩 늘지 않는다 |
+| `productId` | 정수 또는 `null` | 발언한 때에 소개 중이던 상품. 모르면 `null` |
+| `spokenAt` | 시각 | 발언이 **끝난** 시각. 브라우저가 소리를 잡은 시각으로 계산하고 서버에 도착한 시각은 쓰지 않는다 |
+| `judgedAt` | 시각 | 판정이 끝난 시각(서버 시계) |
+| `stage` | `RULE` / `CLASSIFIER` / `LLM_RAG` | 판정한 단계. LLM을 끈 기본 설정에서는 `RULE`만 나온다. `CLASSIFIER`는 나오지 않는다(분류기가 없다) |
+| `ruleVersion` | 문자열 | 기준 목록이나 부정·인용 말 목록이 바뀌면 달라지는 값 |
+| `criterionIds` | 문자열 목록 | 걸린 기준의 ID([아래 표](#기준마다의-유형-근거-조항-대신-쓸-표현)). 하나 이상이다 |
+| `violationTypes` | 문자열 목록 | 걸린 기준의 [위반 유형](#기준마다의-유형-근거-조항-대신-쓸-표현). 겹치는 것은 한 번만 적어 `criterionIds`와 개수가 다를 수 있다 |
+| `severity` | `LOW` / `MEDIUM` / `HIGH` | 걸린 기준 가운데 가장 높은 심각도 |
+| `reviewRequired` | 참/거짓 | 참이면 시청자에게 자동으로 보내지 않고 [운영자에게만](#운영자에게만-보내는-경고) 보낸다 |
+| `utteranceText` | 문자열 | 자막 |
+| `reason` | 문자열 | 왜 걸렸는지. 규칙이면 기준 이름과 걸린 말 |
+| `lawRef` | 문자열 | 근거 조항. 여러 개면 ` / `로 잇는다. 확인하지 못한 기준이면 빈 글이다 |
+| `alternative` | 문자열 | 대신 쓸 표현. 여러 개면 ` / `로 잇는다 |
 
-`classifier`의 필드:
+- 한 발언에 기준이 여러 개 걸려도 단계마다 이벤트는 하나다.
+- 결과는 사람이 검토할 후보이며 법적 위반 판정이 아니다.
+- 규칙은 자막 줄마다 바로 검사한다. LLM을 켜면(`LLM_URL`) 줄을 문장 단위로 묶어 한 번 더 묻고([왜 그런지](../adr/0002-judge-routing.md)), 찾은 것만 `LLM_RAG`로 보낸다. 그때 `utteranceId`는 묶음의 첫 줄, `spokenAt`은 마지막 줄의 것이다. LLM이 문제없다고 봐도 앞서 보낸 규칙 경고는 취소되지 않고, 그 사실도 알리지 않는다.
+
+### 운영자에게만 보내는 경고
+
+아래 중 하나면 `reviewRequired`가 참이다. 경고 자체를 없애지는 않는다.
+
+- 걸린 표현과 **같은 줄**에 부정·인용·정정하는 말이 있다. 목록은 [negation.json](../../ai-engine/app/data/negation.json)이다.
+- 기능성화장품 기준(C03)에 걸렸고 상품이 `VERIFIED_NON_FUNCTIONAL`로 확인되지 않았다. 상품 정보가 없거나, `UNKNOWN`이거나, `VERIFIED_FUNCTIONAL`인 때다.
+
+**한계: 정상 문장의 경고가 시청자에게도 나갈 수 있다.** #35의 채점용 200문장(위반 70, 정상 130)으로 한 번 잰 값이다. "자막"은 합성 음성을 실제 Transcribe로 받아 적어 엔진처럼 줄로 나눈 것이다.
+
+| | 문장 그대로 | 자막(실제에 가까움) |
+|---|---|---|
+| 찾은 위반 | 35/70 | 34/70 |
+| 그중 운영자에게만 | 2 (상품 정보가 없으면 6) | 1 (6) |
+| 잘못 울린 정상 문장 | 31/130 | 30/130 |
+| 그중 운영자에게만 | 19 (23) | **6 (12)** |
+| 그중 시청자에게도 | 12 (8) | **24 (18)** |
+
+자막에서 덜 걸러지는 까닭은 줄이 짧게 나뉘기 때문이다. "아토피가 낫는다는 말은" 다음 줄에 "사실이 아니에요"가 오면 첫 줄의 경고는 이미 나갔다. 앞뒤 말을 함께 보는 판정은 아직 없다. 규칙 단어가 없는 위반은 LLM 없이 찾지 못한다.
+
+## ANALYSIS_GAP: 검사하지 못한 구간
 
 | 필드 | 형식 | 뜻 |
 |---|---|---|
-| `status` | `NOT_CONNECTED` / `OK` / `UNAVAILABLE` | 연결 안 됨 / 정상 / 붙였지만 쓸 수 없음 |
-| `score` | 0~1 또는 `null` | 의심 점수. 점수를 내기 전이거나 내지 못했으면 `null` |
+| `broadcastSessionId` | 문자열 | 음성 연결의 `sessionId` |
+| `gapStartedAt` | 시각 | 구간의 시작 |
+| `gapEndedAt` | 시각 | 구간의 끝 |
+| `reason` | `AUDIO_LOST` / `STT_DISCONNECTED` | 소리가 오지 않음 / 받아쓰기가 끊김 |
 
-보내는 때:
+- 구간이 **끝났을 때 한 번** 보낸다. 끊긴 동안에는 알리지 않는다. 방송이 끝나거나 서버를 정상으로 끌 때까지 돌아오지 않으면 그 시각으로 닫는다.
+- `STT_DISCONNECTED`에는 AWS 연결 끊김, 권한 없음, 하루 금액 한도가 모두 들어간다. 어느 것인지는 로그에 있다.
+- 소리가 빠진 때와 받아쓰기가 끊긴 때가 이어지면 이유별로 나눠 두 번 보낸다. 두 구간은 겹치지 않는다.
+- 순번을 건너뛰지 않고 소리가 늦게만 오면 빠진 것이 없으므로 보내지 않는다.
 
-- 규칙에 걸리면 `RULE` 이벤트를 LLM을 기다리지 않고 바로 보낸다. 걸리지 않으면 `RULE` 이벤트는 없다.
-- 규칙은 자막 줄마다 검사한다. LLM은 이어지는 줄을 문장 단위로 묶어 한 번만 판정한다([왜 그런지](../adr/0002-judge-routing.md)). 문장이 끝나거나, 1초 넘게 쉬거나, 첫 줄이 시작된 때부터 6초가 되면 묶음을 닫는다. 소리가 빠지거나, 소개 중인 상품이 바뀌거나, 방송이 끝나면 바로 닫는다.
-- `LLM` 이벤트는 묶음마다 하나다. 한 줄은 묶음 하나에만 들어간다. 문제없는 묶음도 `CLEAR`로 보낸다.
-- 분류기를 붙인 뒤에는, 분류기가 LLM에 보내지 않은 묶음을 `LLM` 대신 `CLASSIFIER`, `CLEAR`로 보낸다. `LLM`과 `CLASSIFIER` 이벤트를 모으면 모든 자막이 된다.
+**이 이벤트로도 알 수 없는 것:** 서버가 갑자기 꺼지면 그때 처리하던 말과 아직 못 보낸 이벤트가 사라지고, 새 서버는 앞의 것이 어디까지 처리됐는지 몰라 알리지 못한다. Transcribe가 빠뜨린 말도 모른다.
 
-규칙 경고와 LLM 결과를 묶는 방법:
+## 기준마다의 유형, 근거 조항, 대신 쓸 표현
 
-- **`RULE` 이벤트의 `utteranceId`가 들어 있는 `lineIds`를 찾는다.** `utteranceId`가 같은 것끼리만 묶으면 둘째 줄부터의 규칙 경고가 짝을 잃는다.
-- LLM 결과 하나에 규칙 경고가 여러 개 묶일 수 있다. 예: `lineIds`가 `[12400, 14100, 15800]`이면 `12400`과 `15800`의 규칙 경고가 모두 이 결과의 것이다.
-
-주의할 점:
-
-- **`CLEAR`는 "검토 후보가 아님"이다. 문제없음을 보증하지 않는다.** `VIOLATION_CANDIDATE`도 사람이 검토할 후보이며 법적 위반 판정이 아니다.
-- LLM이 `CLEAR`라고 해도 앞서 보낸 `RULE` 경고는 취소되지 않는다. 어느 쪽을 따를지는 백엔드가 정한다.
-- 발언 번호는 차례로 커지지만 1씩 늘지 않는다. 번호 사이가 비어도 빠진 발언이 있다는 뜻이 아니다. 같은 연결 안에서 앞 발언과 값이 같거나 작으면 앞 발언보다 1 크게 한다.
-- 서버가 다시 켜져도 [브라우저가 순번을 이어 가면](#다시-연결할-때) 발언 번호와 `eventId`는 앞의 것과 겹치지 않는다.
-
-## ENGINE_STATUS: 엔진 상태
-
-방송 시작, 상태가 바뀔 때, 방송 끝에 보낸다.
-
-**같은 `sessionId`로 `STARTED`가 다시 오면 서버가 다시 켜진 것이다.** 앞의 마지막 이벤트부터 지금까지 빠진 말이 있을 수 있다. LLM 결과를 받지 못한 규칙 경고가 있을 수도 있다. 서버는 어디까지 처리했는지 모르므로 `gap`으로 알리지 못한다.
-
-| 필드 | 형식 | 뜻 |
-|---|---|---|
-| `schemaVersion` | `"0"` | 이 형식의 버전 |
-| `eventId` | 문자열 | `sessionId:STATUS:임의의 16진수 32자`. 이벤트마다 다르고, 서버가 다시 켜져도 겹치지 않는다. 같은 이벤트를 다시 보내면 같다 |
-| `broadcastId` | 문자열 | 방송 ID |
-| `sessionId` | 문자열 | 음성 연결 ID |
-| `phase` | `STARTED` / `CHANGED` / `ENDED` | 방송 시작(또는 서버가 다시 켜진 뒤 이어 받기 시작) / 상태 바뀜 / 방송 끝 |
-| `mode` | `RULE_LLM` / `RULE_ONLY` / `NOT_ANALYZING` | 정상 / LLM을 못 씀 / 자막이 안 나와 아무것도 판정하지 못함 |
-| `components` | 객체 | 구성 요소마다의 상태 |
-| `gap` | 객체 또는 `null` | 분석하지 못한 구간. 없으면 `null` |
-| `occurredAt` | 시각 | 상태가 바뀐 시각 |
-
-`components`의 필드:
-
-| 필드 | 형식 | 뜻 |
-|---|---|---|
-| `stt` | `OK` / `UNAVAILABLE` | 자막 |
-| `llm` | `OK` / `UNAVAILABLE` | LLM 판정 |
-| `classifier` | `NOT_CONNECTED` / `OK` / `UNAVAILABLE` | 분류기. 지금은 늘 `NOT_CONNECTED` |
-
-`mode`는 `components`로 정해진다. `stt`가 `UNAVAILABLE`이면 `NOT_ANALYZING`, 아니면서 `llm`이 `UNAVAILABLE`이면 `RULE_ONLY`, 둘 다 `OK`면 `RULE_LLM`이다.
-
-`gap`의 필드:
-
-| 필드 | 형식 | 뜻 |
-|---|---|---|
-| `startAt` | 시각 | 분석하지 못한 구간의 시작 |
-| `endAt` | 시각 또는 `null` | 구간의 끝. 아직 끊겨 있으면 `null`이고, 돌아오면 같은 `startAt`으로 끝을 채워 다시 보낸다 |
-
-엔진이 상태를 바꾸는 때:
-
-- LLM이 연속 3번 실패하거나 방송 하나의 호출 한도에 닿으면 `RULE_ONLY`다. 실패는 다음 발언이 성공하면 `RULE_LLM`으로 돌아오고, 한도는 방송이 끝날 때까지 돌아오지 않는다.
-- Transcribe가 잠깐 끊겼다가 바로 이어지거나 순번이 건너뛰면 `mode`는 그대로 두고 끝이 채워진 `gap`만 보낸다.
-- 로그인 만료, 권한 없음, 금액 한도처럼 바로 이을 수 없으면 `NOT_ANALYZING`이다. 엔진은 계속 다시 해 보고, 되면 구간의 끝을 채워 보낸다.
-- 음성이 3초 동안 오지 않아도 `NOT_ANALYZING`이다. 5분 동안 오지 않으면 `ENDED`를 보낸다. 그 뒤 같은 `sessionId`로 이으면 `STARTED`가 다시 온다.
-
-## 위반 유형
-
-유형 6종은 팀 ADR-0003, 영문 이름은 팀의 앱 간 연동 계약 초안(팀 PR #83, 2026-12-22 확인)을 따른다. 둘 다 아직 제안이라 바뀔 수 있다. 심각도는 팀 기획안 3.3을 따른다. 기준마다의 유형과 심각도는 [criteria.json](../../ai-engine/app/data/criteria.json)의 `violation_type`과 `severity`에 있다.
+값은 [criteria.json](../../ai-engine/app/data/criteria.json)에 있다. 유형 6종은 팀 ADR-0003, 심각도는 팀 기획안 3.3을 따른다.
 
 | 엔진의 기준 | `violationType` | `severity` |
 |---|---|---|
 | C01 질병 치료, C02 신체 기능, C03 기능성 오인, C04 의료 시술, C05 원료 오인 | `MEDICAL_MISCONCEPTION` | `HIGH` |
 | C06 전문가 추천, C07 최상급 | `UNSUPPORTED_SUPERLATIVE` | `MEDIUM` |
 
-**아래 네 유형은 판정하지 않는다.** 맞는 기준이 없어 이벤트에 나오지 않는다. 결과가 `CLEAR`여도 이 네 가지는 확인하지 않은 것이다.
+**근거 조항은 법률 검토를 받지 않았다.** 2026-12-23에 [국가법령정보센터](https://www.law.go.kr/법령/화장품법)에서 화장품법(법률 제21709호, 시행 2026-11-27) 제2조·제13조와 시행규칙(총리령 제2176호) 제22조·별표 5의 본문을 읽고 개발자가 맞춘 것이다.
+
+| 기준 | `lawRef` | 본문에서 맞춘 말 | `alternative` |
+|---|---|---|---|
+| C01 | 화장품법 제13조 제1항 제1호 | 의약품으로 잘못 인식할 우려. 약사법 제2조 제4호 나목: 질병의 진단·치료·경감·예방 | 피부 건강을 유지하기 위해 바르는 화장품입니다 |
+| C02 | 화장품법 제13조 제1항 제1호 | 의약품으로 잘못 인식할 우려. 약사법 제2조 제4호 다목: 구조와 기능에 약리학적 영향 | 피부를 가꾸기 위해 바르는 화장품입니다 |
+| C03 | 화장품법 제13조 제1항 제2호 | 기능성화장품이 아닌 것을 기능성화장품으로 잘못 인식할 우려 | 기능성화장품인지는 제품 표시를 확인해 주세요 |
+| C04 | (비어 있음) | **확인하지 못했다.** 의료기기·시술을 적은 호가 없고, 약사법의 의약품은 기구·기계·장치를 뺀다 | 피부에 바르는 화장품입니다 |
+| C05 | 화장품법 제13조 제1항 제5호 | 사실과 다르게 소비자를 속이거나 잘못 인식하도록 할 우려 | 들어 있는 원료는 제품의 전성분 표시를 확인해 주세요 |
+| C06 | 화장품법 제13조 제2항, 시행규칙 별표 5 제2호 다목 | 의사·약사 등 전문가의 지정·공인·추천을 내세우는 광고 | 제품 정보는 상세 페이지의 표시를 확인해 주세요 |
+| C07 | 화장품법 제13조 제2항, 시행규칙 별표 5 제2호 사목 | 배타성을 띤 "최고"·"최상" 같은 절대적 표현 | 저희가 자신 있게 소개하는 제품입니다 |
+
+제13조 제1항은 2026-05-26에 개정됐다. 제3호는 삭제됐고, 제4호는 인공지능으로 만든 가상 전문가 광고이며, "그 밖의 소비자 오인"은 제5호다.
+
+**아래 네 유형은 판정하지 않는다.** 맞는 기준이 없어 이벤트에 나오지 않는다.
 
 | 판정하지 않는 유형 | `violationType` |
 |---|---|
@@ -143,54 +124,47 @@ AI 엔진이 방송 발언을 판정한 결과를 백엔드로 보내는 형식(
 | 욕설·비방 | `PROFANITY_SLANDER` |
 | 거래 조건 누락 | `CONDITION_OMITTED` |
 
-- C06(전문가 추천·공인)은 6종에 꼭 맞는 자리가 없어 임시로 넣었다. 팀에 물을 것이다.
-- C03(기능성 오인)은 상품 정보를 대조할 수 있게 되면 `SPEC_MISMATCH`로 옮길 수 있다.
-
-## T18 후보와 다른 점
-
-T18 후보는 팀 저장소의 T18 안건(2026-12-22 확인)이다.
-
-| 항목 | T18 후보 | v0 제안 | 이유 |
-|---|---|---|---|
-| 전송 | Redis Streams `stream:analysis:results`, 소비자 그룹, `MAXLEN` | 같음. 길이 약 10,000 | - |
-| `eventId`, `broadcastId`, `productId`, `spokenAt`, `reason`, `alternative` | 있음 | 이름이 같음 | - |
-| `violationType`, `severity` | 이벤트에 하나씩 | `violations` 목록 안으로 옮김 | 한 발언이 두 유형에 걸릴 수 있다 |
-| `violations`의 나머지 필드 | 없음 | `criterionId`, `criterionName`, `source`, `matchedWords` 추가 | 왜 걸렸는지 화면에 보여 주기 위해 |
-| `schemaVersion` | 없음 | 추가 | 형식이 바뀐 것을 알기 위해 |
-| `sessionId`, `utteranceId`, `lineIds` | 없음 | 추가 | 다시 연결한 방송과, 같은 발언의 두 결과를 묶기 위해 |
-| `spokenEndAt`, `judgedAt` | 없음 | 추가 | 지연을 재기 위해 |
-| `transcript` | 없음 | 추가 | 백엔드가 자막을 받을 다른 길이 없다 |
-| `stage`, `verdict` | 없음 | 추가 | 규칙과 LLM을 나눠 보내고, 문제없음과 판정 못 함을 구별하기 위해 |
-| `ruleVersion` | 없음 | 추가 | 어느 규칙으로 판정했는지 남기기 위해 |
-| `classifier` | 없음 | 추가 | 분류기 없이 판정했음을 알리기 위해 |
-| `ENGINE_STATUS` | 없음 | 추가 | 경고가 없는 것과 판정이 멈춘 것을 구별하기 위해 |
+C06(전문가 추천·공인)은 6종에 꼭 맞는 자리가 없어 임시로 넣었다.
 
 ## 백엔드 → 엔진: 소개 중인 상품
 
-방송에서 소개하는 상품이 바뀔 때마다 백엔드가 Redis 키 `analysis:broadcast:{broadcastId}:product`에 아래 JSON 문자열을 넣는다.
+계약 2장의 키 `broadcast:{broadcastId}:product-context`를 0.2초마다 읽는다. 스냅샷에서 쓰는 것은 `productId`, `functionalStatus`, `updatedAt`뿐이고 나머지는 무시한다.
 
-```json
-{"productId": "product-1", "changedAt": "2027-01-05T11:00:10.000Z"}
-```
-
-엔진은 `changedAt`을 보고 **발언한 시각의 상품**을 붙인다. 키가 없으면 `productId`는 `null`이고 판정은 계속한다. 엔진은 키를 0.2초마다 읽는다. 값은 UTF-8 글자 그대로 넣는다(Spring이면 `StringRedisTemplate`). 형식이 틀린 값이면 앞의 상품을 그대로 쓴다. `productId`를 `null`로 넣으면 소개 중인 상품이 없다는 뜻이다. v0는 상품 정보와 발언을 대조하지 않는다.
+- `updatedAt`을 보고 **발언한 때의 상품**을 붙인다. 앞 상품의 `updatedAt`보다 늦지 않으면(상품을 바꾼 때가 아니라 정보를 고친 때이면) 엔진이 새 값을 본 때부터로 친다.
+- 키가 없으면 `productId`는 `null`이고 판정은 계속한다. 내부 API `GET /internal/broadcasts/{broadcastId}/product-context`는 부르지 않는다(MVP 뒤).
+- 값은 UTF-8 글자 그대로 넣는다(Spring이면 `StringRedisTemplate`). 형식이 틀리면 앞의 `productId`를 쓰고 기능성 여부는 모르는 것으로 친다.
+- 상품 정보와 발언을 대조하지 않는다.
 
 ## 브라우저 → 엔진: 음성
 
 WebSocket `/stt-ws`. 소리는 16kHz, 16비트(리틀 엔디언), 단일 채널이다.
 
-1. 첫 메시지는 JSON이다. `capturedAt`은 첫 소리의 UTC 시각이다.
+1. 첫 메시지는 JSON이다. 연결한 뒤 5초 안에 보낸다. `sessionId`는 백엔드의 `broadcastSessionId`, `capturedAt`은 첫 소리의 UTC 시각, `token`은 [티켓](#연결-허가-1회용-티켓)이다.
 
    ```json
-   {"broadcastId": "broadcast-1", "sessionId": "session-1", "capturedAt": "2027-01-05T11:00:00.000Z", "token": "<허가값>"}
+   {"broadcastId": "42", "sessionId": "sess-42-01", "capturedAt": "2027-01-05T11:00:00.000Z", "token": "<티켓>"}
    ```
 
 2. 그 뒤로 100ms마다 이진 메시지 하나를 보낸다: 순번 4바이트(부호 없는 정수, 빅 엔디언, 0부터) + 소리 3,200바이트.
-3. 끝나면 `{"type": "end"}`를 보낸다.
+3. 끝나면 `{"type": "end"}`를 보낸다. 보내지 않고 끊으면 엔진은 5분 뒤에 끝난 것으로 본다.
 
-토큰이나 형식이 틀리면 엔진이 코드 1008로 연결을 닫는다. 첫 메시지는 연결한 뒤 5초 안에 보낸다.
+형식이 틀리거나 티켓을 확인하지 못하면 엔진이 코드 1008로 연결을 닫는다. 까닭은 로그에만 적는다.
 
 소리의 위치는 받은 양이 아니라 **순번 × 0.1초**로 센다. 발언 시각은 `capturedAt`에 이 위치를 더한 값이다.
+
+### 연결 허가: 1회용 티켓
+
+백엔드가 방송 진행자를 확인한 뒤 짐작할 수 없는 티켓을 만들어 Redis에 60초 동안 넣는다.
+
+```text
+키  stt-ticket:{ticket}
+값  {"broadcastId": "42", "broadcastSessionId": "sess-42-01"}
+```
+
+- 엔진은 읽으면서 동시에 지운다(`GETDEL`, Redis 6.2 이상). 같은 티켓으로 동시에 연결해도 하나만 된다.
+- 티켓이 없거나, 만료됐거나, 이미 썼거나, 값이 첫 메시지의 `broadcastId`·`sessionId`와 다르거나, Redis를 읽지 못하면 거절한다. 다른 방송의 티켓으로 거절돼도 그 티켓은 쓴 것이 된다.
+- **다시 연결할 때마다 새 티켓이 필요하다.** 티켓은 256글자까지이고 로그에 남기지 않는다.
+- 만료는 Redis의 유효 시간이 맡는다. 백엔드가 유효 시간을 빼먹으면 쓰일 때까지 남는다.
 
 ### 다시 연결할 때
 
@@ -200,10 +174,18 @@ WebSocket `/stt-ws`. 소리는 16kHz, 16비트(리틀 엔디언), 단일 채널�
 - 끊긴 동안에도 순번은 시간만큼 늘린다. 5초 끊겼으면 50을 건너뛴다.
 - 지나간 소리를 다시 보내지 않는다.
 
-지키지 않으면 발언 번호가 앞의 것과 겹쳐, 새 결과가 이미 받은 것으로 버려질 수 있다. 새 방송에는 새 `sessionId`를 쓴다.
+지키지 않으면 발언 번호가 앞의 것과 겹쳐, 새 결과가 이미 받은 것으로 버려질 수 있다. 새 방송에는 새 `sessionId`를 쓴다. `{"type": "end"}`를 보낸 직후 몇 초 동안 같은 `sessionId`로 이으면 거절된다.
 
-**`token`은 개발용이다.** v0는 엔진의 환경변수로 정한 값 하나와 비교한다. 브라우저에 공통 비밀번호를 둘 수 없으므로, 배포 전에 백엔드가 방송마다 발급하는 방식으로 바꿔야 한다.
+## 팀에 아직 확인하지 않은 것
+
+아래는 우리 제안대로 만들었고 답이 다르면 고친다.
+
+1. 티켓의 키와 값, 60초, 다시 연결할 때 새 티켓
+2. 음성의 첫 메시지와 순번 형식
+3. 캡처 시각을 조각마다 넣지 않고 `capturedAt`과 순번으로 계산하는 것
+4. `productId`를 모를 때 `null`, `utteranceId`의 형식
+5. "문제없음", "판정 못 함", 엔진 상태를 알릴 값(지금은 보내지 않는다)
 
 ## 형식을 바꿀 때
 
-[ai-engine/app/events.py](../../ai-engine/app/events.py)를 고치고 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든 뒤 이 문서와 예시를 맞춘다. 넷이 어긋나면 `ai-engine/tests/test_engine.py`가 실패한다. 발언 시각의 앞뒤, `gap`의 앞뒤, `eventId`의 구성, `lineIds`의 순서와 첫 값은 스키마로 표현할 수 없어 엔진만 확인한다.
+[ai-engine/app/events.py](../../ai-engine/app/events.py)를 고치고 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든 뒤 이 문서와 예시를 맞춘다. 넷이 어긋나면 `ai-engine/tests/test_engine.py`가 실패한다. 구간의 앞뒤와 `eventId`를 만드는 방법은 스키마로 표현할 수 없어 엔진만 확인한다.

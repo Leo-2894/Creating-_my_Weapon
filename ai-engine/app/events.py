@@ -1,4 +1,4 @@
-"""AI 엔진 → 백엔드 이벤트 형식 v0(LC-45, 팀 합의 전 제안).
+"""AI 엔진 → 백엔드 이벤트 형식(LC-53): 팀의 앱 간 연동 계약 v0(팀 PR #83).
 
 형식이 바뀌면 이 파일을 고치고 스키마를 다시 만든다:
 
@@ -10,17 +10,19 @@
 import datetime as dt
 import hashlib
 import json
-import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 STREAM, MAXLEN = "stream:analysis:results", 10_000
 SCHEMAS = Path(__file__).resolve().parents[2] / "docs/api/ai-engine-v0"
-UNJUDGED_REASONS = ("시간 초과", "오류", "한도")
+SEVERITY = ("LOW", "MEDIUM", "HIGH")  # 높은 것이 뒤
+# eventId를 만드는 고정값. 바꾸면 이미 보낸 이벤트와 같은 것인지 알 수 없게 된다
+NAMESPACE = uuid.UUID("6f1b0c52-2c1e-5d0a-9a55-6d1f3f0f4283")
 
 
 def utc(t: dt.datetime) -> str:
@@ -41,196 +43,108 @@ Time = Annotated[
     Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$"),
     AfterValidator(_real_time),
 ]
-UtteranceId = Annotated[int, Field(ge=0)]
-State = Literal["OK", "UNAVAILABLE"]
-ClassifierState = Literal["NOT_CONNECTED", "OK", "UNAVAILABLE"]
-
-
-def when(
-    field: str, value: str, then: dict[str, Any], other: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """스키마의 조건: field가 value면 then, 아니면 other를 지켜야 한다.
-
-    아래 validator의 조건과 같아야 하며 테스트가 둘을 견준다.
-    """
-    rule = {"if": {"properties": {field: {"const": value}}}, "then": {"properties": then}}
-    return rule | ({"else": {"properties": other}} if other else {})
-
-
-def _words(**k: int) -> dict[str, Any]:
-    return {"items": {"properties": {"matchedWords": k}}}
-
-
-def _components(**k: str) -> dict[str, Any]:
-    return {"components": {"properties": {n: {"const": v} for n, v in k.items()}}}
+ViolationType = Literal[
+    "MEDICAL_MISCONCEPTION",
+    "EXPERIENCE_CLAIM",
+    "UNSUPPORTED_SUPERLATIVE",
+    "SPEC_MISMATCH",
+    "PROFANITY_SLANDER",
+    "CONDITION_OMITTED",
+]
+GapReason = Literal["AUDIO_LOST", "STT_DISCONNECTED"]
 
 
 class Model(BaseModel):
-    # 기본값이 있는 필드도 늘 보내므로 스키마에서 필수로 적는다
     model_config = ConfigDict(
-        extra="forbid",
-        strict=True,
-        json_schema_serialization_defaults_required=True,
-        field_title_generator=lambda name, _: name,
+        extra="forbid", strict=True, field_title_generator=lambda name, _: name
     )
-
-
-class Violation(Model):
-    violationType: Literal[
-        "MEDICAL_MISCONCEPTION",
-        "EXPERIENCE_CLAIM",
-        "UNSUPPORTED_SUPERLATIVE",
-        "SPEC_MISMATCH",
-        "PROFANITY_SLANDER",
-        "CONDITION_OMITTED",
-    ]
-    severity: Literal["HIGH", "MEDIUM"]
-    criterionId: Text
-    criterionName: Text
-    source: list[Text]
-    matchedWords: list[Text]
-
-
-class Classifier(Model):
-    status: ClassifierState = "NOT_CONNECTED"
-    score: Annotated[float, Field(ge=0, le=1)] | None = None
 
 
 class Judgment(Model):
-    TYPE: ClassVar = "JUDGMENT"
-    model_config = ConfigDict(
-        json_schema_extra={
-            "allOf": [
-                when(
-                    "verdict",
-                    "VIOLATION_CANDIDATE",
-                    {"violations": {"minItems": 1}},
-                    {"violations": {"maxItems": 0}},
-                ),
-                when(
-                    "verdict",
-                    "UNJUDGED",
-                    {"stage": {"const": "LLM"}, "reason": {"enum": list(UNJUDGED_REASONS)}},
-                ),
-                when(
-                    "stage",
-                    "RULE",
-                    {
-                        "verdict": {"const": "VIOLATION_CANDIDATE"},
-                        "violations": _words(minItems=1),
-                        "lineIds": {"maxItems": 1},
-                    },
-                    {"violations": _words(maxItems=0)},
-                ),
-                when(
-                    "stage",
-                    "CLASSIFIER",
-                    {
-                        "verdict": {"const": "CLEAR"},
-                        "classifier": {"properties": {"score": {"type": "number"}}},
-                    },
-                ),
-                {
-                    "properties": {
-                        "classifier": when("status", "OK", {}, {"score": {"type": "null"}})
-                    }
-                },
-            ]
-        }
-    )
+    """STT_JUDGMENT_RESULT의 payload."""
 
-    schemaVersion: Literal["0"] = "0"
-    eventId: Text
-    broadcastId: Text
-    sessionId: Text
-    productId: Text | None
-    utteranceId: UtteranceId
-    lineIds: Annotated[list[UtteranceId], Field(min_length=1)]
+    broadcastSessionId: Text
+    utteranceId: Annotated[str, Field(pattern=r"^utt-.+-[0-9]+$")]
+    productId: int | None
     spokenAt: Time
-    spokenEndAt: Time
-    transcript: Text
-    stage: Literal["RULE", "CLASSIFIER", "LLM"]
-    verdict: Literal["VIOLATION_CANDIDATE", "CLEAR", "UNJUDGED"]
-    violations: list[Violation]
-    reason: str
-    alternative: None = None
-    ruleVersion: Text
-    classifier: Classifier = Classifier()
     judgedAt: Time
+    stage: Literal["RULE", "CLASSIFIER", "LLM_RAG"]
+    ruleVersion: Text
+    criterionIds: Annotated[list[Text], Field(min_length=1)]
+    violationTypes: Annotated[list[ViolationType], Field(min_length=1)]
+    severity: Literal["LOW", "MEDIUM", "HIGH"]
+    reviewRequired: bool
+    utteranceText: Text
+    reason: str
+    lawRef: str
+    alternative: str
+
+
+class AnalysisGap(Model):
+    """ANALYSIS_GAP의 payload."""
+
+    broadcastSessionId: Text
+    gapStartedAt: Time
+    gapEndedAt: Time
+    reason: GapReason
 
     @model_validator(mode="after")
     def _check(self) -> Self:
-        found, c = self.verdict == "VIOLATION_CANDIDATE", self.classifier
-        ok = {
-            "eventId": self.eventId == judgment_id(self.sessionId, self.utteranceId, self.stage),
-            "lineIds": self.lineIds == sorted(set(self.lineIds))
-            and self.lineIds[0] == self.utteranceId
-            and (self.stage != "RULE" or len(self.lineIds) == 1),
-            "발언 시각": self.spokenAt <= self.spokenEndAt,
-            "violations": found == bool(self.violations),
-            "matchedWords": all(
-                bool(v.matchedWords) == (self.stage == "RULE") for v in self.violations
-            ),
-            "UNJUDGED": self.verdict != "UNJUDGED"
-            or self.stage == "LLM"
-            and self.reason in UNJUDGED_REASONS,
-            "RULE": self.stage != "RULE" or found,
-            "CLASSIFIER": self.stage != "CLASSIFIER"
-            or self.verdict == "CLEAR"
-            and c.score is not None,
-            "classifier": c.score is None or c.status == "OK",
-        }
-        if bad := [k for k, v in ok.items() if not v]:
-            raise ValueError(f"맞지 않는 값: {', '.join(bad)}")
+        if self.gapEndedAt <= self.gapStartedAt:
+            raise ValueError("구간의 끝이 시작보다 늦지 않다")
         return self
 
 
-class Components(Model):
-    stt: State
-    llm: State
-    classifier: ClassifierState = "NOT_CONNECTED"
+class Envelope(Model):
+    """Redis Streams 항목 하나. 다섯 필드가 모두 문자열이다."""
 
-
-class Gap(Model):
-    startAt: Time
-    endAt: Time | None
-
-
-class EngineStatus(Model):
-    TYPE: ClassVar = "ENGINE_STATUS"
-    model_config = ConfigDict(
-        json_schema_extra={
-            "allOf": [
-                when("mode", "RULE_LLM", _components(stt="OK", llm="OK")),
-                when("mode", "RULE_ONLY", _components(stt="OK", llm="UNAVAILABLE")),
-                when("mode", "NOT_ANALYZING", _components(stt="UNAVAILABLE")),
-            ]
-        }
-    )
-
-    schemaVersion: Literal["0"] = "0"
-    eventId: Text
+    eventId: Annotated[
+        str, Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    ]
+    eventType: Literal["STT_JUDGMENT_RESULT", "ANALYSIS_GAP"]
     broadcastId: Text
-    sessionId: Text
-    phase: Literal["STARTED", "CHANGED", "ENDED"]
-    mode: Literal["RULE_LLM", "RULE_ONLY", "NOT_ANALYZING"]
-    components: Components
-    gap: Gap | None
-    occurredAt: Time
-
-    @model_validator(mode="after")
-    def _check(self) -> Self:
-        if not re.fullmatch(re.escape(self.sessionId) + ":STATUS:[0-9a-f]{32}", self.eventId):
-            raise ValueError("eventId가 sessionId와 맞지 않는다")
-        if self.mode != mode(self.components.stt, self.components.llm):
-            raise ValueError("mode와 components가 맞지 않는다")
-        if self.gap and self.gap.endAt and self.gap.endAt < self.gap.startAt:
-            raise ValueError("gap의 끝이 시작보다 빠르다")
-        return self
+    timestamp: Time
+    payload: Text
 
 
-def utterance_id(start_s: float, last: int | None) -> int:
-    """발언 번호: 방송의 첫 소리부터 발언 시작까지의 밀리초. last는 같은 연결의 앞 번호다.
+@dataclass(frozen=True)
+class Event:
+    """보낼 이벤트. 다시 보내도 eventId와 payload는 그대로다."""
+
+    id: str
+    type: str
+    broadcast: str
+    payload: str
+
+
+def event_id(*parts: str) -> str:
+    """같은 값으로 만들면 늘 같은 UUID다. 서버가 다시 켜져도 백엔드가 중복을 거를 수 있다."""
+    return str(uuid.uuid5(NAMESPACE, json.dumps(parts)))
+
+
+def judgment_event(broadcast: str, p: Judgment) -> Event:
+    made = event_id(broadcast, p.broadcastSessionId, p.utteranceId, p.stage)
+    return Event(made, "STT_JUDGMENT_RESULT", broadcast, p.model_dump_json())
+
+
+def gap_event(broadcast: str, p: AnalysisGap) -> Event:
+    made = event_id(broadcast, p.broadcastSessionId, "ANALYSIS_GAP", p.gapStartedAt, p.reason)
+    return Event(made, "ANALYSIS_GAP", broadcast, p.model_dump_json())
+
+
+def entry(event: Event) -> dict[str, str]:
+    """XADD의 필드. timestamp는 보내는 지금이다."""
+    return Envelope(
+        eventId=event.id,
+        eventType=event.type,
+        broadcastId=event.broadcast,
+        timestamp=utc(dt.datetime.now(dt.UTC)),
+        payload=event.payload,
+    ).model_dump()
+
+
+def position_ms(start_s: float, last: int | None) -> int:
+    """발언 번호의 숫자: 방송의 첫 소리부터 발언 시작까지의 밀리초. last는 같은 연결의 앞 번호다.
 
     서버가 다시 켜져도 소리의 위치는 앞서므로 번호가 겹치지 않는다. 1ms보다 작은 값은 버린다:
     올리면 끊기기 직전의 발언이 다시 이은 뒤 첫 발언과 같은 번호가 될 수 있다.
@@ -239,64 +153,37 @@ def utterance_id(start_s: float, last: int | None) -> int:
     return ms if last is None else max(ms, last + 1)
 
 
-def judgment_id(session: str, utterance: int, stage: str) -> str:
-    """다시 만들어도 같은 값이라 백엔드가 중복을 거를 수 있다."""
-    return f"{session}:{utterance}:{stage}"
-
-
-def status_id(session: str) -> str:
-    """이벤트를 만들 때 한 번만 부른다. 다시 보낼 때는 만들어 둔 이벤트를 그대로 보내 값이 같다.
-
-    임의의 값이라 서버가 다시 켜지거나 시계가 뒤로 가도 앞의 것과 겹치지 않는다.
-    """
-    return f"{session}:STATUS:{uuid.uuid4().hex}"
-
-
-def mode(stt: str, llm: str) -> str:
-    return "NOT_ANALYZING" if stt != "OK" else "RULE_LLM" if llm == "OK" else "RULE_ONLY"
-
-
-def rule_version(doc: dict[str, Any]) -> str:
-    """criteria.json의 기준 목록이 바뀌면 달라지는 값."""
+def rule_version(*docs: object) -> str:
+    """기준 목록이나 부정·인용 말 목록이 바뀌면 달라지는 값."""
     return hashlib.sha256(
-        json.dumps(doc["criteria"], ensure_ascii=False, sort_keys=True).encode()
+        json.dumps(docs, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()[:12]
 
 
-def violations(doc: dict[str, Any], hits: Iterable[tuple[str, str | None]]) -> list[Violation]:
-    """[(기준 ID, 걸린 단어 또는 None)] → 기준마다 하나.
+def findings(criteria: list[dict[str, Any]], ids: Collection[str]) -> dict[str, Any]:
+    """걸린 기준 → 이벤트에 적을 값. 기준이 여러 개면 심각도는 가장 높은 것이다.
 
-    규칙은 judge.rule_hits의 결과를 그대로, LLM은 단어를 None으로 넣는다.
+    근거 조항과 대신 쓸 표현은 겹치지 않게 모두 잇는다. 확인하지 못해 비워 둔 조항은 뺀다.
     """
-    words: dict[str, list[str]] = {}
-    for cid, word in hits:
-        words.setdefault(cid, []).extend([word] if word else [])
-    return [
-        Violation(
-            violationType=c["violation_type"],
-            severity=c["severity"],
-            criterionId=c["id"],
-            criterionName=c["name"],
-            source=[doc["sources"][s]["title"] for s in c["source"]],
-            matchedWords=words[c["id"]],
-        )
-        for c in doc["criteria"]
-        if c["id"] in words
-    ]
-
-
-def entry(event: Judgment | EngineStatus) -> dict[str, str]:
-    """Redis Streams 항목 하나(XADD의 필드)."""
-    return {"type": event.TYPE, "payload": event.model_dump_json()}
+    got = [c for c in criteria if c["id"] in ids]
+    return {
+        "criterionIds": [c["id"] for c in got],
+        "violationTypes": list(dict.fromkeys(c["violation_type"] for c in got)),
+        "severity": max((c["severity"] for c in got), key=SEVERITY.index),
+        "lawRef": " / ".join(dict.fromkeys(c["law_ref"] for c in got if c["law_ref"])),
+        "alternative": " / ".join(dict.fromkeys(c["alternative"] for c in got)),
+    }
 
 
 def schemas() -> dict[str, str]:
     """파일 이름 → 스키마 글."""
     out = {}
-    for name, model in (("judgment", Judgment), ("engine-status", EngineStatus)):
-        s = {"$schema": "https://json-schema.org/draft/2020-12/schema"} | model.model_json_schema(
-            mode="serialization"
-        )
+    for name, model in (
+        ("envelope", Envelope),
+        ("stt-judgment-result", Judgment),
+        ("analysis-gap", AnalysisGap),
+    ):
+        s = {"$schema": "https://json-schema.org/draft/2020-12/schema"} | model.model_json_schema()
         out[f"{name}.schema.json"] = json.dumps(s, ensure_ascii=False, indent=2) + "\n"
     return out
 
