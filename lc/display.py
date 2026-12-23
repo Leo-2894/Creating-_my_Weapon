@@ -6,6 +6,11 @@ NONE, UNKNOWN = "아직 없음", "확인 불가"
 UNASKED = {"상한 초과": "한 번 재생의 AI 호출 한도에 닿아", "정지 취소": "묻기 전에 정지해서", "AI 꺼짐": "AI 판정이 꺼져 있어"}
 
 
+def clean(text):
+    """짝 없는 유니코드 조각은 파일에도 화면에도 보낼 수 없다: '?'로 바꿔 줄이나 카드가 빠지지 않게 한다(엔진과 같다)."""
+    return text.encode("utf-8", "replace").decode()
+
+
 def number(v):
     return isinstance(v, (int, float)) and v == v and abs(v) != float("inf")
 
@@ -174,15 +179,35 @@ def model_notice(m, mock):
     return "쓰면 자막이 이 PC 밖(Ollama Cloud)으로 나갑니다" if m["place"] == "외부 전송" else "이 PC 안에서 답합니다. 자막이 밖으로 나가지 않습니다"
 
 
+def text_notice(n, m, mock):
+    """문장 시험에서 "AI에도 묻기"를 켜면 생기는 일. 누르기 전에 보인다."""
+    if mock:
+        return f"켜면 모의 AI가 {n}번 답합니다. 외부로 보내지 않습니다"
+    if m["place"] == "외부 전송":
+        return f"켜면 문장 {n}개가 이 PC 밖(Ollama Cloud)으로 나갑니다. {model_option(m)}에 {n}번 묻습니다"
+    return f"켜면 이 PC 안의 {model_option(m)}에 {n}번 묻습니다. 문장이 밖으로 나가지 않습니다"
+
+
+def claims_text(scores, flagged, claim_types, names):
+    """분류기의 답: 걸린 유형과 점수, 그 유형에 맞는 기준. 걸린 것이 없으면 가장 높은 점수를 적는다."""
+    def about(claim):
+        ids = [i for i, claims in claim_types.items() if claim in claims]
+        return "모든 상품군에 쓰는 유형" if claim == packs.INSULT else criteria_text(ids, names) or "해당 기준 없음"
+
+    if flagged:
+        return ", ".join(f"{c} {scores[c]:.2f} → {about(c)}" for c in flagged)
+    top = max(scores, key=scores.get)
+    return f"안 걸림 · 가장 높은 점수 {top} {scores[top]:.2f}"
+
+
 def classifier_text(c):
     """Warner.classifier_stats() → 화면 글자."""
     if not c or not c["on"]:
         return "꺼짐"
-    share = "" if c["to_ai_ratio"] is None else f" ({c['to_ai_ratio'] * 100:.0f}%)"
-    failed = f" · 분류기 실패 {c['failed']}개(AI로 넘김)" if c["failed"] else ""
+    failed = f" · 분류기 실패 {c['failed']}개" if c["failed"] else ""
     ms = c["time_ms"]["p50"]
     took = "" if ms is None else f" · 한 번 처리 보통 {ms:g}밀리초"
-    return f"{c['label']} · 발언 {c['lines']}개 중 AI로 {c['to_ai']}개{share} · 분류기 통과 {c['skipped']}개{failed}{took}"
+    return f"비교 · {c['label']} · 발언 {c['lines']}개 가운데 {c['flagged']}개 걸림{failed} · 의견이 다른 발언 {c['differs']}개{took}"
 
 
 def fix_text(f):

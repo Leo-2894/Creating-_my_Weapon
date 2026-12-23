@@ -25,26 +25,26 @@ from urllib.parse import parse_qs, urlparse
 from app import judge, transcribe, usage
 from app.model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
 from app.units import Units
-from . import aws, context, correct, display, edit, export, models, packs, qa, stt
+from . import aws, classifier, context, correct, display, edit, export, models, packs, qa, stt, text_test, versus
 from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
-from .classifier import MockClassifier
-from .runner import UNKNOWN, load, percentile
+from .runner import UNKNOWN
 
 HOST = "127.0.0.1"
 SR = stt.SR
 PAGE = Path(__file__).with_name("live_page.html")
 EDIT_JS = Path(__file__).with_name("edit.js")
 RULE, AI, AI_GAP, AI_CAP, AI_PASS, AI_STOP = "규칙", "AI", "AI 공백", "상한 초과", "AI 통과", "정지 취소"
-AI_SKIP = "분류기 통과"  # 의심 점수가 기준보다 낮아 AI에 묻지 않은 줄
 AI_OFF = "AI 꺼짐"
 # 카드 상태(LC-50)
 CHECKING, SUSPECT, CLEARED, UNJUDGED = "확인 중", "위반 의심", "해제", "판정 못 함"
 STATES = {RULE: CHECKING, AI: SUSPECT, AI_PASS: CLEARED, AI_GAP: UNJUDGED, AI_CAP: UNJUDGED, AI_STOP: UNJUDGED, AI_OFF: UNJUDGED}
+LLM_SAID = {AI: versus.BAD, AI_PASS: versus.GOOD}  # 비교 표의 LLM 칸. 나머지는 판정 못 함
+MODES = {"off": "끄기", "compare": "비교"}  # 분류기 모드
 QUIET_S = 3.0  # 이만큼 음성이 오지 않으면 이어질 줄이 없다고 본다(엔진의 broadcast.QUIET_S와 같다. 그 파일은 pydantic이 필요해 가져오지 않는다)
 WARN_FIELDS = ["mode", "warn_id", "kind", "line_id", "line_end_s", "criterion_ids", "shown_clock_s", "latency_ms",
                "card_id", "card_state"]
 AI_FIELDS = ["mode", "line_id", "line_end_s", "status", "call_status", "detail", "queued_at_s", "done_at_s", "queue_wait_ms",
-             "judge_rtt_ms", "criterion_ids", "prompt_tokens", "completion_tokens", "line_ids", "stt_ms", "wait_ms", "ai_ms"]
+             "judge_rtt_ms", "criterion_ids", "prompt_tokens", "completion_tokens", "line_ids", "stt_ms", "wait_ms", "ai_ms", "cls_result", "cls_claims", "cls_name"]
 FIX_FIELDS = ["mode", "line_id", "try_id", "method", "status", "reason", "chars", "fix_ms", "ai_rtt_ms", "prompt_tokens", "completion_tokens"]
 LINE_FIELDS = ["mode", "idx", "start_s", "end_s", "chars", "confirmed_at_s", "played_end_clock_s", "shown_clock_s", "latency_ms"]
 MAX_CHUNK_BYTES = 2 * SR * 10  # 10초 분량. 0.5초 조각이 기본이다
@@ -63,11 +63,6 @@ def line_latency(marks, pos, shown_clock):
     """말 끝(재생 시각) → 화면 표시(재생 시계) 지연(초). 모르는 위치면 None."""
     p = played_at(marks, pos)
     return None if p is None else shown_clock - p
-
-
-def clean(text):
-    """짝 없는 유니코드 조각은 파일에도 화면에도 보낼 수 없다: '?'로 바꿔 줄이나 카드가 빠지지 않게 한다(엔진과 같다)."""
-    return text.encode("utf-8", "replace").decode()
 
 
 class MockLiveEngine:
@@ -147,9 +142,11 @@ class Warner:
     동시 판정 수는 executor의 스레드 수(parallel)다. lock은 경고 번호, 카드, 호출 수, 대기 수를 지킨다."""
 
     def __init__(self, session, criteria, client, on=False, max_calls=300, time_limit=5.0, executor=None,
-                 classifier=None, threshold=0.5, parallel=1):
+                 classifier=None, parallel=1):
         self.s, self.criteria, self.client = session, criteria, client
-        self.classifier, self.threshold, self.scored = classifier, threshold, []  # scored: (걸린 밀리초, 결과)
+        # 비교 모드(LC-58): 분류기의 답은 옆에 적기만 한다. 따로 도는 스레드 하나가 물어 자막, 규칙 경고, AI 판정이 기다리지 않는다
+        self.classifier, self.compared, self.cls_ms = classifier, {}, []  # compared: 카드 번호 → (줄 번호들, versus.row)
+        self.cls_pool = ThreadPoolExecutor(1) if classifier else None
         self.names = {c["id"]: c["name"] for c in criteria}
         self.on, self.max_calls, self.time_limit = on, max_calls, time_limit
         self.executor, self.parallel = executor or SyncExecutor(), parallel
@@ -200,8 +197,9 @@ class Warner:
 
     def _send(self, unit):
         """닫힌 묶음을 AI에 맡긴다. 묻지 않으면 그 자리에서 결론을 낸다."""
-        ruled = any(x.ids for x in unit)
-        if not self.on:
+        ruled, on = any(x.ids for x in unit), self.on
+        self._compare(unit, on)
+        if not on:
             if ruled:
                 self._warn(AI_OFF, unit)
             return
@@ -210,8 +208,6 @@ class Warner:
                "prompt_tokens": UNKNOWN, "completion_tokens": UNKNOWN, "line_ids": "|".join(str(x.id) for x in unit),
                "stt_ms": round((done - end) * 1000, 1), "wait_ms": round((now - done) * 1000, 1)}
         self.ai_rows.append(row)
-        if self.classifier and self._skipped(" ".join(x.text for x in unit), row, ruled):
-            return
         with self.lock:
             capped = self.calls >= self.max_calls
             if not capped:
@@ -236,33 +232,45 @@ class Warner:
             row.update(status=status, call_status=call_status, detail=detail, criterion_ids="|".join(ids), done_at_s=round(now, 3),
                        ai_ms=round((now - row["queued_at_s"]) * 1000, 1))
             self.failing = "" if status in (AI, AI_PASS) else self.failing if status == AI_STOP else detail
+            self._versus(unit[0].id, llm=LLM_SAID.get(status, versus.UNJUDGED), llm_ids=list(ids),
+                         llm_why=explanation or (display.gap_reason(detail) if status == AI_GAP else "" if status in LLM_SAID else export.AI_RESULTS[status]))
             if status != AI_PASS or any(x.ids for x in unit):
                 self._warn(status, unit, ids=ids, **({"explanation": explanation} if explanation else {}),
                            **({"reason": detail} if status == AI_GAP else {}))
 
-    def _skipped(self, text, row, ruled):
-        """의심 점수가 기준보다 낮으면 True. 규칙이 걸린 발언, 분류기가 실패하거나 0~1이 아닌 값을 낸 발언은 AI로 넘긴다(엔진과 같다).
-        shortcut: 자막 작업 스레드에서 바로 잰다. 한 줄에 수십 ms가 넘는 실제 분류기를 넣으면 판정 스레드로 옮긴다."""
-        t0 = time.perf_counter()
-        try:
-            score = float(self.classifier.score(text))
-            result = "실패" if not 0 <= score <= 1 else "통과" if score < self.threshold and not ruled else "AI"
-        except Exception:
-            result = "실패"
-        self.scored.append(((time.perf_counter() - t0) * 1000, result))
-        if result == "통과":
-            row.update(status=AI_SKIP, call_status="", detail=f"점수 {score:.3f} < 기준 {self.threshold:g}")
-        return result == "통과"
+    def _compare(self, unit, asked):
+        """닫힌 발언을 분류기에 맡긴다. AI 판정을 껐어도 묻는다: 분류기는 PC 안에서 돈다."""
+        if not self.classifier:
+            return
+        r = versus.row(unit[0].id, " ".join(x.text for x in unit), sorted({i for x in unit for i in x.ids}), sorted({w for x in unit for w in x.words}),
+                       self.classifier, asked)
+        with self.lock:
+            self.compared[r["id"]] = [x.id for x in unit], r
+            self._versus(r["id"])
+        self.cls_pool.submit(self._classify, r)
+
+    def _classify(self, r):
+        t0, got = time.perf_counter(), dict(r)
+        versus.classify(self.classifier, got)
+        with self.lock:
+            self.cls_ms.append((time.perf_counter() - t0) * 1000)
+            self._versus(r["id"], cls=got["cls"], scores=got["scores"], cls_why=got["cls_why"])
+
+    def _versus(self, uid, **said):
+        """비교 표의 한 줄에 새 답을 적고 화면에 다시 보낸다. 비교 모드가 아니면 하는 일이 없다."""
+        if uid in self.compared:
+            r = self.compared[uid][1]
+            r.update(said)
+            self.s._emit(type="versus", id=uid, cells=versus.cells(r, self.names, self.classifier, self.s.about["claim_types"]))
 
     def classifier_stats(self):
         if not self.classifier:
             return {"on": False}
-        done = list(self.scored)
-        count = lambda r: sum(x == r for _, x in done)
-        ms = lambda p: round(percentile([t for t, _ in done], p), 3) if done else None
-        return {"on": True, "label": self.classifier.label, "threshold": self.threshold, "lines": len(done), "skipped": count("통과"),
-                "failed": count("실패"), "to_ai": len(done) - count("통과"),
-                "to_ai_ratio": round(1 - count("통과") / len(done), 3) if done else None, "time_ms": {"p50": ms(50), "p95": ms(95)}}
+        with self.lock:
+            rows, took = [dict(r) for _, r in self.compared.values()], [t / 1000 for t in self.cls_ms]
+        count = lambda k: sum(r["cls"] == k for r in rows)
+        return {"on": True, "mode": MODES["compare"], "label": self.classifier.label, "mock": self.classifier.mock, "lines": len(rows), "flagged": count(versus.HIT),
+                "failed": count(versus.FAILED), "differs": sum(map(versus.differs, rows)), "time_ms": {"p50": pct(took, 50), "p95": pct(took, 95)}}
 
     def _judge(self, unit, before, row, free, timer):
         try:
@@ -295,7 +303,7 @@ class Warner:
                    completion_tokens=UNKNOWN if call.completion_tokens is None else call.completion_tokens)
         if status != judge.VALID or late:
             return {"status": AI_GAP, "call_status": call.status, "detail": "시간 제한 초과" if late else reason or call.status}
-        ids, said = data["criterion_ids"], clean(data["explanation"])  # 설명은 화면 이벤트와 private 파일에만
+        ids, said = data["criterion_ids"], display.clean(data["explanation"])  # 설명은 화면 이벤트와 private 파일에만
         if ids:
             self.s._private(judgments={"line_id": unit[0].id, "criterion_ids": ids, "explanation": said})
         return {"status": AI if ids else AI_PASS, "call_status": call.status, "ids": ids, "explanation": said}
@@ -331,6 +339,12 @@ class Warner:
         """정지: 시작 못 한 판정은 취소하고, 처리 중인 판정(최대 시간 제한)이 끝날 때까지 기다린다."""
         self.stopping = True
         self.executor.shutdown(wait=True)
+        if self.cls_pool:
+            self.cls_pool.shutdown(wait=True)
+            for row in self.ai_rows:
+                r = self.compared[row["line_id"]][1]
+                row.update(cls_result=r["cls"], cls_claims="|".join(self.classifier.flagged(r["scores"])) if r["scores"] else r["cls_why"],
+                           cls_name=export.safe(self.classifier.label))  # mode 칸은 음성 인식의 것이라 분류기가 모의인지 알리지 못한다
 
     def finish(self):
         self.drain()
@@ -342,7 +356,7 @@ class Session:
     def __init__(self, engine, client, out_dir, private_dir, max_buffer=2.0, min_silence=0.3, partial_interval=1.0,
                  period=10.0, window=60.0, max_calls=30, executor=None, gpu=None, ctx_out=None,
                  criteria=None, judge_client=None, ai_max_calls=300, ai_time_limit=5.0, ai_parallel=1, ai_executor=None,
-                 classifier=None, threshold=0.5, model_names=None, edits=None,
+                 classifier=None, model_names=None, edits=None,
                  fix_words=(), fix_client=None, fix_max_calls=None, fix_executor=None, fix_warm=None, qa_client=None, qa_max=30,
                  about=None):
         """about: 이 재생을 판정할 상품군, 상품, 인정 문구, 기준(packs.pick). 재생하는 동안 바뀌지 않는다. criteria는 시험에서 기준만 바꿀 때 준다."""
@@ -372,7 +386,7 @@ class Session:
         self.edit, self.positions = edits or edit.check(), []  # positions: [(지금까지 받은 음성 길이, 그 끝의 재생 위치)]
         self.ai_parallel = ai_parallel  # ai_executor의 스레드 수와 같아야 한다
         self.warner = Warner(self, criteria, judge_client or MockLiveJudge(criteria), False, ai_max_calls, ai_time_limit, ai_executor,
-                             classifier, threshold, ai_parallel)
+                             classifier, ai_parallel)
         self.fixer = correct.Fixer(self, criteria, fix_words, fix_client, self.models.get("fix", ""), fix_max_calls,
                                    fix_executor or SyncExecutor(), fix_warm)
         self.qa = qa.Qa(self, criteria, qa_client, self.models.get("qa", ""), qa_max)
@@ -474,7 +488,7 @@ class Session:
         with self._line_lock:
             new = []
             for s, e, x in segs:
-                line = {"id": len(self.lines) + 1, "start": s, "end": e, "text": clean(x), "confirmed_at": self.received if self.streaming else now}
+                line = {"id": len(self.lines) + 1, "start": s, "end": e, "text": display.clean(x), "confirmed_at": self.received if self.streaming else now}
                 new.append(line)
                 self.lines.append(line)
                 self._subs_f.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -580,7 +594,7 @@ class Session:
             waiting = {x.id for x in self.warner.units.open} if self.warner.on else ()
             table = export.rows(self.lines, self.warner.warns, self.warner.ai_rows, self.warner.names, self.source,
                                 {**self.models, "context": self.models["context"] if self.ctx.calls else ""}, display.edit_text(self.edit), self.fixer.by_line(),
-                                self.warner.cards, waiting, self.about)
+                                self.warner.cards, waiting, self.about, list(self.warner.compared.values()), self.warner.classifier)
         return (export.save(self.priv, self.run_id, table) if table else None), len(table)  # 디스크 쓰기는 잠금 밖에서 한다
 
     def export_qa(self):
@@ -673,7 +687,7 @@ class Session:
         per_min = lambda n: round(n / (self.received / 60), 2) if self.received else None
         rtt = [r["judge_rtt_ms"] / 1000 for r in w.ai_rows if isinstance(r.get("judge_rtt_ms"), float)]
         toks = [r for r in w.ai_rows if isinstance(r["prompt_tokens"], int) and isinstance(r["completion_tokens"], int)]
-        status = {k: sum(r.get("status") == k for r in w.ai_rows) for k in (AI, AI_PASS, AI_GAP, AI_CAP, AI_STOP, *([AI_SKIP] if w.classifier else []))}
+        status = {k: sum(r.get("status") == k for r in w.ai_rows) for k in (AI, AI_PASS, AI_GAP, AI_CAP, AI_STOP)}
         return {"rule": {"count": s["rule_warns"], "per_min": per_min(s["rule_warns"]),
                          "latency_ms": {"p50": s["rule_p50_ms"], "p95": s["rule_p95_ms"], "n": s["rule_shown"]}},
                 "ai": {"count": s["ai_warns"], "per_min": per_min(s["ai_warns"]),
@@ -710,6 +724,20 @@ class SttBlocked(ValueError):
         self.lines = lines
 
 
+class ClassifierGone(ValueError):
+    """비교 모드를 골랐는데 분류기에 연결되지 않는다. now: 화면의 분류기 칸에 보일 지금 상태(classifier_now)."""
+
+    def __init__(self, reason):
+        self.now = classifier_now(reason=reason)
+        super().__init__(f"분류기 연결 안 됨: {reason}. 분류기를 끄기로 바꿨습니다. 그대로 다시 누르면 분류기 없이 시작하고, 비교하려면 연결 확인을 먼저 눌러 주세요")
+
+
+def classifier_now(cls=None, reason=""):
+    """방금 확인한 분류기의 상태. 화면의 분류기 칸과 비교 표 위의 이름은 이것을 쓴다. 프로그램은 언제든 바뀌거나 꺼질 수 있어 확인한 시각을 함께 적는다."""
+    text = f"분류기 연결됨: {cls.label}" if cls else f"분류기 연결 안 됨: {reason}"
+    return {"connected": bool(cls), "label": cls.label if cls else "", "text": f"{text} · {dt.datetime.now():%H:%M:%S}에 확인"}
+
+
 class App:
     """서버 상태: 엔진·모델 호출부는 한 번 만들고, 재생마다 Session을 새로 만든다(한 번에 하나).
     음성 인식은 서버를 켤 때 정한다. engine(Whisper)을 주면 그것을, None이면 재생마다 새 Transcribe 엔진을 쓴다."""
@@ -718,8 +746,8 @@ class App:
                  ai_executor_factory=None, make_client=None, model_list=None, default_model=None, classifier=None,
                  transcribe_service=None, aws_usage=None, **opts):
         """make_client(용도 "judge"·"context", 모델 줄, 기준 목록)을 주면 재생마다 고른 모델로 호출부를 만든다. 안 주면 client와 judge_client를 쓴다.
-        classifier(기준 목록)은 재생마다 분류기를 새로 만든다: 앞 상품군의 규칙 단어가 남지 않게."""
-        self.make_client, self.classifier, self.using = make_client, classifier, {}  # using: 지금 재생이 쓰는 모델(용도별)
+        classifier: 분류기 프로그램의 포트(이 PC 안). None이면 연결하지 않는다."""
+        self.make_client, self.classifier, self.text_run, self.using = make_client, classifier, None, {}  # using: 지금 재생이 쓰는 모델(용도별)
         self.models = model_list or models.read()
         self.default_model = models.pick(self.models, default_model or self.models[0]["model"])["model"]
         self.default_fix = next((m["model"] for m in self.models if m["place"] == models.LOCAL), models.WORDS_ONLY["model"])
@@ -752,17 +780,58 @@ class App:
         s = self.session
         return self.usage.view(s.engine.sent_s if s and s.streaming else 0.0)
 
-    def start(self, context_on=False, ai_on=True, judge_model=None, context_model=None, classifier_on=False, threshold=0.5, edits=None,
+    def connect(self):
+        """분류기에 연결해 본다. 안 되면 Failed."""
+        if self.classifier is None:
+            raise classifier.Failed("분류기 주소를 주지 않음(--classifier)")
+        return classifier.connect(self.classifier)
+
+    def classifier_view(self):
+        try:
+            return classifier_now(self.connect())
+        except classifier.Failed as e:
+            return classifier_now(reason=e)
+
+    def pick_classifier(self, mode):
+        """모드에 맞는 분류기. 끄기면 None. 시작할 때마다 연결을 확인한다: 프로그램이 바뀌었거나 꺼졌을 수 있다."""
+        if mode not in (None, *MODES):
+            raise ValueError("목록에 없는 분류기 모드입니다")
+        if mode != "compare":
+            return None
+        try:
+            return self.connect()
+        except classifier.Failed as e:
+            raise ClassifierGone(e) from None
+
+    def text_start(self, text, ask=False, judge_model=None, mode=None, category=None, product=None, approved=None):
+        """문장 시험을 시작한다(LC-58). ask가 True일 때만 AI 호출부를 만든다."""
+        sentences, m, about = text_test.parse(text), models.pick(self.models, judge_model or self.default_model), packs.pick(category, product, approved)
+        if not sentences:
+            raise ValueError("시험할 문장을 적어 주세요")
+        with self.lock:
+            if self.text_run and not self.text_run.done():
+                raise ValueError("앞의 문장 시험이 아직 끝나지 않았습니다. 끝나거나 멈춘 뒤에 다시 눌러 주세요")
+            criteria, cls = self.opts.get("criteria", about["criteria"]), self.pick_classifier(mode)
+            client = self.make_client("judge", m, criteria) if ask is True else None
+            self.text_run = text_test.TextRun(sentences, about, criteria, client, f"모의({m['model']})" if self.mock else m["model"], cls, Path(self.private_dir),
+                                              "mock" if self.mock else "real", self.opts.get("ai_parallel", 1), self.opts.get("ai_time_limit", 5.0))
+            return self.text_run
+
+    def get_text(self, run_id):
+        if not self.text_run or self.text_run.id != run_id:
+            raise KeyError(run_id)
+        return self.text_run
+
+    def start(self, context_on=False, ai_on=True, judge_model=None, context_model=None, mode=None, edits=None,
               fix_on=False, fix_model=None, qa_model=None, category=None, product=None, approved=None):
         # 잘못된 값은 지금 재생을 건드리기 전에 거절한다
         picked = {"judge": models.pick(self.models, judge_model or self.default_model),
                   "context": models.pick(self.models, context_model or self.default_model),
                   "fix": models.pick([models.WORDS_ONLY, *self.models], fix_model or self.default_fix), "qa": models.pick(self.models, qa_model or self.default_model)}
         edits, about = edit.check(edits), packs.pick(category, product, approved)
-        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1:
-            raise ValueError("분류기 기준은 0~1 사이로 적어 주세요")
         if block := self.stt_block():
             raise SttBlocked(block)
+        cls = self.pick_classifier(mode)
         opts, client = dict(self.opts), self.client
         criteria = opts.setdefault("criteria", about["criteria"])
         make = lambda use, m: self.make_client(use, m, criteria)
@@ -782,7 +851,7 @@ class App:
             engine = self.engine or aws.Engine(self.transcribe, self.usage)
             self.session = Session(engine, client, self.out_dir, self.private_dir,
                                    executor=self.executor_factory(), ai_executor=self.ai_executor_factory(), fix_executor=self.ai_executor_factory(), gpu=gpu,
-                                   ctx_out=self.ctx_out, classifier=self.classifier(criteria) if classifier_on else None, threshold=threshold, about=about,
+                                   ctx_out=self.ctx_out, classifier=cls, about=about,
                                    model_names={k: m["name"] if m is models.WORDS_ONLY else f"모의({m['model']})" if self.mock else m["model"] for k, m in picked.items()}, edits=edits, **opts)
             self.using = {k: m["model"] for k, m in picked.items()}
             self.session.set_context(context_on)
@@ -853,7 +922,14 @@ def make_handler(app, port_check=True):
                 words = {**models.WORDS_ONLY, "text": "단어 목록만", "notice": "이 PC 안에서 단어 목록만으로 고칩니다. 자막이 밖으로 나가지 않습니다"}
                 return self._send(200, {"models": shown, "default": app.default_model, "fix_models": [words, *shown],
                                         "default_fix": app.default_fix, "limits": edit.LIMITS, "packs": packs_view,
-                                        "stt": app.stt_view()})
+                                        "stt": app.stt_view(), "classifier": app.classifier_view()})
+            if u.path == "/api/classifier":
+                return self._send(200, app.classifier_view())
+            if u.path == "/api/text":
+                try:
+                    return self._send(200, app.get_text(q.get("id", "")).view())
+                except KeyError:
+                    return self._send(404, {"error": "session"})
             if u.path == "/api/usage":  # 금액 줄은 재생하지 않을 때도 1초마다 가져간다(LC-36)
                 return self._send(200, app.usage_view() if app.usage else {"text": "AWS 사용 금액(추정) · 확인 불가", "level": "broken"})
             if u.path == "/api/events":
@@ -879,17 +955,34 @@ def make_handler(app, port_check=True):
                     if not math.isfinite(clock) or not math.isfinite(pos or 0):
                         raise ValueError("재생 시각")
                     return self._send(200, {"ok": s.feed(pcm, clock, pos), "received_s": round(s.received, 3)})
-                body = json.loads(self._body(65536) or b"{}")
+                body = json.loads(self._body(1 << 21 if u.path.startswith("/api/text/") else 65536) or b"{}")
+                if u.path == "/api/text/check":  # 누르기 전에 문장 수와 AI에 몇 번 묻는지 알린다. 문장은 남기지 않는다
+                    n, m = len(text_test.parse(body.get("text"))), models.pick(app.models, body.get("judge_model") or app.default_model)
+                    return self._send(200, {"count": n, "ask": display.text_notice(n, m, app.mock)})
+                if u.path == "/api/text/start":
+                    run = app.text_start(body.get("text"), body.get("ask"), body.get("judge_model"), body.get("classifier"),
+                                         body.get("category"), body.get("product"), body.get("approved"))
+                    return self._send(200, {"id": run.id, "classifier_now": run.classifier and classifier_now(run.classifier), **run.view()})
+                if u.path == "/api/text/stop":
+                    app.get_text(body.get("id", "")).stop()
+                    return self._send(200, {"ok": True})
+                if u.path == "/api/text/export":  # 저장 위치는 서버가 정한다
+                    run = app.get_text(body.get("id", ""))
+                    try:
+                        return self._send(200, {"view": f"{len(run.rows)}문장 저장: {run.export()}"})
+                    except OSError as e:
+                        return self._send(500, {"error": "export", "view": export.error_text(e)})
                 if u.path == "/api/edit":  # 소리를 고치기 전에 값부터 검사한다
                     e = edit.check(body.get("edit"))
                     return self._send(200, {"edit": e, "edited": e != edit.NONE, "view": display.edit_text(e)})
                 if u.path == "/api/start":
                     s = app.start(bool(body.get("context")), bool(body.get("ai", True)), body.get("judge_model"), body.get("context_model"),
-                                  bool(body.get("classifier")), body.get("threshold", 0.5), body.get("edit"),
+                                  body.get("classifier"), body.get("edit"),
                                   bool(body.get("fix")), body.get("fix_model"), body.get("qa_model"),
                                   body.get("category"), body.get("product"), body.get("approved"))
                     return self._send(200, {"sid": s.id, "mode": s.engine.label, "device": s.engine.device,
-                                            "model": s.engine.model_name, "using": app.using, "pack": f"{s.about['category']} · {display.product_text(s.about)}", "settings": {
+                                            "model": s.engine.model_name, "using": app.using, "classifier": MODES["compare" if s.warner.classifier else "off"],
+                                            "classifier_now": s.warner.classifier and classifier_now(s.warner.classifier), "pack": f"{s.about['category']} · {display.product_text(s.about)}", "settings": {
                                                 "max_buffer_s": s.max_buffer, "min_silence_s": s.min_silence,
                                                 "partial_interval_s": s.partial_interval, "hint": "켬" if s.engine.hotwords else "끔",
                                                 "period_s": s.ctx.period, "max_calls": s.ctx.max_calls,
@@ -934,6 +1027,8 @@ def make_handler(app, port_check=True):
                     return self._send(200, {**summary, "view": display.summary_view(summary)})
             except KeyError:
                 return self._send(404, {"error": "session"})
+            except ClassifierGone as e:
+                return self._send(400, {"error": str(e), "classifier_now": e.now})
             except SttBlocked as e:
                 return self._send(400, {"error": str(e), "stt_stop": e.lines})
             except (ValueError, TypeError, IndexError) as e:
@@ -978,6 +1073,7 @@ def main(argv=None):
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--compute-type", default="float16")
     ap.add_argument("--cpu-model", default="small")
+    ap.add_argument("--classifier", help="분류기 프로그램의 주소. 이 PC 안의 127.0.0.1:포트 만 된다(예: 127.0.0.1:8766). 안 주면 분류기를 쓰지 않는다")
     ap.add_argument("--out", default="results")
     ap.add_argument("--private-dir", default=str(Path.home() / ".lc-private" / "live"), help="자막·방송 상태 원문 폴더(저장소 밖)")
     ap.add_argument("--aws-profile", help="Transcribe에 쓸 이 PC의 AWS 로그인 프로필 이름. 실제 모드의 Transcribe에 필요하다")
@@ -988,6 +1084,13 @@ def main(argv=None):
         ap.error("--aws-daily-limit은 0보다 커야 한다")
     if args.ai_parallel < 1:
         ap.error("--ai-parallel은 1 이상이어야 한다")
+    private = Path(args.private_dir).resolve()
+    if any((d / ".git").exists() for d in (private, *private.parents)):
+        ap.error("--private-dir은 git 저장소 밖의 폴더여야 한다. 자막과 시험한 문장의 원문이 들어간다")
+    try:
+        cls_port = classifier.port_of(args.classifier) if args.classifier is not None else None
+    except ValueError as e:
+        ap.error(str(e))
 
     try:
         model_list = models.read()
@@ -1029,19 +1132,22 @@ def main(argv=None):
               ai_executor_factory=lambda: ThreadPoolExecutor(args.ai_parallel), ai_parallel=args.ai_parallel,
               max_buffer=args.max_buffer, min_silence=args.min_silence, partial_interval=args.partial_interval,
               period=args.period, window=args.window, max_calls=args.max_calls,
-              make_client=make_client, model_list=model_list, default_model=default["model"], classifier=MockClassifier,
+              make_client=make_client, model_list=model_list, default_model=default["model"], classifier=cls_port,
               ai_max_calls=args.ai_max_calls, ai_time_limit=args.ai_time_limit,
               fix_words=fix_words, fix_max_calls=args.fix_max_calls, qa_max=args.qa_max, transcribe_service=service, aws_usage=ledger)
     httpd = serve(app, args.port)
     print(f"자막 설정: {display.settings(args.max_buffer, args.min_silence, '켬' if engine.hotwords else '끔') if engine else display.TRANSCRIBE_SETTINGS}")
     for x in app.stt_block():
         print(f"[확인 필요] {x}")
+    print(app.classifier_view()["text"] + ". 처음에는 끄기입니다. 화면에서 비교로 바꿉니다.")
     print(f"브라우저에서 열기: http://{HOST}:{httpd.server_address[1]}/  (끝내려면 Ctrl+C)", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if app.text_run:
+            app.text_run.stop()  # 남은 문장을 묻느라 끝나지 않는 일이 없게 한다
         if app.session and not app.session.finished:
             app._close(app.session)
         ledger.flush()

@@ -2,7 +2,8 @@
 from .runner import load
 
 FILES = ("criteria.json", "health.json", "food.json")  # 첫 줄이 기본이다. 화장품은 엔진과 같은 파일을 쓴다
-CLAIMS = ("질병 치료·예방", "몸의 변화", "전문가·기관 추천", "효과·안전 보장", "최고·유일 비교", "원료·성분 효과")
+INSULT = "욕설·비방"  # 모든 상품군에 똑같이 쓴다. 상품군의 기준에 잇지 않는다
+CLAIMS = ("질병 치료·예방", "몸의 변화", "전문가·기관 추천", "효과·안전 보장", "최고·유일 비교", "원료·성분 효과", "체험담", INSULT)
 MAX_APPROVED = 300
 GIVEN, TYPED, MISSING, UNUSED = "시험용 상품의 문구", "직접 적음", "없음", "쓰지 않음"
 NO_APPROVED = "인정받은 기능성을 몰라 정상인 말에도 경고가 울릴 수 있습니다"
@@ -31,4 +32,4 @@ def pick(category=None, product=None, approved=None):
         raise ValueError(f"인정받은 기능성은 {MAX_APPROVED}자까지 적을 수 있습니다")
     kind = UNUSED if not pack["needs_approved"] else MISSING if not text else GIVEN if text == item["approved"] else TYPED
     return {"category": pack["category"], "product": item["name"], "approved": "" if kind == UNUSED else text, "approved_kind": kind,
-            "criteria": pack["criteria"]}
+            "criteria": pack["criteria"], "claim_types": pack["claim_types"]}
