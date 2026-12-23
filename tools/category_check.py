@@ -51,6 +51,8 @@ WITH, WITHOUT, CAPTION = "본시험", "인정 문구 없이", "받아 적은 글
 INFO = "상품 정보에 따라 정해짐"
 WARN, PASS, NONE = "경고", "통과", "답 없음"
 WORDS_MIN, HOUR_CALLS = 0.7, 1140  # 중요 단어 통과 기준, #35에서 잰 방송 1시간의 LLM 호출 수
+# 100만 토큰당 달러(입력, 출력). 2026-12-23에 공식 요금표에서 읽었다. 출처는 docs/product/category-check.md
+PRICES = {"Ollama Cloud": (0.15, 0.60), "AWS 버지니아": (0.15, 0.60), "AWS 도쿄": (0.18, 0.73)}
 
 
 def table(path):
@@ -250,6 +252,11 @@ def tokens(calls, i):
     return round(sum(got) / len(got), 1) if got else None
 
 
+def hour_usd(s):
+    """방송 1시간의 LLM 비용(달러). s: grade의 요약."""
+    return {k: round(HOUR_CALLS * (s["prompt_tokens"] * i + s["completion_tokens"] * o) / 1e6, 3) for k, (i, o) in PRICES.items()} if s["prompt_tokens"] else None
+
+
 def score(a):
     rows = [t | r for t, r in zip(table(DATA / "sentences.csv"), table(DATA / "answers.csv"), strict=True)]
     old = answers(a.home)
@@ -263,9 +270,10 @@ def score(a):
         mine = [r for r in rows if r["category"] == category]
         got, s = grade(mine, three(WITH, [r["id"] for r in mine]))
         verdicts |= got
-        summary["categories"][category] = s | {"conclusion": conclusion(len(s["missed"]), len(s["wrong"]))}
+        summary["categories"][category] = s | {"conclusion": conclusion(len(s["missed"]), len(s["wrong"])), "hour_usd": hour_usd(s)}
     health = [r for r in rows if r["category"] == HEALTH]
     bare, summary["without_approved"] = grade(health, three(WITHOUT, [r["id"] for r in health]))
+    summary["without_approved"]["hour_usd"] = hour_usd(summary["without_approved"])
     for i in ids:
         shown[i] = {"with": [verdict(c) for c in three(WITH, [i])[i]], "criteria": sorted({x for c in three(WITH, [i])[i] for x in c["criteria"]})}
     changed = {}

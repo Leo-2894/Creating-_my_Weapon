@@ -578,6 +578,13 @@ LLM의 지연은 묶음의 마지막 줄이 끝난 때부터 잰다. 자막 97�
 - 음성, 자막, LLM의 답은 `~/.lc-private/judge-unit`에만 있다. `results/real-judge-unit*`에는 수치만 있다.
 - `tools/data/judge-unit/`의 문장 200개와 정답은 **채점 전용이다. 학습에 쓰지 않는다.**
 
+## 카테고리 확장 시험 (LC-56)
+
+화장품, 건강기능식품, 일반식품 48문장으로 AI 판정이 되는지 쟀다. 결과, 시간, 비용은 [카테고리 시험 결과](docs/product/category-check.md)에 있다. 엔진은 바꾸지 않았다.
+
+- `tools/category_check.py score`는 저장된 기록으로 다시 계산만 한다. `judge`·`captions`(LLM)와 `send`(AWS)는 외부로 보내며 사용량을 쓴다. 확정한 문장, 정답, 기준, 지시문과 다르면 부르지 않는다.
+- `tools/data/category-check/`의 문장과 정답은 **채점 전용이다. 학습에 쓰지 않는다.**
+
 ## 팀과 합의할 것
 
 음성 형식과 캡처 시각은 [형식 문서](docs/api/ai-engine-v0.md#팀에-아직-확인하지-않은-것)에 있다. 티켓, `productId`의 `null`, `utteranceId`는 백엔드 담당이 동의했다. 그 밖에 남은 것이다.

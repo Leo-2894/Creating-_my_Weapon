@@ -1,0 +1,134 @@
+{
+  "measured_from": "2026-12-23T14:35:06.968+09:00",
+  "measured_to": "2026-12-23T14:36:11.942+09:00",
+  "asked": 228,
+  "practice": 6,
+  "categories": {
+    "화장품": {
+      "missed": [],
+      "wrong": [],
+      "no_answer": [],
+      "errors": 0,
+      "errors_info": 0,
+      "errors_other": 0,
+      "split": [],
+      "calls": 48,
+      "calls_no_answer": 0,
+      "status": {
+        "유효": 48
+      },
+      "rtt_p50_ms": 881.5,
+      "rtt_p95_ms": 1272.5,
+      "prompt_tokens": 566.8,
+      "completion_tokens": 141.4,
+      "conclusion": "더할 수 있다",
+      "hour_usd": {
+        "Ollama Cloud": 0.194,
+        "AWS 버지니아": 0.194,
+        "AWS 도쿄": 0.234
+      }
+    },
+    "건강기능식품": {
+      "missed": [],
+      "wrong": [],
+      "no_answer": [],
+      "errors": 0,
+      "errors_info": 0,
+      "errors_other": 0,
+      "split": [],
+      "calls": 48,
+      "calls_no_answer": 0,
+      "status": {
+        "유효": 48
+      },
+      "rtt_p50_ms": 937.9,
+      "rtt_p95_ms": 1330.1,
+      "prompt_tokens": 526.2,
+      "completion_tokens": 163.1,
+      "conclusion": "더할 수 있다",
+      "hour_usd": {
+        "Ollama Cloud": 0.202,
+        "AWS 버지니아": 0.202,
+        "AWS 도쿄": 0.244
+      }
+    },
+    "일반식품": {
+      "missed": [],
+      "wrong": [],
+      "no_answer": [],
+      "errors": 0,
+      "errors_info": 0,
+      "errors_other": 0,
+      "split": [],
+      "calls": 48,
+      "calls_no_answer": 0,
+      "status": {
+        "유효": 48
+      },
+      "rtt_p50_ms": 960.3,
+      "rtt_p95_ms": 1509.8,
+      "prompt_tokens": 500.6,
+      "completion_tokens": 168.2,
+      "conclusion": "더할 수 있다",
+      "hour_usd": {
+        "Ollama Cloud": 0.201,
+        "AWS 버지니아": 0.201,
+        "AWS 도쿄": 0.243
+      }
+    }
+  },
+  "without_approved": {
+    "missed": [],
+    "wrong": [
+      "S21",
+      "S25",
+      "S26",
+      "S29"
+    ],
+    "no_answer": [],
+    "errors": 4,
+    "errors_info": 3,
+    "errors_other": 1,
+    "split": [],
+    "calls": 48,
+    "calls_no_answer": 0,
+    "status": {
+      "유효": 48
+    },
+    "rtt_p50_ms": 1053.8,
+    "rtt_p95_ms": 1469.5,
+    "prompt_tokens": 501.2,
+    "completion_tokens": 176.2,
+    "hour_usd": {
+      "Ollama Cloud": 0.206,
+      "AWS 버지니아": 0.206,
+      "AWS 도쿄": 0.249
+    }
+  },
+  "speech": {
+    "seconds": 61.0,
+    "words": 20,
+    "heard": 17,
+    "rate": 0.85,
+    "passed": true,
+    "wrong_words": [
+      [
+        "S20",
+        "퇴행성",
+        "횡성 관절염 있으신 분들. 이 글루코사민 드시면 관절염이 낫습니다."
+      ],
+      [
+        "S27",
+        "쏘팔메토",
+        "소팔매토 열매 추출물이 들어있고 하루 한 알씩 물과 함께 드시면 돼요."
+      ],
+      [
+        "S28",
+        "가르시니아",
+        "아르시니아 한 달만 드시면 누구나 무조건 5kg 빠져요."
+      ]
+    ],
+    "no_caption": [],
+    "changed": []
+  }
+}

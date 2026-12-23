@@ -63,6 +63,9 @@ class TestCategoryCheck(unittest.TestCase):
         self.assertEqual([cc.conclusion(*x) for x in ((0, 2), (1, 2), (0, 3), (2, 0), (1, 3))],
                          ["더할 수 있다", "보류", *["이번에는 더하지 않는다"] * 3])
 
+    def test_hour_usd(self):
+        self.assertEqual(cc.hour_usd({"prompt_tokens": 1000, "completion_tokens": 100})["Ollama Cloud"], 0.239)  # 1140 x (0.00015 + 0.00006)
+
     def test_heard(self):
         self.assertTrue(cc.heard({"word": "오메가쓰리", "accept": "오메가3|오메가스리"}, "이 오메가 3로 바꾸세요."))
         self.assertTrue(cc.heard({"word": "혈당 조절", "accept": ""}, "혈당조절에"))
