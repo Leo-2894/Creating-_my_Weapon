@@ -366,15 +366,14 @@ class Errors(Base):  # T-4
 
         def serve():
             for _ in range(2):
-                c, _ = srv.accept()
+                c = voice_review.local_tls(True).wrap_socket(srv.accept()[0], server_side=True)
                 c.recv(4096)
                 c.close()
         threading.Thread(target=serve, daemon=True).start()
         svc = aws.Service("p", lambda _: {"AccessKeyId": "a", "SecretAccessKey": "b"})
-        tls = mock.Mock(**{"wrap_socket.side_effect": lambda raw, server_hostname: raw})
         try:
             with mock.patch.object(tr, "presign", lambda *a: (f"127.0.0.1:{srv.getsockname()[1]}", "/")), \
-                    mock.patch.object(tr.ssl, "create_default_context", lambda: tls):
+                    mock.patch.object(tr.ssl, "create_default_context", lambda: voice_review.local_tls(False)):
                 s, notes = self.run_with(svc, sec=1.0)
         finally:
             srv.close()
