@@ -46,6 +46,19 @@ class Prompt(unittest.TestCase):
         self.assertEqual(p.count(added), 1)
         self.assertEqual(p.replace(added, ""), judge.build_prompt(self.said, CRITERIA))
 
+    def test_the_engine_sends_what_was_measured(self):  # V-8
+        """엔진과 시연 페이지가 함께 쓰는 지시문과 앞말이 잰 것과 글자까지 같다."""
+        self.assertEqual(jc.sha(jc.TOOLS / "context_prompt.py"), jc.FIXED["context_prompt.py"])
+        for before in ("", "앞에서 한 말"):
+            self.assertEqual(judge.build_prompt(self.said, CRITERIA, before), cp.build_prompt(self.said, CRITERIA, before))
+        starts = [0.0, 3.0, 8.0, 20.0, 31.0, 34.0, 38.5, 41.0, 70.0]
+        lines, units, got = [jc.ju.Line(i, s, s + 1, f"말{s}", s + 2, []) for i, s in enumerate(starts)], jc.ju.Units(), []
+        for x in lines:
+            got += [(u, units.before(u)) for u in units.step([x], [], x.end, None)]
+        got += [(u, units.before(u)) for u in units.close()]
+        self.assertEqual(sum(len(u) for u, _ in got), len(lines))
+        self.assertEqual([b for _, b in got], [cp.earlier(lines, u[0].start) for u, _ in got])
+
     def test_thirty_seconds_before_the_sentence(self):
         lines = [jc.ju.Line(i, s, s + 1, str(s), s + 2, []) for i, s in enumerate((9.9, 10.0, 39.0, 40.0, 41.0))]
         self.assertEqual(cp.earlier(lines, 40.0), "10.0 39.0")

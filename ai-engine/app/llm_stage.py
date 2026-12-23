@@ -1,4 +1,4 @@
-"""LLM 단계(LC-43): 줄을 문장 단위로 묶어 LLM에 묻고, 위반 후보만 돌려준다.
+"""LLM 단계(LC-43, LC-51): 줄을 문장 단위로 묶어 앞말과 함께 LLM에 묻고, 위반 후보만 돌려준다.
 
 LLM_URL이 비어 있으면 쓰지 않는다. 이 파일과 units.py, judge.py, model_client.py를 빼고
 hub.py에서 LlmStage를 만드는 곳을 지우면 규칙만 남는다.
@@ -96,16 +96,19 @@ class LlmStage:
             self.idle.wait_for(lambda: not self.pending, sec)
 
     def _ask_all(self, units: list[list[Line]]) -> None:
-        for unit in map(joined, units):
+        for unit in units:
             with self.lock:
                 self.pending += 1
             due = time.monotonic() + LLM_S
-            threading.Thread(target=self._judge, args=(unit, due), daemon=True).start()
+            args = joined(unit), self.units.before(unit), due
+            threading.Thread(target=self._judge, args=args, daemon=True).start()
 
-    def _judge(self, line: Line, due: float) -> None:
+    def _judge(self, line: Line, before: str, due: float) -> None:
         """LLM_S 안에 답이 없으면 기다리지 않는다. 늦은 답은 버린다."""
         box: queue.SimpleQueue[Answer] = queue.SimpleQueue()
-        threading.Thread(target=lambda: box.put(self._answer(line, due)), daemon=True).start()
+        threading.Thread(
+            target=lambda: box.put(self._answer(line, before, due)), daemon=True
+        ).start()
         try:
             answer = box.get(timeout=max(0.0, due - time.monotonic()))
         except queue.Empty:
@@ -125,13 +128,13 @@ class LlmStage:
                 self.pending -= 1
                 self.idle.notify_all()
 
-    def _answer(self, line: Line, due: float) -> Answer:
+    def _answer(self, line: Line, before: str, due: float) -> Answer:
         try:
             if self.parts.classifier:
                 score = self._score(self.parts.classifier, line.text)
                 if score is not None and score < self.parts.threshold and not line.rules:
                     return Answer([], SKIPPED)
-            return self._ask(line, due)
+            return self._ask(line, before, due)
         except Exception as e:
             log.warning("판정하다가 난 오류: %r %d %s", self.session, line.id, type(e).__name__)
             return Answer(None, FAILED)
@@ -147,7 +150,7 @@ class LlmStage:
             log.warning("분류기 실패, LLM으로 보낸다: %r %s", self.session, type(e).__name__)
             return None
 
-    def _ask(self, line: Line, due: float) -> Answer:
+    def _ask(self, line: Line, before: str, due: float) -> Answer:
         if not self.slots.acquire(timeout=max(0.0, due - time.monotonic())):
             return Answer(None, SLOW)
         try:
@@ -156,7 +159,7 @@ class LlmStage:
                     return Answer(None, LIMITED)
                 self.calls += 1
             said = {"id": str(line.id), "text": line.text}
-            call, _, data, _ = judge(said, self.parts.client, self.parts.criteria)
+            call, _, data, _ = judge(said, self.parts.client, self.parts.criteria, before)
         finally:
             self.slots.release()
         if data is None:

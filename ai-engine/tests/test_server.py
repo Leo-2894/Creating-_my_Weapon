@@ -84,11 +84,13 @@ class FakeLlm:
 
     def __init__(self) -> None:
         self.texts: list[str] = []
+        self.prompts: list[str] = []
         self.bad = "없는 말"
         self.reply: Callable[[], CallResult | None] = lambda: None
 
     def complete(self, prompt: str, utterance: Event) -> CallResult:
         self.texts.append(utterance["text"])
+        self.prompts.append(prompt)
         found = self.bad in utterance["text"]
         answer = {
             "utterance_id": utterance["id"],
@@ -427,6 +429,35 @@ class OneSentence(Base):
         self.assertEqual([e["at"] for e in self.results()], [0, 800])
         self.assertEqual(self.units(), [[0, 1160]])
         self.finish(b)
+
+    def before(self) -> dict[str, str]:
+        """물은 문장 → 함께 보낸 앞말."""
+        found = [re.search("앞말: (.*)\n발언 ID: ", p) for p in self.llm.prompts]
+        return dict(zip(self.llm.texts, [m[1] if m else "" for m in found], strict=True))
+
+    def test_earlier_words_go_with_the_sentence_but_not_into_the_event_or_log(self) -> None:
+        """V-8."""
+        self.llm.bad = "그거"
+        logging.disable(logging.NOTSET)
+        with self.assertLogs("app", "DEBUG") as logs:
+            b = self.open(self.hub(rules("비밀 이야기. 그거 없어져요.")))
+            self.feed(b, range(16))
+            self.finish(b)
+        self.assertEqual(self.before(), {"비밀 이야기.": "", "그거 없어져요.": "비밀 이야기."})
+        ((_, item),) = self.redis.items
+        self.assertEqual(json.loads(item["payload"])["utteranceText"], "그거 없어져요.")
+        self.assertNotIn("비밀", item["payload"] + "".join(logs.output))
+
+    def test_words_about_another_product_are_not_sent(self) -> None:
+        """V-8: 앞 상품으로 돌아와도 그 사이에 다른 상품이 있었으면 보내지 않는다."""
+        self.no_poll()
+        b = self.open(self.hub(rules("가. 나. 다. 라. 마. 바.")))
+        for number, sec in ((1, 0.0), (2, 0.8), (1, 1.6)):
+            b.see_product(product(number, sec).encode())
+        self.feed(b, range(24))
+        self.finish(b)
+        want = {"가.": "", "나.": "가.", "다.": "", "라.": "다.", "마.": "", "바.": "마."}
+        self.assertEqual(self.before(), want)
 
     def test_five_seconds_start_when_the_sentence_closes(self) -> None:
         """묶는 데 LLM의 기한보다 오래 걸려도 답을 받는다."""
