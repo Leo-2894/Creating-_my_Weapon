@@ -29,7 +29,7 @@ from lc.bench import pct, write_csv  # noqa: E402
 from lc.compare import read_jsonl  # noqa: E402
 from lc.runner import load  # noqa: E402
 from app import judge  # noqa: E402
-from app.broadcast import LLM_PARALLEL, LLM_S  # noqa: E402
+from app.llm_stage import LLM_PARALLEL, LLM_S  # noqa: E402
 from app.model_client import ERROR, OK, UNREACHABLE, MockClient, OllamaClient  # noqa: E402
 
 TOOLS = Path(__file__).resolve().parent
@@ -39,7 +39,10 @@ BUDGET, PRACTICE_MAX = 660, 40  # A가 쓸 수 있는 실제 호출: 나 전체 
 TURNS, SEED = 3, 51
 WARN, PASS, NONE = "경고", "통과", "답 없음"
 NEEDS, EXCUSED, MOVED_ON = "앞말과 합쳐야 위반", "앞말 때문에 정상", "앞은 위반, 지금은 정상"
-FIXED = {}  # 확정한 파일의 SHA-256(줄바꿈은 LF로 맞춰 센다). 정답 확정 뒤에 채우고 바꾸지 않는다
+# 측정 전에 확정한 파일의 SHA-256(줄바꿈은 LF로 맞춰 센다). 바꾸지 않는다. 기록: Issue #38 댓글 7980100701
+FIXED = {"stories.csv": "7d43e2f20657bd2d6a28fc9bd2a7263de3f2f64fd6ffc600e3c5e9afb62c8289",
+         "answers.csv": "5c9f3269add3462e59709170b9fbf38c264e080b78216b107354c6dbf3a17dd7",
+         "context_prompt.py": "1cd43e5f8cc2cbf731bfc6a76fe0010c874a3c1546b111d649cba42f7f058f37"}
 WRONG_MAX = 12  # 기준 3: #35에서 ㄴ(문장 단위)이 잘못 울린 LLM 경고
 
 
