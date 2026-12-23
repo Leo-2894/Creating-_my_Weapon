@@ -5,6 +5,7 @@ AWS를 부르지 않는다.
 
 import json
 import logging
+import ssl
 import tempfile
 import threading
 import unittest
@@ -58,9 +59,11 @@ class Logs(unittest.TestCase):
         """받을 메시지가 정해져 있고, 보내거나 닫으면 오류가 나는 연결."""
         error = OSError("비밀 자막 AKIDEXAMPLE SECRETKEY TOKENVALUE")
         ws = transcribe.WebSocket.__new__(transcribe.WebSocket)
-        ws.sock = mock.Mock(**{f"{k}.side_effect": error for k in ("sendall", "shutdown", "close")})
-        ws.f = mock.Mock(**{"close.side_effect": error})
-        ws.wlock, ws.dead, ws.asked, ws.sending = threading.Lock(), False, None, None
+        ws.sock = mock.Mock(**{f"{k}.side_effect": error for k in ("send", "shutdown", "close")})
+        ws.lock, ws.dead, ws.closed = threading.Condition(threading.Lock()), False, False
+        ws.out, ws.queued, ws.sent, ws.asked, ws.sending = bytearray(), 0, 0, None, None
+        ws.pushing, ws.pumping, ws.going = False, False, ssl.MemoryBIO()
+        ws.tls = mock.Mock(**{"write.side_effect": ws.going.write})
         conn = transcribe.Connection.__new__(transcribe.Connection)
         conn.ws, conn.ending, conn.on_close = ws, False, mock.Mock()
         conn.on_result = mock.Mock(side_effect=ValueError("비밀 자막"))
@@ -73,7 +76,7 @@ class Logs(unittest.TestCase):
             conn.finish()
             conn.ending = False
             conn._read(threading.Event())
-        self.check(got.output, "끝 신호", "(알림)", "(끊기)", "(닫기)", "(읽기용 파일)")
+        self.check(got.output, "끝 신호", "(알림)", "(끊기)", "(닫기)")
         self.assertEqual({r.levelno for r in got.records}, {logging.DEBUG})
         conn.on_close.assert_called_once_with(transcribe.NETWORK)
 
