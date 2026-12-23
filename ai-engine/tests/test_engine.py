@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app import events, main, resources
+from app.judge import build_prompt
 from app.rules import doubted, rule_hits
 from devtools.read_events import valid
 
@@ -280,6 +281,21 @@ class Contract(unittest.TestCase):
         laws = re.findall(r"^\| (C0\d) \| ([^|]+) \| [^|]+ \| ([^|]+) \|$", text, re.M)
         want = [(c["id"], c["law_ref"] or "(비어 있음)", c["alternative"]) for c in CRITERIA]
         self.assertEqual(laws, want)
+
+
+class Category(unittest.TestCase):
+    def test_only_the_name_and_one_line_change(self) -> None:
+        """LC-57: 상품군과 인정 문구는 정한 자리에만 들어가고, 안 주면 화장품이다."""
+        said = {"id": "1", "text": "가"}
+        base = build_prompt(said, CRITERIA, "앞말")
+        self.assertEqual(base, build_prompt(said, CRITERIA, "앞말", "화장품", ""))
+        got = build_prompt(said, CRITERIA, "앞말", "건강기능식품", "눈 건강")
+        line = "이 상품이 인정받은 기능성: 눈 건강\n"
+        last = f"- {CRITERIA[-1]['id']}"
+        self.assertLess(got.index(last), got.index(line))
+        self.assertLess(got.index(line), got.index("앞말"))
+        back = got.replace(line, "").replace("건강기능식품 방송", "화장품 방송")
+        self.assertEqual(back, base)
 
 
 class Criteria(unittest.TestCase):

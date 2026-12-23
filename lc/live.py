@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlparse
 from app import judge, transcribe, usage
 from app.model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
 from app.units import Units
-from . import aws, context, correct, display, edit, export, models, qa, stt
+from . import aws, context, correct, display, edit, export, models, packs, qa, stt
 from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
 from .classifier import MockClassifier
 from .runner import UNKNOWN, load, percentile
@@ -286,7 +286,8 @@ class Warner:
     def _ask(self, unit, before, row):
         """판정기를 한 번 부른다. 반환: _settle에 넘길 결론. 걸린 시간과 토큰은 답이 늦었어도 row에 남긴다."""
         start = self.s.at()
-        call, status, data, reason = judge.judge({"id": f"L{unit[0].id}", "text": " ".join(x.text for x in unit)}, self.client, self.criteria, before)
+        call, status, data, reason = judge.judge({"id": f"L{unit[0].id}", "text": " ".join(x.text for x in unit)}, self.client, self.criteria, before,
+                                                 self.s.about["category"], self.s.about["approved"])
         late = call.rtt_ms is not None and call.rtt_ms > self.time_limit * 1000
         row.update(queue_wait_ms=round((start - row["queued_at_s"]) * 1000, 1),
                    judge_rtt_ms="" if call.rtt_ms is None else round(call.rtt_ms, 1),
@@ -342,7 +343,9 @@ class Session:
                  period=10.0, window=60.0, max_calls=30, executor=None, gpu=None, ctx_out=None,
                  criteria=None, judge_client=None, ai_max_calls=300, ai_time_limit=5.0, ai_parallel=1, ai_executor=None,
                  classifier=None, threshold=0.5, model_names=None, edits=None,
-                 fix_words=(), fix_client=None, fix_max_calls=None, fix_executor=None, fix_warm=None, qa_client=None, qa_max=30):
+                 fix_words=(), fix_client=None, fix_max_calls=None, fix_executor=None, fix_warm=None, qa_client=None, qa_max=30,
+                 about=None):
+        """about: 이 재생을 판정할 상품군, 상품, 인정 문구, 기준(packs.pick). 재생하는 동안 바뀌지 않는다. criteria는 시험에서 기준만 바꿀 때 준다."""
         self.engine, self.out_dir = engine, Path(out_dir)
         self.max_buffer, self.min_silence, self.partial_interval = max_buffer, min_silence, partial_interval
         self.id = secrets.token_hex(8)
@@ -363,7 +366,8 @@ class Session:
         self.gpu = gpu
         self.ctx = ContextLoop(client, self.lines, self, period, window, max_calls, executor or SyncExecutor(),
                                _StateTap(self), ctx_out)
-        criteria = criteria if criteria is not None else load("criteria.json")["criteria"]
+        self.about = about or packs.pick()
+        criteria = criteria if criteria is not None else self.about["criteria"]
         self.models = {"stt": engine.model_name, "judge": "", "context": "", **(model_names or {})}
         self.edit, self.positions = edits or edit.check(), []  # positions: [(지금까지 받은 음성 길이, 그 끝의 재생 위치)]
         self.ai_parallel = ai_parallel  # ai_executor의 스레드 수와 같아야 한다
@@ -576,7 +580,7 @@ class Session:
             waiting = {x.id for x in self.warner.units.open} if self.warner.on else ()
             table = export.rows(self.lines, self.warner.warns, self.warner.ai_rows, self.warner.names, self.source,
                                 {**self.models, "context": self.models["context"] if self.ctx.calls else ""}, display.edit_text(self.edit), self.fixer.by_line(),
-                                self.warner.cards, waiting)
+                                self.warner.cards, waiting, self.about)
         return (export.save(self.priv, self.run_id, table) if table else None), len(table)  # 디스크 쓰기는 잠금 밖에서 한다
 
     def export_qa(self):
@@ -655,6 +659,7 @@ class Session:
                         "tokens": {"prompt": sum(r["prompt_tokens"] for r in toks),
                                    "completion": sum(r["completion_tokens"] for r in toks)} if toks else UNKNOWN},
             "warnings": self._warn_summary(s),
+            "pack": {"category": self.about["category"], "product": self.about["product"], "approved": self.about["approved_kind"]},  # 직접 적은 문구는 여기에 남기지 않는다
             "models": self.models, "edit": self.edit, "classifier": s["classifier"], "fix": s["fix"], "stt": s["stt"],
             "note": "재생 1회 기준. 경고는 검토 후보이며 법적 위반 판정이 아니다. 원문은 private 경로에만 있다.",
         }
@@ -712,7 +717,8 @@ class App:
     def __init__(self, engine, client, executor_factory, out_dir, private_dir, gpu_factory=None, ctx_out=None,
                  ai_executor_factory=None, make_client=None, model_list=None, default_model=None, classifier=None,
                  transcribe_service=None, aws_usage=None, **opts):
-        """make_client(용도 "judge"·"context", 모델 줄)을 주면 재생마다 고른 모델로 호출부를 만든다. 안 주면 client와 judge_client를 쓴다."""
+        """make_client(용도 "judge"·"context", 모델 줄, 기준 목록)을 주면 재생마다 고른 모델로 호출부를 만든다. 안 주면 client와 judge_client를 쓴다.
+        classifier(기준 목록)은 재생마다 분류기를 새로 만든다: 앞 상품군의 규칙 단어가 남지 않게."""
         self.make_client, self.classifier, self.using = make_client, classifier, {}  # using: 지금 재생이 쓰는 모델(용도별)
         self.models = model_list or models.read()
         self.default_model = models.pick(self.models, default_model or self.models[0]["model"])["model"]
@@ -747,24 +753,26 @@ class App:
         return self.usage.view(s.engine.sent_s if s and s.streaming else 0.0)
 
     def start(self, context_on=False, ai_on=True, judge_model=None, context_model=None, classifier_on=False, threshold=0.5, edits=None,
-              fix_on=False, fix_model=None, qa_model=None):
+              fix_on=False, fix_model=None, qa_model=None, category=None, product=None, approved=None):
         # 잘못된 값은 지금 재생을 건드리기 전에 거절한다
         picked = {"judge": models.pick(self.models, judge_model or self.default_model),
                   "context": models.pick(self.models, context_model or self.default_model),
                   "fix": models.pick([models.WORDS_ONLY, *self.models], fix_model or self.default_fix), "qa": models.pick(self.models, qa_model or self.default_model)}
-        edits = edit.check(edits)
+        edits, about = edit.check(edits), packs.pick(category, product, approved)
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1:
             raise ValueError("분류기 기준은 0~1 사이로 적어 주세요")
         if block := self.stt_block():
             raise SttBlocked(block)
         opts, client = dict(self.opts), self.client
+        criteria = opts.setdefault("criteria", about["criteria"])
+        make = lambda use, m: self.make_client(use, m, criteria)
         if self.make_client:
-            client, opts["judge_client"] = self.make_client("context", picked["context"]), self.make_client("judge", picked["judge"])
-            opts["qa_client"] = self.make_client("qa", picked["qa"])
+            client, opts["judge_client"] = make("context", picked["context"]), make("judge", picked["judge"])
+            opts["qa_client"] = make("qa", picked["qa"])
             if picked["fix"] is not models.WORDS_ONLY:
-                opts["fix_client"] = self.make_client("fix", picked["fix"])
+                opts["fix_client"] = make("fix", picked["fix"])
                 if picked["fix"]["place"] == models.LOCAL:  # 호출 한도는 외부로 나가는 모델에만 둔다
-                    opts["fix_max_calls"], opts["fix_warm"] = None, lambda m=picked["fix"]: self.make_client("warm", m).complete("가", {"text": "가"})
+                    opts["fix_max_calls"], opts["fix_warm"] = None, lambda m=picked["fix"]: make("warm", m).complete("가", {"text": "가"})
         with self.lock:
             if self.session and not self.session.finished:
                 self._close(self.session)
@@ -774,7 +782,7 @@ class App:
             engine = self.engine or aws.Engine(self.transcribe, self.usage)
             self.session = Session(engine, client, self.out_dir, self.private_dir,
                                    executor=self.executor_factory(), ai_executor=self.ai_executor_factory(), fix_executor=self.ai_executor_factory(), gpu=gpu,
-                                   ctx_out=self.ctx_out, classifier=self.classifier if classifier_on else None, threshold=threshold,
+                                   ctx_out=self.ctx_out, classifier=self.classifier(criteria) if classifier_on else None, threshold=threshold, about=about,
                                    model_names={k: m["name"] if m is models.WORDS_ONLY else f"모의({m['model']})" if self.mock else m["model"] for k, m in picked.items()}, edits=edits, **opts)
             self.using = {k: m["model"] for k, m in picked.items()}
             self.session.set_context(context_on)
@@ -840,9 +848,11 @@ def make_handler(app, port_check=True):
                 return self._send(200, page, "text/html; charset=utf-8")
             if u.path == "/api/config":
                 shown = [{"model": m["model"], "text": display.model_option(m), "notice": display.model_notice(m, app.mock)} for m in app.models]
+                packs_view = [{"category": c, "needs_approved": p["needs_approved"], "products": p["products"],
+                               "notice": "" if c == judge.COSMETIC else packs.NOT_MEASURED, "no_approved": packs.NO_APPROVED} for c, p in packs.read().items()]
                 words = {**models.WORDS_ONLY, "text": "단어 목록만", "notice": "이 PC 안에서 단어 목록만으로 고칩니다. 자막이 밖으로 나가지 않습니다"}
                 return self._send(200, {"models": shown, "default": app.default_model, "fix_models": [words, *shown],
-                                        "default_fix": app.default_fix, "limits": edit.LIMITS,
+                                        "default_fix": app.default_fix, "limits": edit.LIMITS, "packs": packs_view,
                                         "stt": app.stt_view()})
             if u.path == "/api/usage":  # 금액 줄은 재생하지 않을 때도 1초마다 가져간다(LC-36)
                 return self._send(200, app.usage_view() if app.usage else {"text": "AWS 사용 금액(추정) · 확인 불가", "level": "broken"})
@@ -876,9 +886,10 @@ def make_handler(app, port_check=True):
                 if u.path == "/api/start":
                     s = app.start(bool(body.get("context")), bool(body.get("ai", True)), body.get("judge_model"), body.get("context_model"),
                                   bool(body.get("classifier")), body.get("threshold", 0.5), body.get("edit"),
-                                  bool(body.get("fix")), body.get("fix_model"), body.get("qa_model"))
+                                  bool(body.get("fix")), body.get("fix_model"), body.get("qa_model"),
+                                  body.get("category"), body.get("product"), body.get("approved"))
                     return self._send(200, {"sid": s.id, "mode": s.engine.label, "device": s.engine.device,
-                                            "model": s.engine.model_name, "using": app.using, "settings": {
+                                            "model": s.engine.model_name, "using": app.using, "pack": f"{s.about['category']} · {display.product_text(s.about)}", "settings": {
                                                 "max_buffer_s": s.max_buffer, "min_silence_s": s.min_silence,
                                                 "partial_interval_s": s.partial_interval, "hint": "켬" if s.engine.hotwords else "끔",
                                                 "period_s": s.ctx.period, "max_calls": s.ctx.max_calls,
@@ -983,13 +994,12 @@ def main(argv=None):
         default = models.pick(model_list, args.model or model_list[0]["model"])
     except ValueError as e:
         ap.error(f"모델 목록(lc/data/models.json): {e}")
-    criteria = load("criteria.json")["criteria"]
     whisper = args.stt == "whisper"
     if args.mode == "real":
         engine = stt.WhisperEngine(None, 0, 0, args.stt_model, args.device, args.compute_type, args.cpu_model) if whisper else None
         executor_factory, gpu_factory = lambda: ThreadPoolExecutor(1), stt.GpuMemPeak
         limits = {"judge": args.ai_time_limit, "fix": correct.LIMIT_S}
-        make_client = lambda use, m: OllamaClient(m["model"], timeout=limits.get(use, args.timeout), think=m.get("think"),
+        make_client = lambda use, m, criteria: OllamaClient(m["model"], timeout=limits.get(use, args.timeout), think=m.get("think"),
                                                   options={"temperature": 0} if use == "fix" else None)
         if whisper:
             print(f"자막: {display.device(engine.device)} · 모델 {engine.model_name}. 음성을 외부로 전송하지 않습니다.")
@@ -1000,9 +1010,9 @@ def main(argv=None):
             print("음성 인식: Amazon Transcribe. 재생하면 음성이 AWS(서울)로 전송됩니다.")
     else:
         engine, executor_factory, gpu_factory = MockLiveEngine() if whisper else None, SyncExecutor, None
-        mocks = {"judge": lambda: MockLiveJudge(criteria, args.mock_judge_delay), "fix": lambda: correct.MockFixClient(args.mock_fix_delay),
-                 "warm": correct.MockFixClient, "qa": qa.MockQaClient, "context": context.MockContextClient}
-        make_client = lambda use, m: mocks[use]()
+        mocks = {"judge": lambda c: MockLiveJudge(c, args.mock_judge_delay), "fix": lambda c: correct.MockFixClient(args.mock_fix_delay),
+                 "warm": lambda c: correct.MockFixClient(), "qa": lambda c: qa.MockQaClient(), "context": lambda c: context.MockContextClient()}
+        make_client = lambda use, m, criteria: mocks[use](criteria)
         service = aws.MockService(words=[w for x in MockLiveEngine.PHRASES for w in (x + ".").split()])
         print("모의 모드: 자막과 AI 답은 정해진 예시입니다. 외부로 보내는 것은 없습니다. 음성 인식도 모의입니다.")
     rate = usage.price()["usd_per_second"]
@@ -1019,7 +1029,7 @@ def main(argv=None):
               ai_executor_factory=lambda: ThreadPoolExecutor(args.ai_parallel), ai_parallel=args.ai_parallel,
               max_buffer=args.max_buffer, min_silence=args.min_silence, partial_interval=args.partial_interval,
               period=args.period, window=args.window, max_calls=args.max_calls,
-              make_client=make_client, model_list=model_list, default_model=default["model"], classifier=MockClassifier(criteria),
+              make_client=make_client, model_list=model_list, default_model=default["model"], classifier=MockClassifier,
               ai_max_calls=args.ai_max_calls, ai_time_limit=args.ai_time_limit,
               fix_words=fix_words, fix_max_calls=args.fix_max_calls, qa_max=args.qa_max, transcribe_service=service, aws_usage=ledger)
     httpd = serve(app, args.port)

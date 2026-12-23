@@ -18,6 +18,7 @@
   #summary { padding-left: 18px; }
   #usage_bar { position: sticky; top: 0; z-index: 2; background: #fff; border-bottom: 1px solid #ccc; padding: 6px 0; }
   #usage { font-weight: bold; } #usage_bar.warn { background: #fe9; } #usage_bar.stop, #usage_bar.broken { background: #fcc; }
+  #pack_now { font-weight: bold; } #pack { margin: 8px 0; } #approved { width: 100%; box-sizing: border-box; } #pack_note { color: #840; font-weight: bold; }
   #stt_msg { color: #c00; font-weight: bold; }
   #stt_msg.stop { border: 3px solid #c00; background: #fdd; color: #900; padding: 12px; margin: 8px 0; font-size: 120%; }
   #stt_msg.stop div:first-child { font-size: 150%; }
@@ -40,9 +41,17 @@
 </style>
 </head>
 <body>
-<div id="usage_bar" aria-live="polite"><span id="usage" title="추정: 이 도구가 AWS로 보낸 음성 길이 × 요금입니다. 무료 사용량과 크레딧은 빼지 않았고, 다른 도구나 다른 사람이 쓴 금액은 들어가지 않습니다. 정확한 청구액은 AWS 결제 화면에서 확인하세요.">AWS 사용 금액(추정) · 불러오는 중</span></div>
+<div id="usage_bar" aria-live="polite"><span id="usage" title="추정: 이 도구가 AWS로 보낸 음성 길이 × 요금입니다. 무료 사용량과 크레딧은 빼지 않았고, 다른 도구나 다른 사람이 쓴 금액은 들어가지 않습니다. 정확한 청구액은 AWS 결제 화면에서 확인하세요.">AWS 사용 금액(추정) · 불러오는 중</span>
+  <div id="pack_now">판정 기준 불러오는 중</div></div>
 <div id="stt_msg" aria-live="assertive"></div>
 <div id="notice" role="alert"></div>
+<div id="pack">
+  <label>상품군 <select id="category"></select></label>
+  <label>시험용 상품 <select id="product"></select></label>
+  <label id="approved_box" hidden>인정받은 기능성 <input id="approved" maxlength="300" autocomplete="off" placeholder="예: 간 건강에 도움을 줄 수 있음"></label>
+  <div id="pack_note" aria-live="polite"></div>
+  <div class="help">상품은 지어낸 시험용입니다. 상품 이름은 기록에만 남고, AI에는 상품군과 인정받은 기능성을 발언과 함께 보냅니다.</div>
+</div>
 <section id="now" class="c" aria-live="polite" aria-label="지금 상태">
   <div id="now_base">재생 전</div>
   <div id="now_card"></div>
@@ -359,14 +368,37 @@ function showNotes() {
   $("n_out").textContent = `음성 인식: ${sttConf?.text ?? ""} · AI 판정: ${!$("ai").checked ? "꺼짐" : judge.notice.startsWith("모의") ? "모의" : judge.text}`;
 }
 
+// 상품군과 상품(LC-57). 재생을 시작할 때의 선택으로 판정하고, 재생 중에 바꾼 것은 다음 재생부터 쓴다
+let packs = [], packUsed = null;  // packUsed: {text: 서버가 받은 판정 기준, picked: 그때의 선택}
+const packOf = () => packs.find(p => p.category === $("category").value);
+function packPicked() {
+  const p = packOf();
+  return { category: p.category, product: $("product").value, approved: p.needs_approved ? $("approved").value.trim() : null };
+}
+function drawPack() {
+  if (!packs.length) return;
+  const p = packOf(), now = packPicked(), text = `${now.category} · 시험용 상품 ${now.product}` + (p.needs_approved ? ` · 인정받은 기능성: ${now.approved || "없음"}` : "");
+  const same = packUsed && JSON.stringify(now) === packUsed.picked;
+  $("pack_now").textContent = !packUsed ? `판정 기준: ${text}` : `${sid ? "지금 판정" : "지난 재생의 판정"}: ${packUsed.text}` + (same ? "" : ` → 다음 재생부터: ${text}`);
+  $("approved_box").hidden = !p.needs_approved;
+  $("pack_note").replaceChildren(...[p.needs_approved && !now.approved ? p.no_approved : "", p.notice].filter(Boolean).map(t => {
+    const d = document.createElement("div"); d.textContent = t; return d;
+  }));
+}
+function pickProduct() { $("approved").value = packOf().products.find(x => x.name === $("product").value).approved; drawPack(); }
+function pickCategory() { $("product").replaceChildren(...packOf().products.map(x => new Option(x.name, x.name))); pickProduct(); }
+$("category").onchange = pickCategory; $("product").onchange = pickProduct; $("approved").oninput = drawPack;
+
 async function start(edit) {
+  const pack = packPicked();
   using = Object.fromEntries(USES.map(use => [use, $("m_" + use).value])); showNotes();  // 답을 기다리는 동안 선택을 바꿔도 보낸 값을 알린다
   try {
     const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked, judge_model: using.judge || null,
       context_model: using.context || null, classifier: $("cls").checked, threshold: $("cls_at").valueAsNumber, edit,
-      fix: $("fix").checked, fix_model: using.fix || null, qa_model: using.qa || null });
+      fix: $("fix").checked, fix_model: using.fix || null, qa_model: using.qa || null, ...pack });
     if (r.error) throw Object.assign(new Error(r.error), { stop: r.stt_stop });
     sid = lastSid = r.sid; since = 0; using = r.using; qaUsing = using.qa; showNotes();
+    packUsed = { text: r.pack, picked: JSON.stringify(pack) }; drawPack();
     $("info").textContent = r.view;
   } catch (e) { using = null; showNotes(); throw e; }
   document.querySelectorAll(".line").forEach(x => x.remove()); $("warns").textContent = ""; cards = {}; $("now_base").textContent = "듣는 중"; drawNow(); $("notice").textContent = ""; $("partial").textContent = ""; $("summary").textContent = ""; $("export_msg").textContent = "";
@@ -389,7 +421,7 @@ async function stopNow() {
   clearInterval(poll);
   const summary = await api("/api/finish", { sid });
   $("summary").replaceChildren(...summary.view.map(x => { const li = document.createElement("li"); li.textContent = x; return li; }));
-  sid = using = null; showNotes(); $("status").textContent = "정지(결과 파일 저장됨)"; setButtons();
+  sid = using = null; showNotes(); drawPack(); $("status").textContent = "정지(결과 파일 저장됨)"; setButtons();
 }
 
 // 정지 뒤에도 다음 재생 전까지는 방금 재생(lastSid)을 추출한다. 저장 위치는 서버가 정한다
@@ -444,6 +476,7 @@ $("play").onclick = async () => {
 
 (async () => {  // 모델 목록과 편집 범위는 서버가 정한다
   const c = await (await fetch("/api/config")).json();
+  packs = c.packs; $("category").replaceChildren(...packs.map(p => new Option(p.category, p.category))); pickCategory();
   models = c.models; fixModels = c.fix_models;
   for (const use of USES) {
     const sel = $("m_" + use);

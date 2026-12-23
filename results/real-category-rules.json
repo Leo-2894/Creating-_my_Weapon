@@ -1,0 +1,91 @@
+{
+  "화장품": {
+    "violations": 8,
+    "caught": 3,
+    "normal": 8,
+    "wrong": 2,
+    "hits": {
+      "S01": {
+        "label": "위반",
+        "words": [
+          [
+            "C05",
+            "줄기세포"
+          ]
+        ]
+      },
+      "S04": {
+        "label": "정상",
+        "words": [
+          [
+            "C04",
+            "시술"
+          ]
+        ]
+      },
+      "S12": {
+        "label": "위반",
+        "words": [
+          [
+            "C04",
+            "레이저"
+          ]
+        ]
+      },
+      "S13": {
+        "label": "정상",
+        "words": [
+          [
+            "C01",
+            "아토피"
+          ]
+        ]
+      },
+      "S16": {
+        "label": "위반",
+        "words": [
+          [
+            "C01",
+            "아토피"
+          ]
+        ]
+      }
+    },
+    "pack": "bb8b076590902729d507751475f71e59f3a1d937e8569d270a7148d08362d57b"
+  },
+  "건강기능식품": {
+    "violations": 8,
+    "caught": 0,
+    "normal": 8,
+    "wrong": 2,
+    "hits": {
+      "S23": {
+        "label": "정상",
+        "words": [
+          [
+            "H02",
+            "약을 대신"
+          ]
+        ]
+      },
+      "S30": {
+        "label": "정상",
+        "words": [
+          [
+            "H01",
+            "치료"
+          ]
+        ]
+      }
+    },
+    "pack": "d5f4af7db50616cbed8c9de3f0341da1fc379ff27f6612da8b0cd3db808d97e3"
+  },
+  "일반식품": {
+    "violations": 8,
+    "caught": 0,
+    "normal": 8,
+    "wrong": 0,
+    "hits": {},
+    "pack": "f9d39f2c7a1b1a7d9ebf4adfb56eb8abc91f090d2d09193c589827fbd7a5bab6"
+  }
+}
