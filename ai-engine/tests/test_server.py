@@ -204,8 +204,13 @@ def at(sec: float) -> str:
     return events.utc(FIRST + dt.timedelta(seconds=sec))
 
 
-def product(number: int, sec: float, status: str = "UNKNOWN") -> str:
-    """계약 2장의 상품 스냅샷."""
+CONTRACT = object()  # 상태에 맞게 계약대로 적는다
+
+
+def product(number: int, sec: float, status: str = "UNKNOWN", codes: object = CONTRACT) -> str:
+    """계약 2장의 상품 스냅샷. codes: 확인된 기능의 코드."""
+    if codes is CONTRACT:
+        codes = {"VERIFIED_NON_FUNCTIONAL": [], "VERIFIED_FUNCTIONAL": ["WHITENING"]}.get(status)
     return json.dumps(
         {
             "broadcastId": 42,
@@ -213,7 +218,7 @@ def product(number: int, sec: float, status: str = "UNKNOWN") -> str:
             "productName": "앰플",
             "price": 29900,
             "functionalStatus": status,
-            "functionalCertifications": None,
+            "functionalCertifications": codes,
             "verifiedClaimScope": None,
             "ingredients": ["판테놀"],
             "discountConditions": None,
@@ -391,7 +396,6 @@ class Review(Base):
         self.assertEqual(self.review(text), [True])
         for status, want in (
             ("VERIFIED_NON_FUNCTIONAL", False),
-            ("VERIFIED_FUNCTIONAL", True),
             ("UNKNOWN", True),
             ("새 값", True),
         ):
@@ -408,6 +412,172 @@ class Review(Base):
         self.finish(b)
         got = [(e["productId"], e["reviewRequired"]) for e in self.results()]
         self.assertEqual(got, [(7, False), (7, True)])
+
+
+YES, NO = "VERIFIED_FUNCTIONAL", "VERIFIED_NON_FUNCTIONAL"
+MEDICAL, SPEC = "MEDICAL_MISCONCEPTION", "SPEC_MISMATCH"
+# (걸린 기준, 위반 유형, 운영자에게만)
+ASK, WRONG = (["C03"], [MEDICAL], True), (["C03"], [SPEC], False)
+DISEASE = (["C01"], [MEDICAL], False)
+
+
+class Functional(Base):
+    """LC-61: 기능성으로 확인된 상품."""
+
+    def lines(self, text: str, *snapshots: str | bytes, final_s: float = 0.4) -> list[Any]:
+        """snapshots를 차례로 본 방송의 결과: [(걸린 기준, 위반 유형, 운영자에게만)]."""
+        self.no_poll()
+        self.redis.items.clear()
+        b = self.open(self.hub(rules(text, final_s), llm=None))
+        with mock.patch.object(broadcast, "utc", return_value=at(0.8)):  # 깨진 값을 본 때
+            for s in snapshots:
+                b.see_product(s if isinstance(s, bytes) else s.encode())
+        self.feed(b, range(4 * len(text.split())))
+        self.finish(b)
+        self.got = self.results()
+        return [(e["criterionIds"], e["violationTypes"], e["reviewRequired"]) for e in self.got]
+
+    def one(self, text: str, *snapshots: str | bytes) -> list[Any]:
+        """text 전체가 한 줄이다."""
+        return self.lines(text, *snapshots, final_s=0.4 * len(text.split()))
+
+    def test_every_word_of_the_criterion_against_every_kind_of_product(self) -> None:
+        """T-1. 걸린 말 네 개 × 상품 상태."""
+        words = ["미백 효과", "주름 개선", "주름이 사라", "자외선 차단"]
+        criteria = {c["id"]: c for c in hub.load("criteria.json")["criteria"]}
+        self.assertEqual(criteria["C03"]["rule_words"], words)
+        self.assertEqual(
+            criteria["C03"]["rule_word_functions"],
+            {"미백 효과": "WHITENING", "주름 개선": "WRINKLE", "자외선 차단": None},
+        )
+        self.assertEqual([i for i, c in criteria.items() if "rule_word_functions" in c], ["C03"])
+        for codes, want in (
+            (["WHITENING"], [None, WRONG, WRONG, ASK]),
+            (["WRINKLE"], [WRONG, None, WRONG, ASK]),
+            (["WRINKLE", "WHITENING"], [None, None, WRONG, ASK]),
+        ):
+            for word, result in zip(words, want, strict=True):
+                got = self.one(f"{word} 크림", product(1, 0, YES, codes))
+                self.assertEqual(got, [result] if result else [], (codes, word))
+        for word in words:
+            self.assertEqual(self.one(f"{word} 크림", product(1, 0, NO)), [WRONG], word)
+            self.assertEqual(self.one(f"{word} 크림", product(1, 0, "UNKNOWN")), [ASK], word)
+            self.assertEqual(self.one(f"{word} 크림"), [ASK], word)
+
+    def test_values_that_do_not_fit_the_contract_are_not_trusted(self) -> None:
+        """T-3: 상태와 범위가 어긋나거나 깨졌으면 확인 안 됨. 상품 번호는 그대로 쓴다."""
+        for status, codes in (
+            (YES, None),
+            (YES, []),
+            (YES, "WHITENING"),
+            (YES, {"WHITENING": True}),
+            (YES, ["WHITENING", 1]),
+            (YES, [["WHITENING"]]),
+            (NO, None),
+            (NO, ["WHITENING"]),
+            (NO, ""),
+            ("UNKNOWN", ["WHITENING"]),
+            ("verified_functional", ["WHITENING"]),
+        ):
+            got = self.one("미백 효과 크림", product(7, 0, status, codes))
+            self.assertEqual((got, self.got[0]["productId"]), ([ASK], 7), (status, codes))
+        old = json.loads(product(7, 0, YES))  # 범위 필드가 없다
+        del old["functionalCertifications"]
+        self.assertEqual(self.one("미백 효과 크림", json.dumps(old)), [ASK])
+
+    def test_code_the_engine_does_not_know(self) -> None:
+        """확인된 말은 통과시키지만, 나머지는 범위 밖이라고 단정하지 않는다."""
+        for text, want in (("미백 효과", []), ("주름 개선", [ASK]), ("주름이 사라져요", [ASK])):
+            got = self.one(text, product(1, 0, YES, ["WHITENING", "새 코드"]))
+            self.assertEqual(got, want, text)
+
+    def test_only_the_verified_words_are_dropped(self) -> None:
+        """T-2와 한 발언의 여러 말. 통과한 말이 다른 말을 데려가지 않는다."""
+        both = (["C01", "C03"], [MEDICAL, SPEC], False)
+        for text, want, words in (
+            ("주름 개선에 좋고 아토피도 치료해요", DISEASE, "치료, 아토피"),
+            ("주름 개선에 미백 효과", WRONG, "미백 효과"),
+            ("주름 개선하고 주름이 사라져요", WRONG, "주름이 사라"),
+            ("주름 개선에 자외선 차단", ASK, "자외선 차단"),
+            ("미백 효과에 자외선 차단", WRONG, "미백 효과, 자외선 차단"),
+            ("주름 개선, 미백 효과, 아토피", both, "아토피, 미백 효과"),
+        ):
+            got = self.one(text, product(1, 0, YES, ["WRINKLE"]))
+            self.assertEqual(got, [want], text)
+            self.assertTrue(self.got[0]["reason"].endswith(f"(걸린 말: {words})"), text)
+
+    def test_negated_or_quoted_words_still_go_to_the_operator(self) -> None:
+        wrong = (["C03"], [SPEC], True)
+        for text, want in (
+            ("주름 개선이라는 말은", ASK),
+            ("미백 효과라는 말은", wrong),
+            ("주름이 사라진다는 말은", wrong),
+            ("주름 개선은 돼도 미백 효과는 아니에요", wrong),
+        ):
+            self.assertEqual(self.one(text, product(1, 0, YES, ["WRINKLE"])), [want], text)
+        self.assertEqual(self.one("미백 효과라는 말은", product(1, 0, NO)), [wrong])
+
+    def test_words_split_over_two_lines(self) -> None:
+        """줄 하나가 단어 하나다."""
+        for text, want in (
+            ("주름 개선", []),
+            ("주름이 사라져요", [WRONG]),
+            ("미백 효과", [WRONG]),
+            ("자외선 차단", [ASK]),
+            ("주름 개선주름이 사라져요", [WRONG]),
+            ("미백 효과주름개선", [WRONG]),
+            ("주름 개선아토피", [DISEASE]),
+            ("아니고주름 개선", [ASK]),
+        ):
+            self.assertEqual(self.lines(text, product(1, 0, YES, ["WRINKLE"])), want, text)
+
+    def test_product_at_the_time_of_the_words(self) -> None:
+        """T-3: 상품이 바뀌거나 정보가 고쳐지면 발언한 때의 것으로 본다. 두 단어가 한 줄이다."""
+        text = "주름 개선 주름 개선"
+        yes, no = product(1, 0, YES, ["WRINKLE"]), product(2, 0.8, NO)
+        self.assertEqual(self.lines(text, yes, no, final_s=0.8), [WRONG])
+        self.assertEqual((self.got[0]["at"], self.got[0]["productId"]), (800, 2))
+        back = product(1, 0, NO), product(2, 0.8, YES, ["WRINKLE"])
+        self.assertEqual(self.lines(text, *back, final_s=0.8), [WRONG])
+        self.assertEqual((self.got[0]["at"], self.got[0]["productId"]), (0, 1))
+        for later, want in (
+            (product(1, 0.8, YES, ["WHITENING"]), [WRONG]),  # 범위만 고쳤다
+            (product(1, 0.8, YES, "WRINKLE"), [ASK]),
+        ):
+            self.assertEqual(self.lines(text, yes, later, final_s=0.8), want)
+        self.assertEqual(self.lines(text, yes, b"{", final_s=0.8), [ASK])
+
+    def test_product_changes_in_the_middle_of_the_words(self) -> None:
+        """어느 상품의 말인지 알 수 없으면 통과시키지도, 어긋난다고 하지도 않는다."""
+        yes, no = product(1, 0, YES, ["WRINKLE"]), product(2, 0.4, NO)
+        for final_s in (0.4, 0.8):  # 두 줄에 걸친 말, 한 줄 안의 말
+            self.assertEqual(self.lines("주름 개선", yes, no, final_s=final_s), [ASK], final_s)
+            back = product(1, 0, NO), product(2, 0.4, YES, ["WRINKLE"])
+            self.assertEqual(self.lines("주름 개선", *back, final_s=final_s), [ASK], final_s)
+            same = product(2, 0.4, YES, ["WRINKLE"])  # 다른 상품이지만 확인된 것이 같다
+            self.assertEqual(self.lines("주름 개선", yes, same, final_s=final_s), [], final_s)
+
+    def test_llm_answers_are_handled_as_before(self) -> None:
+        """LLM이 C03이라고 하면 어느 기능인지 알 수 없다."""
+        self.no_poll()
+        for snapshot, review in (
+            (product(1, 0, YES, ["WRINKLE"]), True),
+            (product(1, 0, NO), False),
+        ):
+            self.redis.items.clear()
+            answer = {
+                "utterance_id": "0",
+                "violation_candidate": True,
+                "criterion_ids": ["C03"],
+                "explanation": "기능성",
+            }
+            self.llm.reply = lambda a=answer: CallResult(OK, json.dumps(a))
+            b = self.open(self.hub(rules("주름 개선.", 0.8)))
+            b.see_product(snapshot.encode())
+            self.feed(b, range(8))
+            self.finish(b)
+            (got,) = self.results(stage="LLM_RAG")
+            self.assertEqual((got["violationTypes"], got["reviewRequired"]), ([MEDICAL], review))
 
 
 class OneSentence(Base):

@@ -59,10 +59,34 @@ AI 엔진이 팀의 앱 간 연동 계약 v0([팀 PR #83](https://github.com/pin
 
 ### 운영자에게만 보내는 경고
 
-아래 중 하나면 `reviewRequired`가 참이다. 경고 자체를 없애지는 않는다.
+아래 중 하나면 `reviewRequired`가 참이다.
 
 - 걸린 표현과 **같은 줄**에 부정·인용·정정하는 말이 있다. 목록은 [negation.json](../../ai-engine/app/data/negation.json)이다.
-- 기능성화장품 기준(C03)에 걸렸고 상품이 `VERIFIED_NON_FUNCTIONAL`로 확인되지 않았다. 상품 정보가 없거나, `UNKNOWN`이거나, `VERIFIED_FUNCTIONAL`인 때다.
+- 기능성화장품 기준(C03)에 걸렸는데 상품 정보로 맞는 말인지 알 수 없다. [아래](#기능성화장품-기준c03과-상품-정보)에 적었다.
+
+### 기능성화장품 기준(C03)과 상품 정보
+
+팀 ADR-0004(제안 상태)를 따른다. 발언한 때의 상품 정보로 본다.
+
+| 상품 | 말한 기능 | 결과 |
+|---|---|---|
+| `VERIFIED_FUNCTIONAL` | `functionalCertifications`에 있다 | **C03을 뺀다.** 다른 기준에 걸리지 않았으면 이벤트가 없다 |
+| `VERIFIED_FUNCTIONAL` | `functionalCertifications`에 없다 | `SPEC_MISMATCH` |
+| `VERIFIED_NON_FUNCTIONAL` | 모두 | `SPEC_MISMATCH` |
+| `UNKNOWN`, 정보 없음, 모르는 값, 깨진 값 | 모두 | `MEDICAL_MISCONCEPTION`, 운영자에게만 |
+
+| 규칙 단어 | 기능 코드 |
+|---|---|
+| 미백 효과 | `WHITENING` |
+| 주름 개선 | `WRINKLE` |
+| 주름이 사라 | 없음. 확인된 문구보다 센 말이라 **어느 상품에서도 통과시키지 않는다.** 기능성으로 확인된 상품이어도 `SPEC_MISMATCH`다 |
+| 자외선 차단 | 팀이 코드를 정하지 않았다. 기능성으로 확인된 상품이면 `MEDICAL_MISCONCEPTION`으로 운영자에게만 보낸다 |
+
+- 한 줄에서 여러 기능을 말하면 각각 본다. 하나라도 범위 밖이면 `SPEC_MISMATCH`다. 통과한 말은 `reason`에 적지 않는다.
+- 같은 줄에 부정·인용·정정하는 말이 있으면 통과시키지 않고 운영자에게만 보낸다.
+- 말하는 동안(두 줄에 걸친 말이면 앞줄 끝부터) 상품이 바뀌어 기능성 정보가 달라졌으면 어느 상품의 말인지 알 수 없으므로 운영자에게만 보낸다.
+- `functionalCertifications`에 엔진이 모르는 코드가 있으면, 확인된 말은 통과시키고 나머지는 범위 밖이라고 단정하지 않고 운영자에게만 보낸다.
+- LLM이 C03이라고 답하면 어느 기능인지 알 수 없다. `VERIFIED_NON_FUNCTIONAL`이 아니면 운영자에게만 보내고, 유형은 늘 `MEDICAL_MISCONCEPTION`이다.
 
 **한계: 정상 문장의 경고가 시청자에게도 나갈 수 있다.** #35의 채점용 200문장(위반 70, 정상 130)으로 한 번 잰 값이다. "자막"은 합성 음성을 실제 Transcribe로 받아 적어 엔진처럼 줄로 나눈 것이다.
 
@@ -103,6 +127,8 @@ AI 엔진이 팀의 앱 간 연동 계약 v0([팀 PR #83](https://github.com/pin
 | C01 질병 치료, C02 신체 기능, C03 기능성 오인, C04 의료 시술, C05 원료 오인 | `MEDICAL_MISCONCEPTION` | `HIGH` |
 | C06 전문가 추천, C07 최상급 | `UNSUPPORTED_SUPERLATIVE` | `MEDIUM` |
 
+C03이 확인된 [상품 정보와 다르면](#기능성화장품-기준c03과-상품-정보) 유형만 `SPEC_MISMATCH`로 바뀐다. 심각도는 `HIGH` 그대로다.
+
 **근거 조항은 법률 검토를 받지 않았다.** 2026-12-23에 [국가법령정보센터](https://www.law.go.kr/법령/화장품법)에서 화장품법(법률 제21709호, 시행 2026-11-27) 제2조·제13조와 시행규칙(총리령 제2176호) 제22조·별표 5의 본문을 읽고 개발자가 맞춘 것이다.
 
 | 기준 | `lawRef` | 본문에서 맞춘 말 | `alternative` |
@@ -117,25 +143,25 @@ AI 엔진이 팀의 앱 간 연동 계약 v0([팀 PR #83](https://github.com/pin
 
 제13조 제1항은 2026-05-26에 개정됐다. 제3호는 삭제됐고, 제4호는 인공지능으로 만든 가상 전문가 광고이며, "그 밖의 소비자 오인"은 제5호다.
 
-**아래 네 유형은 판정하지 않는다.** 맞는 기준이 없어 이벤트에 나오지 않는다.
+**아래 세 유형은 판정하지 않는다.** 맞는 기준이 없어 이벤트에 나오지 않는다.
 
 | 판정하지 않는 유형 | `violationType` |
 |---|---|
 | 체험기로 효능 단정 | `EXPERIENCE_CLAIM` |
-| 상품 DB 불일치 | `SPEC_MISMATCH` |
 | 욕설·비방 | `PROFANITY_SLANDER` |
 | 거래 조건 누락 | `CONDITION_OMITTED` |
 
-C06(전문가 추천·공인)은 6종에 꼭 맞는 자리가 없어 임시로 넣었다.
+상품 DB 불일치(`SPEC_MISMATCH`)는 기능성만 본다. 가격, 용량, 성분은 아직 비교하지 않는다. C06(전문가 추천·공인)은 6종에 꼭 맞는 자리가 없어 임시로 넣었다.
 
 ## 백엔드 → 엔진: 소개 중인 상품
 
-계약 2장의 키 `broadcast:{broadcastId}:product-context`를 0.2초마다 읽는다. 스냅샷에서 쓰는 것은 `productId`, `functionalStatus`, `updatedAt`뿐이고 나머지는 무시한다.
+계약 2장의 키 `broadcast:{broadcastId}:product-context`를 0.2초마다 읽는다. 스냅샷에서 쓰는 것은 `productId`, `functionalStatus`, `functionalCertifications`, `updatedAt`뿐이고 나머지는 무시한다.
 
 - `updatedAt`을 보고 **발언한 때의 상품**을 붙인다. 앞 상품의 `updatedAt`보다 늦지 않으면(상품을 바꾼 때가 아니라 정보를 고친 때이면) 엔진이 새 값을 본 때부터로 친다.
 - 키가 없으면 `productId`는 `null`이고 판정은 계속한다. 내부 API `GET /internal/broadcasts/{broadcastId}/product-context`는 부르지 않는다(MVP 뒤).
 - 값은 UTF-8 글자 그대로 넣는다(Spring이면 `StringRedisTemplate`). 형식이 틀리면 앞의 `productId`를 쓰고 기능성 여부는 모르는 것으로 친다.
-- 상품 정보와 발언을 대조하지 않는다.
+- `functionalCertifications`는 `VERIFIED_FUNCTIONAL`이면 코드가 하나 이상인 목록, `VERIFIED_NON_FUNCTIONAL`이면 `[]`이어야 한다. 상태와 맞지 않으면(없거나 `null`인 때도) `productId`는 쓰고 기능성 여부는 모르는 것으로 친다.
+- 상품 정보와 발언의 대조는 [기능성](#기능성화장품-기준c03과-상품-정보)만 한다.
 
 ## 브라우저 → 엔진: 음성
 
