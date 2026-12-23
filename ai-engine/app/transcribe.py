@@ -225,6 +225,9 @@ def decode_event(data: bytes) -> tuple[dict[str, str | bytes], bytes]:
 
 
 # WebSocket(RFC 6455, 클라이언트 쪽만) ----------------------------------------------------
+NORMAL = struct.pack(">H", 1000)  # 닫는 이유: 정상
+
+
 class HandshakeError(Exception):
     def __init__(self, status: int, body: str) -> None:
         super().__init__(status)
@@ -296,12 +299,12 @@ class WebSocket:
                 self.sending = None
 
     def recv(self) -> tuple[int, bytes]:
-        """다음 메시지 (op, 내용). 서버가 닫으면 (8, b'')."""
+        """다음 메시지 (op, 내용). 서버가 닫겠다고 알리면 op이 8이고, 알리지 않고 끊기면 오류다."""
         parts, op = [], None
         while True:
             h = self.f.read(2)
             if len(h) < 2:
-                return 8, b""
+                raise ConnectionError("닫는다는 말 없이 끊겼다")
             self.asked = None
             n = h[1] & 0x7F
             if n == 126:
@@ -418,6 +421,9 @@ class Connection:
             while True:
                 op, data = self.ws.recv()
                 if op == 8:
+                    # 끝 신호를 받은 AWS는 남은 결과를 모두 보낸 뒤 1000(정상)으로 닫는다
+                    if not (self.ending and data[:2] in (NORMAL, b"")):
+                        why = NETWORK
                     break
                 heads, body = decode_event(data)
                 if heads.get(":message-type") == "exception":
@@ -435,9 +441,7 @@ class Connection:
                 "Transcribe 결과를 받다가 끊겼다: %s",
                 type(e).__name__,
             )
-            why = None if self.ending else NETWORK
-        else:
-            why = why or (None if self.ending else NETWORK)
+            why = NETWORK
         if self.ws.dead:
             why = STALLED
         self.ws.release()
@@ -624,6 +628,7 @@ class Engine:
         self.gaps: list[list[float]] = []
         self.lost: str | None = None  # 끊긴 이유
         self.opened = 0.0  # 지금 연결이 시작된 시각
+        self.heard_at = -1.0  # 결과를 준 마지막 연결이 시작된 시각
 
     def append(self, pcm: bytes) -> None:
         self.q.append((self.pos, pcm))
@@ -638,11 +643,17 @@ class Engine:
                 conn.finish()
 
     def _gap(self, s: float, e: float) -> None:
-        if e - s > 1e-6:
-            if self.gaps and s - self.gaps[-1][1] <= 1e-6:
-                self.gaps[-1][1] = e
-            else:
-                self.gaps.append([s, e])
+        """닫던 연결이 늦게 끊기면 앞의 구간이 나중에 온다: 시각 순서로 두고 맞닿으면 잇는다."""
+        if e - s <= 1e-6:
+            return
+        with self.lock:
+            out: list[list[float]] = []
+            for a, b in sorted([*self.gaps, [s, e]]):
+                if out and a - out[-1][1] <= 1e-6:
+                    out[-1][1] = max(out[-1][1], b)
+                else:
+                    out.append([a, b])
+            self.gaps[:] = out
 
     def _lost_gap(self, at: float, opened: float | None = None) -> None:
         """끊긴 연결에서 받은 말을 모두 내고, 그 뒤부터 at까지를 빠진 구간으로 남긴다.
@@ -671,7 +682,7 @@ class Engine:
         """받는 스레드에서 불린다."""
         with self.lock:
             span = self.closing.pop(conn, None)
-            if span and why == STALLED:  # 끝 신호에도 답이 없었다: 마지막 말을 못 받았다
+            if span and why:  # 정상으로 닫히지 않았다: 마지막 말을 못 받았을 수 있다
                 self._lost_gap(span[1], span[0])
             if conn is not self.conn:
                 return
@@ -691,10 +702,14 @@ class Engine:
             if not late:
                 self._closed(conn, why)
 
+        def on_result(r: dict[str, Any]) -> None:
+            self.lines.update(r, at)
+            self.heard_at = max(self.heard_at, at)
+
         def run() -> None:
             nonlocal conn, error
             try:
-                conn = self.service.connect(lambda r: self.lines.update(r, at), on_close)
+                conn = self.service.connect(on_result, on_close)
             except Exception as e:
                 error = e
             with lock:
@@ -810,6 +825,7 @@ class MockService:
     words: 들은 것으로 칠 단어를 차례로 돌려 쓴다(없으면 모의1, 모의2, …).
     fail: 연결할 때마다 하나씩 꺼내 쓰는 오류 종류(None이면 연결됨).
     drops: 연결마다 하나씩 꺼내 쓰는 (이만큼 보낸 뒤, 끊긴 이유).
+    cuts: 연결마다 하나씩 꺼내 쓰는, 끝 신호 뒤에 남은 결과 없이 끊긴 이유(None이면 정상 종료).
     실제 연결처럼 0.1초씩 보내므로 소리 조각 가운데에서도 끊긴다.
     """
 
@@ -822,7 +838,9 @@ class MockService:
         fail: Iterable[str | None] = (),
         drops: Iterable[tuple[float, str]] = (),
         words: Iterable[str] = (),
+        cuts: Iterable[str | None] = (),
     ) -> None:
+        self.cuts = list(cuts)
         self.word_s, self.stable_s = word_s, stable_s
         self.final_s, self.punct = final_s, punct_every
         self.words = list(words)
@@ -898,8 +916,10 @@ class _MockConn:
     def finish(self) -> None:
         if self.alive:
             self.alive = False
-            self._emit(True)
-            self.on_close(None)
+            why = self.svc.cuts.pop(0) if self.svc.cuts else None
+            if not why:
+                self._emit(True)
+            self.on_close(why)
 
     def abort(self) -> None:
         self.alive = False

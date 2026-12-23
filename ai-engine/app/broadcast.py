@@ -140,23 +140,26 @@ class Stream(Engine):
             super()._gap(s, e)
             if e - s <= 1e-6:
                 return
-            if self.missed:
-                a, b, why = self.missed[-1]
-                if why == self.why and abs(s - b) <= 1e-6:
-                    self.missed[-1] = (a, e, why)
-                    return
-            self.missed.append((s, e, self.why))
+            out: list[tuple[float, float, str]] = []
+            for a, b, why in sorted([*self.missed, (s, e, self.why)]):
+                if out and why == out[-1][2] and a - out[-1][1] <= 1e-6:
+                    out[-1] = (out[-1][0], max(out[-1][1], b), why)
+                else:
+                    out.append((a, b, why))
+            self.missed = out
+
+    def cut(self) -> bool:
+        """받아쓰기가 끊긴 뒤 아직 돌아오지 않았다. 새 연결이 말을 받아 적어야 돌아온 것이다."""
+        with self.lock:
+            back = self.conn is not None and self.heard_at >= self.opened
+            return bool(self.missed) and self.missed[-1][2] == STT_DISCONNECTED and not back
 
     def finished(self, ended: bool) -> list[tuple[float, float, str]]:
-        """끝난 구간을 꺼낸다. 받아쓰기가 아직 멈춰 있는 구간은 방송이 끝나야 닫힌다."""
+        """끝난 구간을 꺼낸다. 받아쓰기가 돌아오지 않은 마지막 구간은 더 길어질 수 있어 남긴다."""
         with self.lock:
-            still = [
-                g
-                for g in self.missed
-                if not ended and self.error and g[2] == STT_DISCONNECTED and g[1] >= self.pos - 1e-6
-            ]
-            out = [g for g in self.missed if g not in still]
-            self.missed = still
+            keep = 1 if self.cut() and not ended else 0
+            n = len(self.missed) - keep
+            out, self.missed = self.missed[:n], self.missed[n:]
             return out
 
 
@@ -167,7 +170,9 @@ class Broadcast:
         stt: Service | MockService,
         parts: Parts,
         on_done: Callable[["Broadcast"], None] = lambda b: None,
+        since: float | None = None,
     ) -> None:
+        """since: 같은 세션이 침묵으로 끝났던 소리 위치(초). 그 뒤 첫 소리까지도 빠진 구간이다."""
         self.id, self.session = hello.broadcastId, hello.sessionId
         self.captured_at, self.parts, self.on_done = hello.capturedAt, parts, on_done
         self.first = dt.datetime.fromisoformat(hello.capturedAt)
@@ -175,7 +180,9 @@ class Broadcast:
         self.stream = Stream(stt, parts.usage)
         self.inbox: queue.SimpleQueue[tuple[int, bytes] | None] = queue.SimpleQueue()
         self.stopped = False  # 서버가 꺼진다
-        self.ended = False  # 더 받지 않는다
+        self.gate = threading.Lock()  # inbox에 넣는 것과 ended를 함께 바꾼다
+        self.ended = False  # 끝났거나 끝나기로 했다. 소리를 더 받지 않는다
+        self.since, self.silent_end = since, False  # silent_end: 소리가 오래 오지 않아 끝났다
         # 음성
         self.next: int | None = None  # 다음 순번
         self.heard, self.flowing, self.retry_at = time.monotonic(), True, 0.0
@@ -190,20 +197,26 @@ class Broadcast:
         self.thread.start()
 
     # 밖에서 부르는 것 ----------------------------------------------------------------------
-    def feed(self, seq: int, pcm: bytes) -> None:
-        self.inbox.put((seq, pcm))
+    def feed(self, seq: int, pcm: bytes) -> bool:
+        """받지 않았으면 False. 받은 소리는 모두 처리한다."""
+        with self.gate:
+            if not self.ended:
+                self.inbox.put((seq, pcm))
+            return not self.ended
 
     def end(self) -> None:
-        self.inbox.put(None)
+        with self.gate:
+            self.ended = True
+            self.inbox.put(None)
 
     def stop(self) -> None:
         """서버가 꺼진다."""
         self.stopped = True
-        self.inbox.put(None)
+        self.end()
 
     def mode(self) -> str:
         """헬스와 로그에만 쓴다. 계약에 값이 없어 백엔드로 보내지 않는다."""
-        if self.stream.error or not self.flowing:
+        if self.stream.error or self.stream.cut() or not self.flowing:
             return "NOT_ANALYZING"
         return "RULE_LLM" if self.later and not self.later.down else "RULE_ONLY"
 
@@ -233,7 +246,6 @@ class Broadcast:
         try:
             while not self._step():
                 pass
-            self.ended = True
             self._finish()
         except Exception as e:
             log.error("방송을 마무리하다가 난 오류: %r %s", self.session, type(e).__name__)
@@ -267,7 +279,7 @@ class Broadcast:
             item, quiet = self.inbox.get(timeout=0.1), 0.0
         except queue.Empty:
             item, quiet = (), time.monotonic() - self.heard
-        if item is None or quiet > KEEP_S:
+        if item is None or quiet > KEEP_S and self._silent():
             return True
         try:
             if item:
@@ -286,9 +298,20 @@ class Broadcast:
             log.info("상태: %r %s", self.session, mode)
         return False
 
+    def _silent(self) -> bool:
+        """소리가 오래 오지 않아 끝낸다. 그 순간 소리가 왔으면 끝내지 않는다."""
+        with self.gate:
+            if not self.inbox.empty():
+                return False
+            self.ended = self.silent_end = True
+            return True
+
     def _piece(self, seq: int, pcm: bytes) -> None:
         self.heard = time.monotonic()
         pos = seq / 10
+        if self.next is None and self.since is not None and pos > self.since:
+            self.stream.pos = self.since
+            self.stream.skip_to(pos)
         if self.next is not None and seq < self.next:
             return  # 겹친 소리
         if self.next is not None and seq > self.next:
@@ -302,7 +325,10 @@ class Broadcast:
         if s.q:
             if s.error and time.monotonic() >= self.retry_at:
                 s.error = ""
-            s.reconnects = 0  # 시연 페이지는 한 번만 다시 잇지만 서버는 끊길 때마다 잇는다
+            if s.heard_at >= s.opened:
+                # 시연 페이지는 한 번만 다시 잇지만 서버는 받아쓰다가 끊길 때마다 바로 잇는다.
+                # 결과 없이 또 끊기면 pump가 멈추고, 아래에서 쉬었다가 다시 잇는다
+                s.reconnects = 0
         was = s.error
         s.pump(s.pos)
         if s.error and not was:

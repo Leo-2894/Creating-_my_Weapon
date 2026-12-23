@@ -9,6 +9,7 @@ import http.server
 import json
 import logging
 import os
+import queue
 import random
 import re
 import socket
@@ -590,6 +591,42 @@ class Sound(Base):
         with self.assertRaises(hub.Refused):
             self.open(h, "9")
 
+    def test_no_sound_enters_after_the_end_was_asked(self) -> None:
+        """R1-1: end가 아직 처리되지 않았어도 같은 세션으로 잇지 못한다."""
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        h = self.hub(rules("아토피"), llm=None)
+        b = self.open(h)
+        with mock.patch.object(b, "_lines", side_effect=lambda: gate.wait(10)):
+            self.feed(b, range(8))
+            b.end()
+            with self.assertRaises(hub.Refused):
+                self.open(h)
+            self.assertFalse(b.feed(8, PCM))
+            self.assertTrue(b.inbox.qsize())  # 앞에 온 소리와 end는 아직 처리되지 않았다
+            gate.set()
+        b.thread.join(10)
+        self.assertEqual(len(self.results()), 2)  # 앞에 온 소리는 모두 검사했다
+        self.assertEqual(self.gaps(), [])
+
+    def test_sound_just_before_the_silence_limit_is_kept(self) -> None:
+        """R1-1: 5분이 됐다고 보는 순간에 온 소리도 검사한다."""
+        with mock.patch.object(broadcast, "KEEP_S", 0.3):
+            b = self.open(self.hub(rules("아토피"), llm=None))
+            get = b.inbox.get
+
+            def late(timeout: float) -> object:
+                try:
+                    return get(timeout=timeout)
+                except queue.Empty:
+                    if b.next is None and time.monotonic() - b.heard > 0.3:
+                        self.assertTrue(all(b.feed(seq, PCM) for seq in range(4)))
+                    raise
+
+            with mock.patch.object(b, "inbox", mock.Mock(wraps=b.inbox, get=late)):
+                wait(self.results)
+        self.finish(b)
+
     def test_quiet_sound_closes_transcribe_and_is_told_once_when_it_returns(self) -> None:
         """W-8."""
         conns = []
@@ -1009,6 +1046,52 @@ class Failures(Base):
             box.close()
         self.assertEqual([i["eventId"] for _, i in self.redis.items], [e.id for e in sent[7:]])
 
+    def test_connections_that_never_answer_are_one_gap_and_wait(self) -> None:
+        """R1-2: 연결은 되지만 결과 없이 끊기는 일이 이어진다."""
+        stt = MockService(word_s=0.4, drops=[(0.1, NETWORK)] * 1000)
+        b = self.open(self.hub(lambda _: stt, llm=None))
+        for seq in range(25):  # 2.5초 동안 실제 속도로
+            b.feed(seq, PCM)
+            time.sleep(0.1)
+        self.assertLess(stt.connects, 6)
+        self.assertEqual((self.gaps(), b.mode()), ([], "NOT_ANALYZING"))
+        self.finish(b)
+        self.assertEqual(self.gaps(), [(at(0), at(2.5), STT_DISCONNECTED)])
+
+    def test_one_gap_when_transcribe_answers_again(self) -> None:
+        """R1-2: 방송이 끝나기 전이라도 받아쓰기가 돌아오면 바로 알린다."""
+        stt = MockService(final_s=0.4, drops=[(0.1, NETWORK)] * 3, words=["아토피"])
+        with mock.patch.object(broadcast, "RETRY_S", 0.05):
+            b = self.open(self.hub(lambda _: stt, llm=None))
+            for seq in range(40):
+                b.feed(seq, PCM)
+                time.sleep(0.02)
+            wait(self.gaps)
+            self.assertEqual(b.mode(), "RULE_ONLY")
+            self.finish(b)
+        ((start, end, why),) = self.gaps()
+        self.assertEqual((start, why, stt.connects), (at(0), STT_DISCONNECTED, 4))
+        self.assertEqual(at(min(e["at"] for e in self.results()) / 1000), end)
+
+    def test_cut_after_the_end_signal_is_a_gap(self) -> None:
+        """R1-3: 소리가 멈췄을 때, 순번을 건너뛸 때, 방송이 끝날 때. 확정된 말 뒤부터가 빠졌다."""
+        for why in (NETWORK, DENIED, LOGIN, STALLED):
+            for case in ("쉼", "건너뜀", "끝"):
+                self.redis.items.clear()
+                stt = MockService(final_s=1.0, stable_s=9, cuts=[why], words=["아토피"])
+                with mock.patch.object(broadcast, "QUIET_S", 0.15):
+                    b = self.open(self.hub(lambda _, stt=stt: stt, llm=None))
+                    self.feed(b, range(18))
+                    if case == "쉼":
+                        wait(lambda b=b: b.mode() == "NOT_ANALYZING")
+                    if case != "끝":
+                        self.feed(b, range(30, 50))
+                    self.finish(b)
+                want = [(at(1.56), at(1.8), STT_DISCONNECTED)]
+                if case != "끝":
+                    want.append((at(1.8), at(3), AUDIO_LOST))
+                self.assertEqual(sorted(self.gaps()), want, (why, case))
+
 
 class RulesOnly(Base):
     """W-10: LLM_URL이 비어 있으면 LLM을 부르지 않는다."""
@@ -1138,6 +1221,37 @@ class Server(Base):
             ws.send((10).to_bytes(4, "big") + PCM)
             wait(lambda: first.next == 11)
         self.assertIs(h.broadcasts["s1"], first)
+
+    def test_long_silence_closes_the_socket_and_the_same_session_can_return(self) -> None:
+        """R1-1: 끝난 방송으로 소리가 계속 들어가지 않는다. 다시 이으면 그 사이도 알린다."""
+        h = self.hub(rules("아토피"), llm=None)
+        address = self.serve(h)
+        self.redis.issue()
+        with (
+            mock.patch.object(broadcast, "QUIET_S", 0.2),
+            mock.patch.object(broadcast, "KEEP_S", 0.6),
+        ):
+            with connect(f"ws://{address}/stt-ws", proxy=None) as ws:
+                ws.send(json.dumps(self.GOOD))
+                for seq in range(8):
+                    ws.send(seq.to_bytes(4, "big") + PCM)
+                with self.assertRaises(ConnectionClosed) as closed:
+                    ws.recv(timeout=5)
+            self.assertEqual(closed.exception.rcvd.code, 1001)
+            wait(lambda: not h.broadcasts)
+            self.redis.issue("새 티켓")
+            with connect(f"ws://{address}/stt-ws", proxy=None) as ws:
+                ws.send(json.dumps(self.GOOD | {"token": "새 티켓"}))
+                for seq in range(50, 58):
+                    ws.send(seq.to_bytes(4, "big") + PCM)
+                ws.send('{"type": "end"}')
+                with self.assertRaises(ConnectionClosed):
+                    ws.recv(timeout=5)
+        wait(lambda: not h.broadcasts and len(self.results()) == 4 and len(self.gaps()) == 2)
+        (a, b, why), (c, d, why2) = sorted(self.gaps())
+        self.assertEqual((a, b, d), (at(0.8), c, at(5)))
+        self.assertEqual({why, why2}, {AUDIO_LOST})
+        self.assertEqual(sorted(e["at"] for e in self.results()), [0, 400, 5000, 5400])
 
     def test_same_ticket_at_the_same_time_lets_one_in(self) -> None:
         """W-6."""
