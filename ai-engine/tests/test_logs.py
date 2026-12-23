@@ -5,6 +5,7 @@ AWS를 부르지 않는다.
 
 import json
 import logging
+import ssl
 import tempfile
 import threading
 import unittest
@@ -59,8 +60,10 @@ class Logs(unittest.TestCase):
         error = OSError("비밀 자막 AKIDEXAMPLE SECRETKEY TOKENVALUE")
         ws = transcribe.WebSocket.__new__(transcribe.WebSocket)
         ws.sock = mock.Mock(**{f"{k}.side_effect": error for k in ("send", "shutdown", "close")})
-        ws.lock, ws.dead, ws.closed = threading.Lock(), False, False
+        ws.lock, ws.dead, ws.closed = threading.Condition(threading.Lock()), False, False
         ws.out, ws.queued, ws.sent, ws.asked, ws.sending = bytearray(), 0, 0, None, None
+        ws.pushing, ws.released, ws.going = False, False, ssl.MemoryBIO()
+        ws.tls = mock.Mock(**{"write.side_effect": ws.going.write})
         conn = transcribe.Connection.__new__(transcribe.Connection)
         conn.ws, conn.ending, conn.on_close = ws, False, mock.Mock()
         conn.on_result = mock.Mock(side_effect=ValueError("비밀 자막"))

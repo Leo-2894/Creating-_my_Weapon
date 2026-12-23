@@ -779,43 +779,38 @@ class Sockets(unittest.TestCase):  # P16: 끝난 연결은 서버를 켜 둔 채
 
 class OneAtATime(unittest.TestCase):  # LC-59: 한 연결의 TLS는 한 번에 한 스레드만 쓴다
     class Tls:
-        """TLS인 척하는 소켓. 두 스레드가 동시에 들어오면 센다. 준비되지 않으면 ssl처럼 기다리라고 한다."""
+        """TLS인 척하는 계산기. 두 스레드가 동시에 들어오면 센다. 풀 것이 없으면 ssl처럼 더 달라고 한다."""
 
-        def __init__(self, sock):
-            self.sock, self.inside, self.overlaps, self.uses = sock, 0, 0, 0
+        def __init__(self, coming, going):
+            self.coming, self.going, self.inside, self.overlaps, self.uses = coming, going, 0, 0, 0
 
-        def use(self, step, busy):
+        def use(self, step):
             self.inside += 1
             self.uses += 1
             self.overlaps += self.inside > 1
             try:
                 time.sleep(0.0005)  # 겹칠 틈을 넓힌다
                 return step()
-            except BlockingIOError:
-                raise busy from None
             finally:
                 self.inside -= 1
 
-        def send(self, data):
-            return self.use(lambda: self.sock.send(bytes(data[:1000])), tr.SSLWantWriteError())  # 조금씩만 받는다
+        def do_handshake(self):
+            pass
 
-        def recv(self, n):
-            return self.use(lambda: self.sock.recv(n), tr.SSLWantReadError())
+        def write(self, data):
+            return self.use(lambda: self.going.write(data[:1000]))  # 조금씩만 받는다
 
-        def shutdown(self, how):
-            self.use(lambda: self.sock.shutdown(how), OSError())
-
-        def close(self):
-            self.use(self.sock.close, OSError())
-
-        def __getattr__(self, name):  # 연결을 맺는 동안과 fileno. 아직 한 스레드뿐이다
-            return getattr(self.sock, name)
+        def read(self, n):
+            data = self.use(lambda: self.coming.read(n))
+            if not data and not self.coming.eof:
+                raise tr.SSLWantReadError
+            return data
 
     class Lock:
         """누가 잡고 있는지 아는 잠금. on이 False면 잠그지 않는다."""
 
         def __init__(self, on=True):
-            self.lock, self.on, self.owner = threading.Lock(), on, None
+            self.lock, self.on, self.owner = threading.Condition(threading.Lock()), on, None
 
         def __enter__(self):
             if self.on:
@@ -827,9 +822,47 @@ class OneAtATime(unittest.TestCase):  # LC-59: 한 연결의 TLS는 한 번에 �
                 self.owner = None
                 self.lock.release()
 
+        def wait(self, sec):
+            self.owner = None
+            self.lock.wait(sec) if self.on else time.sleep(0.001)
+            self.owner = threading.get_ident() if self.on else None
+
+        def notify_all(self):
+            if self.on:
+                self.lock.notify_all()
+
+    class Sock:
+        """잠금을 잡은 채 받거나 보낸 수(held)와, 쓰는 스레드가 있는데 닫은 수(early)를 센다."""
+
+        def __init__(self, sock, lock):
+            self.sock, self.lock, self.held, self.busy, self.early = sock, lock, 0, 0, 0
+
+        def use(self, step, arg):
+            if self.lock.owner == threading.get_ident():
+                self.held += 1
+                raise OSError("잠금을 잡은 채 기다린다")  # 그대로 두면 시험이 멈춘다
+            self.busy += 1
+            try:
+                return step(arg)
+            finally:
+                self.busy -= 1
+
+        def send(self, data):
+            return self.use(self.sock.send, data)
+
+        def recv(self, n):
+            return self.use(self.sock.recv, n)
+
+        def close(self):
+            self.early += self.busy > 0
+            self.sock.close()
+
+        def __getattr__(self, name):
+            return getattr(self.sock, name)
+
     def play(self, on=True, cut=False):
-        """세 스레드가 보내고 하나가 받는 사이 상대는 보내고, 묻고(ping), 끝에 끊는다. cut이면 그 도중에 우리가 닫는다. 반환: (TLS, 잠금을 잡은 채 기다린 수, 상대가 받은 메시지)."""
-        srv, got, held, lock = socket.create_server(("127.0.0.1", 0)), [], [], self.Lock(on)
+        """세 스레드가 보내고 하나가 받는 사이 상대는 보내고, 묻고(ping), 끝에 끊는다. cut이면 그 도중에 우리가 닫는다. 반환: (TLS, 소켓, 상대가 받은 메시지, 우리가 받은 메시지)."""
+        srv, got, lock = socket.create_server(("127.0.0.1", 0)), [], self.Lock(on)
         self.addCleanup(srv.close)
 
         def peer():
@@ -846,16 +879,10 @@ class OneAtATime(unittest.TestCase):  # LC-59: 한 연결의 TLS는 한 번에 �
                     c.sendall(b"\x89\x01p" if len(got) in (10, 20, 30) else b"\x82\x7e\x01\x00" + b"x" * 256)
         t = threading.Thread(target=peer, daemon=True)
         t.start()
-        waited, ready = [], tr._wait
-
-        def wait(fd, write):
-            waited.append(write)
-            held.extend([1] if lock.owner == threading.get_ident() else [])
-            ready(fd, write)
-        ctx = mock.Mock(**{"wrap_socket.side_effect": lambda raw, server_hostname: self.Tls(raw)})
-        with mock.patch.object(tr.ssl, "create_default_context", lambda: ctx), mock.patch.object(tr, "_wait", wait):
+        ctx = mock.Mock(**{"wrap_bio.side_effect": lambda coming, going, server_hostname: self.Tls(coming, going)})
+        with mock.patch.object(tr.ssl, "create_default_context", lambda: ctx):
             ws = tr.WebSocket(f"127.0.0.1:{srv.getsockname()[1]}", "/")
-            ws.lock = lock
+            ws.lock, ws.sock = lock, self.Sock(ws.sock, lock)
             read = []
 
             def reader():
@@ -863,7 +890,7 @@ class OneAtATime(unittest.TestCase):  # LC-59: 한 연결의 TLS는 한 번에 �
                     while True:
                         read.append(ws.recv())
                 except OSError:
-                    ws.close()
+                    ws.release()
 
             def writer(k):
                 try:
@@ -882,13 +909,18 @@ class OneAtATime(unittest.TestCase):  # LC-59: 한 연결의 TLS는 한 번에 �
             for x in (*threads, *([] if cut else [t])):
                 x.join(20)
                 self.assertFalse(x.is_alive())
-            self.assertTrue(waited or cut)
-        return ws.sock, held, got, read
+        self.assertEqual(ws.sock.fileno(), -1)
+        return ws.tls, ws.sock, got, read
+
+    def check(self, tls, sock):
+        self.assertEqual((tls.overlaps, sock.held), (0, 0))
+        if os.name != "nt":  # 윈도우는 닫아야 막힌 스레드가 깨어난다
+            self.assertEqual(sock.early, 0)
 
     def test_reads_and_writes_never_overlap_and_nobody_waits_with_the_lock(self):
-        sock, held, got, read = self.play()
-        self.assertEqual((sock.overlaps, held), (0, []))
-        self.assertGreater(sock.uses, 300)
+        tls, sock, got, read = self.play()
+        self.check(tls, sock)
+        self.assertGreater(tls.uses, 300)
         self.assertEqual(sorted(d[0] for op, d in got if op == 2), [0] * 20 + [1] * 20 + [2] * 20)
         self.assertTrue(all(len(d) == 5000 and len(set(d)) == 1 for op, d in got if op == 2))  # 메시지가 서로 섞이지 않는다
         self.assertEqual([d for op, d in got if op == 10], [b"p"] * 3)
@@ -896,31 +928,48 @@ class OneAtATime(unittest.TestCase):  # LC-59: 한 연결의 TLS는 한 번에 �
 
     def test_closing_in_the_middle_does_not_overlap_either(self):
         for _ in range(5):
-            sock, held, _, _ = self.play(cut=True)
-            self.assertEqual((sock.overlaps, held), (0, []))
+            self.check(*self.play(cut=True)[:2])
 
     def test_this_check_fails_without_the_lock(self):
         self.assertGreater(self.play(on=False, cut=True)[0].overlaps, 0)
 
-    @unittest.skipUnless(hasattr(select, "poll"), "윈도우의 select는 번호를 따지지 않는다")
-    def test_waiting_works_past_1024_sockets(self):
-        import fcntl
-        import resource
-        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard), hard))
-        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
-        a, b = socket.socketpair()
-        with a, b:
-            fd = fcntl.fcntl(a, fcntl.F_DUPFD, 2000)
-            self.addCleanup(os.close, fd)
-            tr._wait(fd, True)
-            t0 = time.monotonic()
-            tr._wait(fd, False)  # 읽을 것이 없으면 0.1초를 쉰다
-            self.assertGreater(time.monotonic() - t0, 0.08)
-            b.send(b"x")
-            t0 = time.monotonic()
-            tr._wait(fd, False)
-            self.assertLess(time.monotonic() - t0, 0.08)
+
+class LastWords(unittest.TestCase):  # #49 R1-1
+    def test_the_reason_survives_a_forced_cut(self):
+        """이유를 알리고 곧바로 강제로 끊겨도(RST) 이유와 마지막 결과를 받는다. 그 사이 다른 스레드가 잠금을 잡고 있어도 된다.
+
+        윈도우는 강제로 끊기면 아직 읽지 않은 내용을 버린다. 리눅스는 버리지 않아 CI에서는 고치기 전에도 통과한다.
+        """
+        srv = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(srv.close)
+        frame = lambda d: b"\x82\x7e" + len(d).to_bytes(2, "big") + d
+        result = tr.encode_event(json.dumps({"Transcript": {"Results": [{"ResultId": "r"}]}}).encode(),
+                                 {":message-type": "event", ":event-type": "TranscriptEvent"})
+        reason = tr.encode_event(b"{}", {":message-type": "exception", ":exception-type": "AccessDeniedException"})
+        say, cut = threading.Event(), threading.Event()
+
+        def serve():
+            c = voice_review.local_tls(True).wrap_socket(srv.accept()[0], server_side=True)
+            c.recv(4096)
+            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            select.select([c], [], [], 5)  # 소리가 왔지만 읽지 않는다: 그래서 닫으면 강제로 끊긴다
+            say.wait(5)
+            c.sendall(frame(result) + frame(reason))
+            time.sleep(0.05)
+            c.close()
+            cut.set()
+        threading.Thread(target=serve, daemon=True).start()
+        results, why, closed = [], [], threading.Event()
+        with mock.patch.object(tr, "presign", lambda *a: (f"127.0.0.1:{srv.getsockname()[1]}", "/")), \
+                mock.patch.object(tr.ssl, "create_default_context", lambda: voice_review.local_tls(False)):
+            conn = tr.Connection({}, results.append, lambda k: (why.append(k), closed.set()))
+        conn.send(silence(0.1))
+        with conn.ws.lock:
+            say.set()
+            self.assertTrue(cut.wait(5))
+            time.sleep(0.05)
+        self.assertTrue(closed.wait(5))
+        self.assertEqual((why, len(results)), ([tr.DENIED], 1))
 
 
 class Protocol(unittest.TestCase):
