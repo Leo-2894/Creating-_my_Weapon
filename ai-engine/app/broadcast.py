@@ -507,10 +507,12 @@ class Broadcast:
             seen = {self._spec(lines[a].start), self._spec(lines[b].end)}
             return seen.pop() if len(seen) == 1 else None
 
-        found: dict[tuple[int, int], list[Mismatch]] = {}
+        # utteranceId가 끝나는 줄의 번호라서, 같은 줄에서 끝난 값은 이벤트 하나로 보낸다
+        found: dict[int, list[Mismatch]] = {}
         for m in mismatches(text, begin, at):
-            found.setdefault(span(m.said), []).append(m)
-        for (a, b), ms in found.items():
+            found.setdefault(span(m.said)[1], []).append(m)
+        for b, ms in found.items():
+            a = min(span(m.said)[0] for m in ms)
             line = replace(lines[b], text=" ".join(x.text for x in lines[a : b + 1]))
             values = findings(CHECK["criteria"], [m.criterion for m in ms])
             reason, product = " ".join(m.reason for m in ms), ms[0].spec.product

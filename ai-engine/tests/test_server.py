@@ -641,6 +641,21 @@ class Values(Base):
         ):
             self.assertEqual(len(self.said(text, self.sold())), count, text)
 
+    def test_every_value_is_told_wherever_the_lines_are_cut(self) -> None:
+        """값마다 이벤트에 한 번 들어 있고, 다른 이벤트는 eventId가 다르다."""
+        for text, final_s, want in (
+            ("오늘은 2만 원에 30ml예요.", 1.6, [["P01", "P02"]]),  # 한 줄
+            ("오늘은 2만 원에 30ml예요.", 0.8, [["P01", "P02"]]),  # "오늘은 2만" / "원에 30ml예요."
+            ("오늘은 30 밀리에 2만원이에요.", 0.8, [["P01", "P02"]]),  # 가격이 뒤에 온다
+            ("2만 8천 원에30ml예요.", 0.4, [["P01", "P02"]]),  # 세 줄에 걸친 가격
+            ("30ml를 2만 8천 원에 드려요.", 0.8, [["P02"], ["P01"]]),  # 앞줄에서 끝난 용량
+        ):
+            got = self.said(text, self.sold(), final_s=final_s)
+            self.assertEqual([e["criterionIds"] for e in got], want, text)
+            self.assertEqual(sum(e["reason"].count("등록한") for e in got), 2, text)
+            self.assertIn("2만", got[-1]["utteranceText"], text)
+            self.assertEqual(len({i["eventId"] for _, i in self.redis.items}), len(want), text)
+
     def test_words_before_a_sentence_that_was_cut(self) -> None:
         """너무 길어 나뉜 문장도 앞말을 함께 본다."""
         with mock.patch.object(broadcast, "SENTENCE_S", 0.5):
