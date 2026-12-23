@@ -358,7 +358,7 @@ class Session:
         engine.set_min_silence(min_silence)
         self.cond = threading.Condition()
         self.received, self.marks, self.events, self.lines = 0.0, [], [], []
-        self._fed, self._inbox = (0.0, None), []  # (받은 음성 길이, 받은 때. 멈췄으면 None), 엔진에 아직 넣지 않은 조각
+        self._fed, self._inbox, self._rest = (0.0, None), [], b""  # (받은 음성 길이, 받은 때. 멈췄으면 None), 엔진에 아직 넣지 않은 0.1초 조각, 0.1초가 안 된 나머지
         self.busy, self.ended, self.finished, self.ctx_on = 0.0, False, False, False
         self.gpu = gpu
         self.ctx = ContextLoop(client, self.lines, self, period, window, max_calls, executor or SyncExecutor(),
@@ -394,7 +394,10 @@ class Session:
             if self.ended:
                 return False
             if self.streaming:
-                self._inbox += [pcm[i:i + transcribe.PIECE] for i in range(0, len(pcm), transcribe.PIECE)]
+                sound = self._rest + pcm  # 화면은 0.512초씩 보낸다. 엔진처럼 0.1초마다 묶으려고 나머지는 다음 소리와 합친다
+                whole = len(sound) // transcribe.PIECE * transcribe.PIECE
+                self._inbox += [sound[i:i + transcribe.PIECE] for i in range(0, whole, transcribe.PIECE)]
+                self._rest = sound[whole:]
             else:
                 self.engine.append(pcm)
             self.received += len(pcm) // 2 / SR
@@ -493,9 +496,9 @@ class Session:
                 pieces, self._inbox, self._pause_req = self._inbox, [], False
             for pcm in pieces or [None]:  # 엔진처럼 0.1초 조각마다 보내고 묶는다: 6초를 넘긴 때를 똑같이 안다
                 if pcm:
+                    eng.pos = samples / SR  # 엔진(Broadcast._piece)과 같은 순서: 시작 위치를 정하고 append가 길이를 더한다. 끝 위치의 오차까지 같아야 6초에서 갈리지 않는다
                     eng.append(pcm)
                     samples += len(pcm) // 2
-                    eng.pos = samples / SR  # 0.1초를 계속 더하면 계산 오차가 쌓인다
                 for n in eng.pump(eng.pos):
                     self._emit(type="stt", text=n)
                 self._take()
@@ -517,9 +520,16 @@ class Session:
                 self._emit(type="ended")
                 return
 
+    def _flush(self):  # cond를 쥐고 부른다
+        """더 올 소리가 없다. 0.1초가 안 된 나머지도 보낸다."""
+        if self._rest:
+            self._inbox.append(self._rest)
+            self._rest = b""
+
     def pause(self):
         """일시정지(LC-35): Transcribe 연결을 닫는다. 다음 음성이 오면 새로 연다."""
         with self.cond:
+            self._flush()
             self._pause_req = True
             self._fed = self.at(), None
             self.cond.notify_all()
@@ -553,6 +563,7 @@ class Session:
     def end(self):
         """더 받을 소리가 없다. 남은 음성을 확정하고 작업 스레드가 끝날 때까지 기다린다."""
         with self.cond:
+            self._flush()
             self.ended = True
             self.cond.notify_all()
         self._worker.join()

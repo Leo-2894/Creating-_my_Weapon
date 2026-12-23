@@ -1,4 +1,5 @@
 """경고 카드(LC-50): 발언 하나에 카드 하나, 네 상태, 엔진과 같은 문장 묶음."""
+import array
 import io
 import json
 import re
@@ -195,8 +196,8 @@ class Script(aws.MockService):
         class Conn:
             def send(self, pcm):
                 nonlocal sent
-                sent += round(len(pcm) / PIECE)
-                while results and results[0][0] <= sent:
+                sent += len(pcm)
+                while results and results[0][0] * PIECE <= sent:
                     on_result(results.pop(0)[1])
 
             def finish(self):
@@ -226,6 +227,9 @@ class SameUnits(Base):  # V-3
     WORDS = ([(i * 0.4, f"말{i}") for i in range(30)] + [(12.1, "."), *[(12.2 + i * 0.4, f"둘{i}") for i in range(6)]]
              + [(17.0 + i * 0.5, f"셋{i}") for i in range(4)] + [(19.1, "끝."), (19.5, "넷"), (19.9, "넷끝"), (20.3, "."), (20.4, "다섯"), (23.4, "여섯")])
 
+    # 7.8초에 시작해 이어진다: 13.8초에 6초가 찬다. 위치를 다르게 더하면 여기서 갈린다
+    EDGE = [(7.8 + i * 0.4, f"말{i}") for i in range(30)]
+
     def engine_units(self, script, n):
         seen = []
 
@@ -241,23 +245,51 @@ class SameUnits(Base):  # V-3
         b.thread.join(20)
         return seen
 
-    def page_units(self, script, n, chunk):
-        s = self.session(engine=aws.Engine(script, aws.Usage(self.dir / f"p{chunk}.json", RATE, 1.0)))
+    def page_units(self, script, n, samples):
+        s = self.session(engine=aws.Engine(script, aws.Usage(self.dir / f"p{samples}.json", RATE, 1.0)))
         seen, real = [], s.warner._send
         s.warner._send = lambda unit: (seen.append([x.text for x in unit]), real(unit))
-        for i in range(0, n, chunk):
-            s.feed(bytes(3200 * min(chunk, n - i)), i / 10)
+        pcm = bytes(PIECE * n)
+        for i in range(0, len(pcm), samples * 2):
+            s.feed(pcm[i:i + samples * 2], i / 32000)
         s.end()
         return seen
 
     def test_same_as_engine(self):
-        for late in (3, 8, 16):
-            got, n = results(self.WORDS, late)
+        # 고치기 전에는 (WORDS, 24, 1)이 8192에서만, (EDGE, 20, 3)이 모든 크기에서 달랐다(R1-1)
+        for words, late, every in ((self.WORDS, 3, 3), (self.WORDS, 8, 3), (self.WORDS, 16, 3), (self.WORDS, 24, 1), (self.EDGE, 20, 3)):
+            got, n = results(words, late, every)
             want = self.engine_units(Script(got), n)
-            self.assertGreater(len(want), 5)
             self.assertTrue(any(len(u) > 1 for u in want))
-            for chunk in (1, 5, 10):  # 브라우저가 보내는 조각의 크기와 관계없다
-                self.assertEqual(self.page_units(Script(got), n, chunk), want, (late, chunk))
+            for samples in (1600, 8192, 16000):  # 화면은 8192씩 보낸다. 크기와 관계없이 같다
+                with self.subTest(start=words[0][0], late=late, samples=samples):
+                    self.assertEqual(self.page_units(Script(got), n, samples), want)
+
+    def test_every_sound_is_sent_once(self):
+        """0.1초로 나누어떨어지지 않아도 정지, 일시정지, 이어서 재생, 처음부터에서 소리가 빠지거나 겹치거나 섞이지 않는다."""
+        sent = []
+
+        class Keep(aws.MockService):
+            def connect(self, on_result, on_close):
+                conn, real = super().connect(on_result, on_close), []
+                real.append(conn.send)
+                conn.send = lambda pcm: (sent.append(pcm), real[0](pcm))
+                return conn
+        for run in (1, 2):  # 두 번째가 "처음부터"다: 새 재생이다
+            sent.clear()
+            s = self.session(engine=aws.Engine(Keep(), aws.Usage(self.dir / "u.json", RATE, 1.0)))
+            sound = array.array("h", (((i * 7 + run) % 30000) for i in range(8192 * 5 + 77))).tobytes()
+            cut = 8192 * 2 * 3
+            for i in range(0, cut, 8192 * 2):
+                s.feed(sound[i:i + 8192 * 2], i / 32000)
+            s.pause()
+            self.until(lambda: len(b"".join(sent)) == cut)  # 이어서 재생하지 않아도 마지막 소리까지 갔다
+            self.assertEqual(b"".join(sent), sound[:cut])
+            for i in range(cut, len(sound), 8192 * 2):
+                s.feed(sound[i:i + 8192 * 2], i / 32000)
+            s.end()
+            self.assertEqual(b"".join(sent), sound)
+            self.assertAlmostEqual(s.engine.pos, len(sound) / 32000)
 
     def test_one_copy_of_the_code(self):
         root = Path(live.__file__).parent
