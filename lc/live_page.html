@@ -37,6 +37,12 @@
   @media (max-width: 700px) { #board { grid-template-columns: minmax(0, 1fr); } }
   #warns { max-height: 45vh; overflow-y: auto; } #subs { max-height: 50vh; overflow-y: auto; }
   #qa_list { max-height: 35vh; overflow-y: auto; } #qa_list > div { border-top: 1px solid #ccc; padding: 4px 0; } #question { width: 100%; box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  #tabs { border-bottom: 2px solid #06c; margin: 8px 0; } #tabs button { margin: 0 4px 0 0; padding: 6px 16px; border: 1px solid #999; border-bottom: 0; background: #eee; color: #222; }
+  #tabs button[aria-pressed=true] { background: #06c; color: #fff; font-weight: bold; }
+  #sentences { width: 100%; box-sizing: border-box; font: inherit; } #text_msg, #text_ask { font-weight: bold; } #text_msg { overflow-wrap: anywhere; }
+  .versus { overflow-x: auto; } .versus table { border-collapse: collapse; width: 100%; min-width: 700px; } .versus th, .versus td { border: 1px solid #bbb; padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  .versus th { background: #eee; } .versus .differs { background: #fe9; } .versus .differs td:last-child { font-weight: bold; white-space: nowrap; }
   body > details { border-top: 1px solid #ccc; padding: 8px 0; } body > details > summary { cursor: pointer; font-weight: bold; }
 </style>
 </head>
@@ -50,13 +56,41 @@
   <label>시험용 상품 <select id="product"></select></label>
   <label id="approved_box" hidden>인정받은 기능성 <input id="approved" maxlength="300" autocomplete="off" placeholder="예: 간 건강에 도움을 줄 수 있음"></label>
   <div id="pack_note" aria-live="polite"></div>
+  <label>분류기 <select id="cls"><option value="off">끄기</option><option value="compare" disabled>비교</option></select></label>
+  <button id="cls_check" type="button">연결 확인</button> <span id="cls_note" aria-live="polite">분류기 확인 중</span>
+  <div class="help">비교: 분류기의 답을 옆에 적기만 합니다. AI에 묻는 수와 경고는 끌 때와 같습니다. 분류기는 이 PC 안에서 돕니다. 다음 재생이나 다음 시험부터 바뀝니다.</div>
   <div class="help">상품은 지어낸 시험용입니다. 상품 이름은 기록에만 남고, AI에는 상품군과 인정받은 기능성을 발언과 함께 보냅니다.</div>
 </div>
-<section id="now" class="c" aria-live="polite" aria-label="지금 상태">
+<div id="tabs">
+  <button type="button" data-open="live" aria-pressed="true">방송 시험</button><button type="button" data-open="text" aria-pressed="false">문장 시험</button>
+</div>
+<section id="text_tab" data-tab="text" hidden>
+  <label for="sentences">시험할 문장(한 줄에 하나, 한 번에 50문장, 문장 하나에 300자까지). 엑셀의 한 열을 그대로 붙여 넣어도 됩니다.</label>
+  <textarea id="sentences" rows="8" autocomplete="off" spellcheck="false"></textarea>
+  <div class="help">문장은 서로 이어진 말로 보지 않고 하나씩 판정합니다. 서버는 새로 시험하거나 꺼질 때까지 메모리에만 두고, 표 저장을 누를 때만 저장소 밖 폴더에 남깁니다.</div>
+  <label><input type="checkbox" id="text_ai" autocomplete="off"> AI에도 묻기</label> <span id="text_ask" aria-live="polite"></span>
+  <div class="help">끄면 규칙과 분류기만 이 PC 안에서 돕니다. <b>실제 방송의 대사는 AI에도 묻기를 끈 채로 시험하세요.</b> AI 모델은 설정의 AI 판정 모델을 씁니다.</div>
+  <button id="text_go" type="button">시험하기</button>
+  <button id="text_stop" type="button" disabled>멈추기</button>
+  <button id="text_export" type="button" disabled>표 저장(CSV)</button>
+  <div id="text_msg" aria-live="polite"></div>
+  <div id="text_result" hidden>
+    <h2>결과</h2>
+    <div id="text_about"></div>
+    <div id="text_notes"></div>
+    <ul id="text_counts"></ul>
+    <div class="help"><b>LLM의 답은 정답이 아니라 비교 기준입니다.</b> 규칙, 분류기, LLM의 결과는 검토 후보이며 법적 위반 판정이 아닙니다.</div>
+    <div class="versus"><table>
+      <thead><tr><th>문장</th><th>규칙</th><th>분류기</th><th>LLM</th><th>다른가</th></tr></thead>
+      <tbody id="text_rows"></tbody>
+    </table></div>
+  </div>
+</section>
+<section id="now" data-tab="live" class="c" aria-live="polite" aria-label="지금 상태">
   <div id="now_base">재생 전</div>
   <div id="now_card"></div>
 </section>
-<div id="controls">
+<div id="controls" data-tab="live">
   <label>음성 파일 <input type="file" id="file" accept="audio/*"></label>
   <button id="gen" type="button">시험 음성 만들기</button>
   <span id="src">파일 없음</span><br>
@@ -71,7 +105,7 @@
   <div id="export_msg" aria-live="polite"></div>
   <div class="help">경고는 검토 후보이며 법적 위반 판정이 아닙니다. <span id="n_out"></span></div>
 </div>
-<div id="board">
+<div id="board" data-tab="live">
   <section>
     <h2>경고 목록 (새것이 위)</h2>
     <div id="warns"></div>
@@ -87,13 +121,33 @@
     <div id="qa_list" aria-live="polite"></div>
   </section>
 </div>
-<details id="d_subs">
+<details id="d_versus" data-tab="live">
+  <summary>분류기 비교 보기</summary>
+  <div id="versus_note">비교 모드가 아닙니다</div>
+  <div class="help">LLM의 답은 정답이 아니라 비교 기준입니다.</div>
+  <div class="versus"><table>
+    <thead><tr><th>발언</th><th>규칙</th><th>분류기</th><th>LLM</th><th>다른가</th></tr></thead>
+    <tbody id="versus_rows"></tbody>
+  </table></div>
+</details>
+<details id="d_subs" data-tab="live">
   <summary>받아 적은 글 보기</summary>
   <div id="subs"><div id="partial"></div></div>
 </details>
 <details>
   <summary>설정</summary>
   <div>음성 인식: <b id="stt">확인 중</b> <span class="help" id="n_stt"></span></div>
+  <h2>AI 판정</h2>
+  <label><input type="checkbox" id="ai" checked> AI 판정 켜기(문장이 끝날 때마다 AI에 물어봄)</label>
+  <label>AI 판정 모델 <select id="m_judge"></select></label>
+  <div class="help" id="n_judge"></div>
+  <div class="help">모델은 다음 재생부터 바뀝니다.</div>
+  <h2>질문에 답하는 모델</h2>
+  <label>모델 <select id="m_qa"></select></label>
+  <div class="help" id="n_qa"></div>
+  <div class="help">물을 때만 지금까지의 자막과 질문을 이 모델에 보냅니다. 답은 틀릴 수 있으니 근거 자막을 확인하세요.</div>
+  <details id="d_rare">
+  <summary>덜 쓰는 설정</summary>
   <fieldset id="edit">
     <legend>음원 편집 (다음 재생부터, 원본 파일은 그대로)</legend>
     <label>시작 <input id="e_start" type="number" min="0" step="0.1" placeholder="처음"> 초</label>
@@ -103,22 +157,11 @@
     <label>잡음 <input id="e_noise" type="number" step="1" placeholder="0"> %</label>
     <button id="wav" type="button" disabled>고친 음원 내려받기(WAV)</button>
   </fieldset>
-  <h2>AI 판정</h2>
-  <label><input type="checkbox" id="ai" checked> AI 판정 켜기(문장이 끝날 때마다 AI에 물어봄)</label>
-  <label>AI 판정 모델 <select id="m_judge"></select></label>
-  <div class="help" id="n_judge"></div>
-  <label><input type="checkbox" id="cls"> 분류기 켜기(모의)</label>
-  <label>기준 <input id="cls_at" type="number" min="0" max="1" step="0.05" value="0.5" style="width: 4em"></label>
-  <div class="help">의심 점수가 기준보다 낮은 발언은 AI에 묻지 않습니다. 규칙 단어가 걸린 발언은 늘 묻습니다. AI 판정을 켰을 때만 씁니다. 모델과 분류기는 다음 재생부터 바뀝니다.</div>
   <h2>자막 정정</h2>
   <label><input type="checkbox" id="fix"> 켜기(자막이 뜬 뒤 1초 안에 고침)</label>
   <label>정정 방법 <select id="m_fix"></select></label>
   <div class="help" id="n_fix"></div>
   <div class="help">늦거나 숫자, 부정하는 말, 위반 단어를 바꾸는 정정은 버립니다. 경고는 원래 자막으로 합니다. 방법은 다음 재생부터 바뀝니다.</div>
-  <h2>질문에 답하는 모델</h2>
-  <label>모델 <select id="m_qa"></select></label>
-  <div class="help" id="n_qa"></div>
-  <div class="help">물을 때만 지금까지의 자막과 질문을 이 모델에 보냅니다. 답은 틀릴 수 있으니 근거 자막을 확인하세요.</div>
   <h2>방송 상태</h2>
   <label>방송 상태 모델 <select id="m_context"></select></label>
   <div class="help" id="n_context"></div>
@@ -126,8 +169,9 @@
   <div>AI 호출: <span id="calls">0회</span></div>
   <div id="clast"></div>
   <div id="state"></div>
+  </details>
 </details>
-<details>
+<details data-tab="live">
   <summary>자세한 수치</summary>
   <div class="help">느릴 때: 100번 중 95번은 이 시간 안에 떴다는 뜻입니다.</div>
   <div id="info"></div>
@@ -304,6 +348,10 @@ async function handle(ev) {
     drawCard(card);
     const r = await api("/api/shown", { sid, warn: ev.wid, clock: ctx.currentTime });  // 카드를 그린 직후의 재생 시계
     card.lat = r.view; drawCard(card);
+  } else if (ev.type === "versus") {  // 비교 모드: 발언마다 한 줄. 답이 올 때마다 같은 줄을 다시 그린다
+    let tr = $(`versus${ev.id}`);
+    if (!tr) { tr = document.createElement("tr"); tr.id = `versus${ev.id}`; $("versus_rows").prepend(tr); }
+    drawRow(tr, ev.cells);
   } else if (ev.type === "state") {
     $("state").textContent = ev.view;
   }
@@ -389,14 +437,92 @@ function pickProduct() { $("approved").value = packOf().products.find(x => x.nam
 function pickCategory() { $("product").replaceChildren(...packOf().products.map(x => new Option(x.name, x.name))); pickProduct(); }
 $("category").onchange = pickCategory; $("product").onchange = pickProduct; $("approved").oninput = drawPack;
 
+// 분류기 모드(LC-58): 방송 시험과 문장 시험이 함께 쓴다. 연결되지 않았으면 비교를 고를 수 없다
+let clsConf = { connected: false, text: "" }, clsUsed = null;  // clsUsed: 지금 재생의 모드 이름. 재생 중이 아니면 null
+function drawCls() {
+  const compare = $("cls").options[1];
+  compare.disabled = !clsConf.connected; if (!clsConf.connected) $("cls").value = "off";
+  const picked = $("cls").selectedOptions[0].text;
+  $("cls_note").textContent = clsConf.text + (clsUsed && clsUsed !== picked ? ` · 지금 재생: ${clsUsed} → 다음 재생부터: ${picked}` : "");
+}
+async function checkCls() {
+  try { clsConf = await (await fetch("/api/classifier")).json(); } catch { clsConf = { connected: false, text: "분류기 연결 안 됨: 서버에 연결하지 못했습니다" }; }
+  drawCls();
+}
+$("cls_check").onclick = checkCls; $("cls").onchange = drawCls;
+
+function drawRow(tr, cells) {
+  tr.className = cells[4] ? "differs" : "";
+  tr.replaceChildren(...cells.map(x => { const td = document.createElement("td"); td.textContent = x; return td; }));
+}
+function drawLines(box, tag, lines) { box.replaceChildren(...lines.map(x => { const d = document.createElement(tag); d.textContent = x; return d; })); }
+
+for (const b of $("tabs").children) b.onclick = () => {
+  for (const x of $("tabs").children) x.setAttribute("aria-pressed", x === b);
+  for (const x of document.querySelectorAll("[data-tab]")) x.hidden = x.dataset.tab !== b.dataset.open;
+};
+
+// 문장 시험(LC-58). 문장은 이 PC의 서버로만 보낸다. 서버는 "AI에도 묻기"를 켰을 때만 AI에 묻는다
+let textId = null, textBusy = false, checkN = 0;
+function setText(busy) { textBusy = busy; $("text_go").disabled = busy; $("text_stop").disabled = !busy; $("text_export").disabled = busy || !textId; }
+const textBody = () => ({ text: $("sentences").value, judge_model: $("m_judge").value || null });
+const tooLong = () => $("sentences").value.length > 200000;
+async function checkText() {  // 누르기 전에 문장 수와 AI에 몇 번 묻는지 보인다. 나중에 보낸 확인의 답만 쓴다
+  const n = ++checkN;
+  if (tooLong()) { $("text_ask").textContent = "글이 너무 깁니다. 한 번에 50문장까지 시험할 수 있습니다"; return; }
+  try {
+    const r = await api("/api/text/check", textBody());
+    if (n === checkN) $("text_ask").textContent = r.error || `문장 ${r.count}개. ${r.ask}`;
+  } catch { if (n === checkN) $("text_ask").textContent = "서버에 연결하지 못했습니다"; }
+}
+let checkT = null;
+$("sentences").oninput = () => { clearTimeout(checkT); checkT = setTimeout(checkText, 300); };
+function drawText(r) {
+  $("text_result").hidden = false;
+  $("text_about").textContent = `${r.about} · ${r.classifier} · ${r.model}`;
+  drawLines($("text_notes"), "div", r.notes); drawLines($("text_counts"), "li", r.counts);
+  const rows = $("text_rows");
+  while (rows.children.length > r.rows.length) rows.lastChild.remove();
+  r.rows.forEach((x, i) => drawRow(rows.children[i] || rows.appendChild(document.createElement("tr")), x));
+}
+$("text_go").onclick = async () => {
+  if (textBusy) return;
+  if (tooLong()) return checkText();
+  setText(true); $("text_msg").textContent = "";
+  try {
+    let r = await api("/api/text/start", { ...textBody(), ask: $("text_ai").checked, classifier: $("cls").value, ...packPicked() });
+    if (r.error) { if (r.classifier_gone) await checkCls(); $("text_msg").textContent = r.error; return; }
+    textId = r.id; drawText(r);
+    while (!r.done) {
+      await new Promise(ok => setTimeout(ok, 300));
+      const got = await fetch(`/api/text?id=${textId}`);
+      if (!got.ok) throw new Error(got.status);
+      drawText(r = await got.json());
+    }
+  } catch { $("text_msg").textContent = "결과를 받지 못했습니다: 서버에 연결하지 못했습니다"; }
+  finally { setText(false); }
+};
+$("text_stop").onclick = async () => {
+  $("text_stop").disabled = true;
+  try { await api("/api/text/stop", { id: textId }); } catch { $("text_msg").textContent = "멈추지 못했습니다: 서버에 연결하지 못했습니다"; }
+};
+$("text_export").onclick = async () => {
+  try {
+    const r = await api("/api/text/export", { id: textId });
+    $("text_msg").textContent = r.view || "저장하지 못했습니다: 서버에 이 시험이 없습니다";
+  } catch { $("text_msg").textContent = "저장하지 못했습니다: 서버에 연결하지 못했습니다"; }
+};
+
 async function start(edit) {
   const pack = packPicked();
   using = Object.fromEntries(USES.map(use => [use, $("m_" + use).value])); showNotes();  // 답을 기다리는 동안 선택을 바꿔도 보낸 값을 알린다
   try {
     const r = await api("/api/start", { context: $("ctx").checked, ai: $("ai").checked, judge_model: using.judge || null,
-      context_model: using.context || null, classifier: $("cls").checked, threshold: $("cls_at").valueAsNumber, edit,
+      context_model: using.context || null, classifier: $("cls").value, edit,
       fix: $("fix").checked, fix_model: using.fix || null, qa_model: using.qa || null, ...pack });
+    if (r.classifier_gone) await checkCls();
     if (r.error) throw Object.assign(new Error(r.error), { stop: r.stt_stop });
+    clsUsed = r.classifier; drawCls(); $("versus_rows").textContent = ""; $("versus_note").textContent = clsUsed === "비교" ? clsConf.text : "비교 모드가 아닙니다";
     sid = lastSid = r.sid; since = 0; using = r.using; qaUsing = using.qa; showNotes();
     packUsed = { text: r.pack, picked: JSON.stringify(pack) }; drawPack();
     $("info").textContent = r.view;
@@ -421,7 +547,7 @@ async function stopNow() {
   clearInterval(poll);
   const summary = await api("/api/finish", { sid });
   $("summary").replaceChildren(...summary.view.map(x => { const li = document.createElement("li"); li.textContent = x; return li; }));
-  sid = using = null; showNotes(); drawPack(); $("status").textContent = "정지(결과 파일 저장됨)"; setButtons();
+  sid = using = clsUsed = null; drawCls(); showNotes(); drawPack(); $("status").textContent = "정지(결과 파일 저장됨)"; setButtons();
 }
 
 // 정지 뒤에도 다음 재생 전까지는 방금 재생(lastSid)을 추출한다. 저장 위치는 서버가 정한다
@@ -480,8 +606,9 @@ $("play").onclick = async () => {
   models = c.models; fixModels = c.fix_models;
   for (const use of USES) {
     const sel = $("m_" + use);
-    sel.replaceChildren(...(use === "fix" ? fixModels : models).map(m => new Option(m.text, m.model))); sel.value = use === "fix" ? c.default_fix : c.default; sel.onchange = showNotes;
+    sel.replaceChildren(...(use === "fix" ? fixModels : models).map(m => new Option(m.text, m.model))); sel.value = use === "fix" ? c.default_fix : c.default; sel.onchange = use === "judge" ? () => { showNotes(); checkText(); } : showNotes;
   }
+  clsConf = c.classifier; drawCls(); checkText();
   sttConf = c.stt; showNotes(); $("stt").textContent = c.stt.text; $("n_stt").textContent = c.stt.notice; showStop(c.stt.block);
   for (const [k, [low, high]] of Object.entries(c.limits)) { $("e_" + k).min = low; $("e_" + k).max = high; $("e_" + k).title = `${low}~${high}`; }
 })();

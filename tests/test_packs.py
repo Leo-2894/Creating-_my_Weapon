@@ -10,9 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_live as t  # noqa: E402
-from lc import context, correct, live, packs
+from lc import context, correct, live, mock_classifier, packs
 from lc.bench import SyncExecutor
-from lc.classifier import MockClassifier
 from app import events, judge
 from app.model_client import OK, CallResult
 
@@ -49,6 +48,12 @@ class Files(unittest.TestCase):  # P-1, P-3
                     self.assertEqual(set(c["rule_words_source"]), set(c["rule_words"]), c["id"])
         self.assertEqual([bool(x["approved"]) for x in PACKS[HEALTH]["products"]], [True, False])
 
+    def test_claims_added_later(self):  # Q-8
+        self.assertEqual(len(set(packs.CLAIMS)), 8)
+        used = {name: {c for claims in p["claim_types"].values() for c in claims} for name, p in PACKS.items()}
+        self.assertEqual({name: "체험담" in x for name, x in used.items()}, {COSMETIC: False, HEALTH: True, FOOD: True})
+        self.assertFalse(any(packs.INSULT in x for x in used.values()))  # 상품군의 기준에 잇지 않는다
+
     def test_packs_did_not_change_after_counting(self):
         """규칙 단어로 48문장을 센 뒤 데이터팩을 고치면 여기서 걸린다."""
         counted = copy.deepcopy(PACKS)
@@ -58,6 +63,9 @@ class Files(unittest.TestCase):  # P-1, P-3
         self.assertIn(new, cosmetic["violation_type_note"])
         cosmetic["violation_type_note"] = cosmetic["violation_type_note"].replace(new, old)
         del cosmetic["rule_word_functions_note"], next(c for c in cosmetic["criteria"] if c["id"] == "C03")["rule_word_functions"]
+        for name, own in ((HEALTH, "H"), (FOOD, "F")):  # LC-58이 더한 체험담과 고친 설명
+            self.assertEqual(counted[name]["claim_types"][f"{own}05"].pop(), "체험담")
+            counted[name]["claim_types_note"] = f"claim_types는 기준마다 해당하는 주장 유형이다(LC-57). 여섯 가지 가운데 A가 골랐다. {own}05의 체험기와 {own}06의 비방은 맞는 유형이 없다."
         for name, r in json.loads((ROOT / "results" / "real-category-rules.json").read_text(encoding="utf-8")).items():
             self.assertEqual(r["pack"], hashlib.sha256(json.dumps(counted[name], ensure_ascii=False, sort_keys=True).encode()).hexdigest(), name)
 
@@ -96,17 +104,18 @@ class Recorder:
 class Switch(t.Server):  # P-2, P-4
     def setUp(self):
         t.Base.setUp(self)
-        self.sent, self.scored = [], []
+        self.sent = []
+        cls = mock_classifier.serve(0)
+        threading.Thread(target=cls.serve_forever, daemon=True).start()
+        self.addCleanup(cls.server_close)
+        self.addCleanup(cls.shutdown)
 
         def make(use, m, criteria):
             return Recorder(use, criteria, self.sent) if use in ("judge", "fix") else correct.MockFixClient() if use == "warm" else context.MockContextClient()
 
-        def classifier(criteria):
-            self.scored.append([c["id"] for c in criteria])
-            return MockClassifier(criteria)
         eng = live.MockLiveEngine()
         eng.transcribe = lambda t0, t1: [(a, b, SAID) for a, b in eng.vad(t0, t1)]
-        self.app = live.App(eng, None, SyncExecutor, self.out, self.priv, ctx_out=io.StringIO(), make_client=make, classifier=classifier)
+        self.app = live.App(eng, None, SyncExecutor, self.out, self.priv, ctx_out=io.StringIO(), make_client=make, classifier=cls.server_address[1])
         self.httpd = live.serve(self.app, 0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -121,7 +130,7 @@ class Switch(t.Server):  # P-2, P-4
         return code, json.loads(data)
 
     def begin(self, **pack):
-        code, d = self.post("/api/start", {"ai": True, "fix": True, "classifier": True, "threshold": 0.5, **pack})
+        code, d = self.post("/api/start", {"ai": True, "fix": True, "classifier": "compare", **pack})
         self.assertEqual(code, 200, d)
         return d
 
@@ -166,7 +175,9 @@ class Switch(t.Server):  # P-2, P-4
             self.say(d)
             self.post("/api/end", {"sid": d["sid"]})
             self.check(self.app.session, category, given if category == HEALTH else "")
-            self.assertEqual(self.scored[-1], [c["id"] for c in PACKS[category]["criteria"]])
+            cells = [e["cells"] for e in self.app.session.events if e["type"] == "versus"][-1]  # 비교 표의 기준도 그 상품군의 것이다
+            for name in PACKS:
+                self.assertEqual(any(f"({c})" in cell for cell in cells[1:] for c in ids(name)), name == category)
         self.assertEqual({c for w in old.warner.warns for c in w["criteria"]} - ids(HEALTH), set())
 
     def test_records(self):
@@ -179,7 +190,7 @@ class Switch(t.Server):  # P-2, P-4
         self.assertFalse([f for f in self.out.rglob("*") if f.is_file() and "장 건강" in f.read_text(encoding="utf-8-sig")])  # 직접 적은 문구는 results에 남지 않는다
         self.post("/api/export", {"sid": d["sid"]})
         row = t.read_export(sorted(self.app.session.priv.glob("대사-*.csv"))[-1])[0]
-        self.assertEqual(list(row)[-2:], ["상품군", "상품"])
+        self.assertEqual(list(row)[-6:], ["상품군", "상품", "분류기", "분류기 유형과 점수", "의견이 다른가", "분류기 이름"])
         self.assertEqual((row["상품군"], row["상품"]), (HEALTH, "시험용 상품 유산균 제품 · 인정받은 기능성: =장 건강"))
 
     def test_config_tells_the_choices(self):

@@ -189,7 +189,7 @@ class States(Base):
         self.assertEqual([(r["AI 결과"], r["카드 번호"], r["카드 마지막 상태"]) for r in rows],
                          [("경고", "1", "위반 의심")] * 2 + [("통과", "", ""), ("확인 대기", "4", "확인 중")])
         self.assertRegex(rows[0]["카드 상태가 바뀐 시각"], r"^확인 중 \d\d:\d\d\.\d → 위반 의심 \d\d:\d\d\.\d$")
-        self.assertEqual(export.FIELDS[-6], "적용하지 않은 이유")  # 새 열은 맨 뒤에만 있다
+        self.assertEqual(export.FIELDS[-10], "적용하지 않은 이유")  # 새 열은 맨 뒤에만 있다
 
 
 class Script(aws.MockService):
@@ -315,12 +315,20 @@ class Page(unittest.TestCase):  # V-1의 구조, V-5
     def test_folded_parts(self):
         folded = "".join(re.findall(r"(?s)<details.*?</details>", self.page[:self.page.index("<script>")]))
         self.assertNotIn("<details open", self.page)
-        for i in ("subs", "partial", "edit", "ai", "m_judge", "fix", "ctx", "cls", "lines", "ai_calls", "summary"):
+        for i in ("subs", "partial", "edit", "ai", "m_judge", "fix", "ctx", "versus_rows", "lines", "ai_calls", "summary"):
             self.assertIn(f'id="{i}"', folded)
         # 못 한 까닭과 멈춤 안내는 접힌 곳에 있으면 안 보인다
-        for i in ("now", "warns", "question", "qa_list", "counts", "stt_msg", "notice", "edit_msg", "export_msg", "status", "usage", "n_out", "play", "file"):
+        for i in ("now", "warns", "question", "qa_list", "counts", "stt_msg", "notice", "edit_msg", "export_msg", "status", "usage", "n_out", "play", "file", "cls", "cls_note",
+                  "sentences", "text_ai", "text_ask", "text_go", "text_stop", "text_export", "text_msg", "text_rows"):
             self.assertIn(f'id="{i}"', self.page)
             self.assertNotIn(f'id="{i}"', folded)
+
+    def test_rarely_used_settings(self):  # LC-58
+        rare = re.search(r'(?s)<details id="d_rare">(.*?)</details>', self.page)[1]
+        for i in ("edit", "e_start", "wav", "fix", "m_fix", "ctx", "m_context"):
+            self.assertIn(f'id="{i}"', rare)
+        for i in ("ai", "m_judge", "m_qa"):
+            self.assertNotIn(f'id="{i}"', rare)
 
     def test_every_element_the_script_uses_exists(self):
         used = set(re.findall(r'\$\("(\w+)"\)', self.page)) | {p + u for p in ("n_", "m_") for u in ("judge", "context", "fix", "qa")}

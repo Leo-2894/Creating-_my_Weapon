@@ -564,7 +564,8 @@ class Display(unittest.TestCase):  # LC-21
         self.assertEqual(live.WARN_FIELDS, "mode warn_id kind line_id line_end_s criterion_ids shown_clock_s latency_ms "
                                            "card_id card_state".split())  # 새 열은 뒤에만 더한다
         self.assertEqual(live.AI_FIELDS, "mode line_id line_end_s status call_status detail queued_at_s done_at_s queue_wait_ms "
-                                         "judge_rtt_ms criterion_ids prompt_tokens completion_tokens line_ids stt_ms wait_ms ai_ms".split())
+                                         "judge_rtt_ms criterion_ids prompt_tokens completion_tokens line_ids stt_ms wait_ms ai_ms "
+                                         "cls_result cls_claims".split())
         self.assertEqual(live.LINE_FIELDS, "mode idx start_s end_s chars confirmed_at_s played_end_clock_s shown_clock_s latency_ms".split())
         self.assertEqual((live.RULE, live.AI, live.AI_GAP, live.AI_CAP, live.AI_PASS, live.AI_STOP),
                          ("규칙", "AI", "AI 공백", "상한 초과", "AI 통과", "정지 취소"))

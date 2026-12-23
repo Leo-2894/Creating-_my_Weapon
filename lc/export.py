@@ -4,16 +4,17 @@ import errno
 import io
 import re
 
-from . import display
+from . import display, versus
 
 FIELDS = ["줄 번호", "시작", "끝", "대사", "자막 걸린 시간(초)", "규칙 경고", "걸린 단어", "규칙 경고 걸린 시간(초)",
           "AI 결과", "AI 기준", "AI 설명", "AI 경고 걸린 시간(초)", "맞는 대사", "실제 위반 여부",
           "원본 시작", "원본 끝", "자막 모델", "AI 판정 모델", "방송 상태 모델", "편집 설정",
           "고친 대사", "정정 방법", "정정 걸린 시간(초)", "적용하지 않은 이유",
           "카드 번호", "카드 마지막 상태", "카드 상태가 바뀐 시각",
-          "상품군", "상품"]  # 새 열은 뒤에만 더한다
+          "상품군", "상품",
+          "분류기", "분류기 유형과 점수", "의견이 다른가", "분류기 이름"]  # 새 열은 뒤에만 더한다
 QA_FIELDS = ["번호", "물은 위치", "질문", "결과", "답", "근거 자막 번호", "근거 시각", "걸린 시간(초)", "걸린 단어", "길어서 뺀 자막 줄 수", "답한 모델", "버리거나 실패한 이유"]
-AI_RESULTS = {"AI": "경고", "AI 통과": "통과", "분류기 통과": "분류기 통과", "AI 공백": "답 없음", "상한 초과": "호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
+AI_RESULTS = {"AI": "경고", "AI 통과": "통과", "AI 공백": "답 없음", "상한 초과": "호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
 ASKED = ("경고", "통과", "답 없음", "확인 대기")  # AI에 물은 줄(대기 포함)
 
 
@@ -38,16 +39,20 @@ def took(item):
     return display.UNKNOWN if item.get("latency_s") is None else f"{item['latency_s']:.1f}"
 
 
-def rows(lines, warns, ai_rows, names, source, models, edit_text, fixes=None, cards=None, waiting=(), about=None):
+def rows(lines, warns, ai_rows, names, source, models, edit_text, fixes=None, cards=None, waiting=(), about=None, compared=(), classifier=None):
     """source(초)는 원본 파일의 시각, models는 실제로 쓴 모델 이름(stt, judge, context)이다. warns는 줄마다 규칙 1건 이하, 발언마다 AI의 결론 1건 이하다.
-    AI는 여러 줄을 묶은 발언마다 답하므로 AI와 카드의 칸에는 그 발언의 줄마다 같은 값을 적는다. waiting: 문장이 끝나지 않아 아직 묻지 않은 줄. about: 판정한 상품군과 상품(packs.pick)."""
+    AI는 여러 줄을 묶은 발언마다 답하므로 AI와 카드의 칸에는 그 발언의 줄마다 같은 값을 적는다. waiting: 문장이 끝나지 않아 아직 묻지 않은 줄. about: 판정한 상품군과 상품(packs.pick). compared: 비교 모드에서 발언마다 견준 줄(versus.row)과 든 줄 번호, classifier: 그 분류기."""
     rule = {w["line_id"]: w for w in warns if w["kind"] == "규칙"}
     ai = {i: w for w in warns if w["kind"] != "규칙" for i in w["line_ids"]}
     status = {int(i): r.get("status") for r in ai_rows for i in r["line_ids"].split("|")}
     card = {i: (n, c) for n, c in (cards or {}).items() for i in c["line_ids"]}
     goods = [about["category"], safe(display.product_text(about))] if about else ["", ""]
+    versed = {i: r for ids, r in compared for i in ids}
     out = []
     for x in lines:
+        v = versed.get(x["id"])
+        cls = [v["cls"], safe(", ".join(f"{c} {s:.2f}" for c, s in v["scores"].items()) if v["scores"] else v["cls_why"]), "다름" if versus.differs(v) else "",
+               safe(classifier.label)] if v else ["", "", "", safe(classifier.label)] if classifier else ["꺼짐", "", "", ""]
         r, a = rule.get(x["id"]), ai.get(x["id"])
         result = AI_RESULTS.get(status[x["id"]], "확인 대기") if x["id"] in status else "확인 대기" if x["id"] in waiting else "꺼짐"
         n, c = card.get(x["id"], ("", None))
@@ -59,7 +64,7 @@ def rows(lines, warns, ai_rows, names, source, models, edit_text, fixes=None, ca
                     took(a) if a and a["kind"] == "AI" else "", "", "",
                     clock2(source(x["start"])), clock2(source(x["end"])), safe(models["stt"]),
                     safe(models["judge"]) if result in ASKED else "", safe(models["context"]), edit_text, *fixed(x, (fixes or {}).get(x["id"], [])),
-                    n, c["state"] if c else "", " → ".join(f"{s} {clock(t)}" for s, t in c["log"]) if c else "", *goods])
+                    n, c["state"] if c else "", " → ".join(f"{s} {clock(t)}" for s, t in c["log"]) if c else "", *goods, *cls])
     return out
 
 

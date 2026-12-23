@@ -1,4 +1,4 @@
-"""모델 선택·분류기 자리(LC-31)와 음원 편집(LC-32). STT·AI는 모의 객체, 소리는 합성 음이다."""
+"""모델 선택(LC-31)과 음원 편집(LC-32). STT·AI는 모의 객체, 소리는 합성 음이다."""
 import contextlib
 import csv
 import io
@@ -14,7 +14,6 @@ from unittest import mock
 from lc import context, display, edit, export, live, models
 from app import model_client
 from lc.bench import SyncExecutor
-from lc.classifier import MockClassifier
 from test_live import SR, SYN, Base, FakeJudge, Server, feed_all, read_export, tone_pcm
 
 A = {"name": "가", "model": "a:cloud", "place": "외부 전송", "think": "low"}
@@ -69,7 +68,7 @@ class ModelServer(Server):  # 나-1, 나-2의 기록. Server의 기존 시험도
             return FakeJudge("cand") if use == "judge" else context.MockContextClient()
         eng = live.MockLiveEngine()
         self.app = live.App(eng, None, SyncExecutor, self.out, self.priv, ctx_out=io.StringIO(), criteria=SYN,
-                            make_client=make, model_list=[A, B, C], classifier=MockClassifier, period=1.0)
+                            make_client=make, model_list=[A, B, C], period=1.0)
         self.httpd = live.serve(self.app, 0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -101,7 +100,7 @@ class ModelServer(Server):  # 나-1, 나-2의 기록. Server의 기존 시험도
         sid = self.post("/api/start", {})[1]["sid"]
         self.made.clear()
         for body in ({"judge_model": "z"}, {"context_model": "z"}, {"judge_model": ["a:cloud"]}, {"judge_model": {"model": "z"}},
-                     {"threshold": 1.1}, {"threshold": None}, {"threshold": True}, {"edit": {"speed": 2}}):
+                     {"classifier": "compare"}, {"classifier": "judge"}, {"classifier": True}, {"edit": {"speed": 2}}):
             self.assertEqual(self.post("/api/start", body)[0], 400, body)
         self.assertEqual((self.made, self.app.session.id, self.app.session.finished), ([], sid, False))
 
@@ -126,8 +125,6 @@ class ModelServer(Server):  # 나-1, 나-2의 기록. Server의 기존 시험도
     def test_unused_models_are_blank(self):  # 부르지 않은 모델을 쓴 것처럼 적지 않는다
         _, rows = self.play(ai=False)
         self.assertEqual([rows[0][k] for k in ("AI 결과", "AI 판정 모델", "방송 상태 모델")], ["꺼짐", "", ""])
-        _, rows = self.play(ai=True, classifier=True, threshold=0.5)  # 모의 자막에 SYN 단어가 없어 0.1점
-        self.assertEqual([rows[0][k] for k in ("AI 결과", "AI 판정 모델")], ["분류기 통과", ""])
 
     def test_edit_is_checked_and_recorded(self):
         e = {"start": 10, "end": 40, "speed": 1.5, "volume": 2, "noise": 5}
@@ -143,63 +140,6 @@ class ModelServer(Server):  # 나-1, 나-2의 기록. Server의 기존 시험도
         sid = self.post("/api/start", {})[1]["sid"]
         for bad in ("nan", "inf", "x"):
             self.assertEqual(self.req(f"/api/chunk?sid={sid}&clock=0&pos={bad}", raw=b"\0\0")[0], 400)
-
-
-class Scores:
-    label = "시험"
-
-    def __init__(self, scores):
-        self.scores = list(scores)
-
-    def score(self, text):
-        v = self.scores.pop(0)
-        if isinstance(v, Exception):
-            raise v
-        return v
-
-
-class ClassifierSlot(Base):  # 나-3
-    def run_lines(self, classifier, n=6, text="평범", **kw):
-        fake = FakeJudge("pass")
-        s = self.session(criteria=SYN, judge_client=fake, classifier=classifier, **kw)
-        s.warner.on = True
-        for i in range(1, n + 1):
-            s.warner.step([{"id": i, "start": i - 1.0, "end": float(i), "text": text}], close=True)
-        s.end()
-        return s, fake, s.finish()
-
-    def test_off_asks_every_line(self):
-        s, fake, summary = self.run_lines(None)
-        self.assertEqual((fake.calls, summary["classifier"]), (6, {"on": False}))
-        self.assertNotIn(live.AI_SKIP, summary["warnings"]["ai_status"])
-
-    def test_only_lines_below_threshold_are_skipped(self):
-        s, fake, summary = self.run_lines(Scores([0.0, 0.49, 0.5, 0.51, 1.0, 0.2]))
-        self.assertEqual([r["status"] for r in s.warner.ai_rows],
-                         [live.AI_SKIP, live.AI_SKIP, live.AI_PASS, live.AI_PASS, live.AI_PASS, live.AI_SKIP])
-        c = summary["classifier"]
-        self.assertEqual((fake.calls, s.warner.calls, c["to_ai"], c["skipped"], c["to_ai_ratio"]), (3, 3, 3, 3, 0.5))
-        self.assertIsNotNone(c["time_ms"]["p95"])
-        self.assertIn("발언 6개 중 AI로 3개 (50%) · 분류기 통과 3개", display.stats_view(s.stats())["cls_n"])
-        self.assertTrue(any(x.startswith("분류기: ") for x in display.summary_view(summary)))
-
-    def test_rule_hit_always_goes_to_ai(self):  # 건너뛰면 카드가 '확인 중'에 남는다. 엔진과 같다
-        s, fake, summary = self.run_lines(Scores([0.0] * 6), text="가나다")
-        self.assertEqual((fake.calls, summary["classifier"]["skipped"]), (6, 0))
-        self.assertEqual(summary["warnings"]["cards"], {live.SUSPECT: 0, live.CHECKING: 0, live.CLEARED: 6, live.UNJUDGED: 0})
-
-    def test_failures_go_to_ai(self):
-        s, fake, summary = self.run_lines(Scores([RuntimeError("시험"), None, "x", float("nan"), -0.1, 1.1]))
-        self.assertEqual((fake.calls, summary["classifier"]["failed"], summary["classifier"]["to_ai"]), (6, 6, 6))
-        self.assertEqual({r["status"] for r in s.warner.ai_rows}, {live.AI_PASS})
-
-    def test_skipped_lines_do_not_use_the_call_limit(self):
-        _, fake, summary = self.run_lines(Scores([0, 0, 0, 0, 1, 1]), ai_max_calls=2)
-        self.assertEqual((fake.calls, summary["warnings"]["ai_cap_lines"]), (2, 0))
-
-    def test_mock_classifier(self):
-        c = MockClassifier(SYN)
-        self.assertEqual((c.score("가 나다"), c.score("평범")), (0.9, 0.1))
 
 
 class EditValues(unittest.TestCase):  # 나-4: 서버 검사
