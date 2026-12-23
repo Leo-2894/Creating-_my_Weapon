@@ -1,4 +1,7 @@
-"""완성된 줄을 LLM에 보낼 단위로 묶는다(LC-42의 ㄴ). 규칙 검사는 묶음을 기다리지 않는다."""
+"""완성된 줄을 문장 단위로 묶는다(LC-42의 ㄴ). LLM과 가격·용량 비교가 쓴다.
+
+규칙 단어 검사는 묶음을 기다리지 않는다.
+"""
 
 from collections.abc import Callable, Sequence
 from typing import Protocol
@@ -24,8 +27,11 @@ class Said(Protocol):
 class Units[T: Said]:
     """시각은 모두 방송 소리의 위치(초)다."""
 
-    def __init__(self, joins: Callable[[T, T], bool] = lambda last, line: True) -> None:
-        """joins: 앞줄과 새 줄을 이어도 되는가."""
+    def __init__(
+        self, joins: Callable[[T, T], bool] = lambda last, line: True, limit: float = UNIT_S
+    ) -> None:
+        """joins: 앞줄과 새 줄을 이어도 되는가. limit: 문장이 끝나지 않아도 닫는 시간."""
+        self.limit = limit
         self.open: list[T] = []
         self.said: list[T] = []  # 앞말로 쓸 줄. 메모리에만 두고 로그에 적지 않는다
         self.joins = joins
@@ -53,7 +59,7 @@ class Units[T: Said]:
             quiet = now - WORD_LATE_S if coming is None else coming
             if (
                 any(s > last.start for s in stops)
-                or now - self.open[0].start >= UNIT_S
+                or now - self.open[0].start >= self.limit
                 or quiet - last.end > JOIN_GAP_S
             ):
                 out += self.close()
@@ -83,7 +89,7 @@ class Units[T: Said]:
         return (
             line.start < last.start  # 닫힌 연결의 줄이 늦게 왔다: 뒤집힌 순서로 잇지 않는다
             or line.start - last.end > JOIN_GAP_S
-            or line.start - first.start >= UNIT_S
+            or line.start - first.start >= self.limit
             or any(last.start < s <= line.start + 1e-3 for s in stops)
             or not self.joins(last, line)
         )

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from app import events, main, resources
 from app.judge import build_prompt
+from app.product_check import CHECK
 from app.rules import doubted, rule_hits
 from devtools.read_events import valid
 
@@ -281,6 +282,9 @@ class Contract(unittest.TestCase):
         laws = re.findall(r"^\| (C0\d) \| ([^|]+) \| [^|]+ \| ([^|]+) \|$", text, re.M)
         want = [(c["id"], c["law_ref"] or "(비어 있음)", c["alternative"]) for c in CRITERIA]
         self.assertEqual(laws, want)
+        checks = re.findall(r"^\| (P0\d) (\S+) \| `(\w+)` \| `(\w+)` \| (.+) \|$", text, re.M)
+        keys = ("id", "name", "violation_type", "severity", "alternative")
+        self.assertEqual(checks, [tuple(c[k] for k in keys) for c in CHECK["criteria"]])
 
 
 class Category(unittest.TestCase):

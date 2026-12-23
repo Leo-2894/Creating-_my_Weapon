@@ -580,6 +580,134 @@ class Functional(Base):
             self.assertEqual((got["violationTypes"], got["reviewRequired"]), ([MEDICAL], review))
 
 
+class Values(Base):
+    """LC-62: 등록한 가격·용량과 다르게 말하면 운영자에게만 알린다."""
+
+    def said(self, text: str, *snapshots: str | bytes, final_s: float = 0.4) -> list[Event]:
+        """snapshots를 차례로 본 방송에서 나간 비교 결과. final_s마다 한 줄이 완성된다."""
+        self.no_poll()
+        self.redis.items.clear()
+        b = self.open(self.hub(rules(text, final_s), llm=None))
+        with mock.patch.object(broadcast, "utc", return_value=at(9)):  # 깨진 값을 본 때
+            for s in snapshots:
+                b.see_product(s if isinstance(s, bytes) else s.encode())
+        self.feed(b, range(4 * len(text.split())))
+        self.finish(b)
+        got = self.results()
+        self.rest = [e for e in got if e["criterionIds"][0] not in ("P01", "P02")]
+        return [e for e in got if e not in self.rest]
+
+    def sold(self, sec: float = 0, number: int = 1, **values: object) -> str:
+        given = {"productName": "시험 앰플 50ml", "price": 29900} | values
+        return json.dumps(json.loads(product(number, sec, NO)) | given)
+
+    def test_event_for_the_operator(self) -> None:
+        """G-2."""
+        for final_s in (0.4, 1.2):  # 한 단어가 한 줄, 문장이 한 줄
+            (got,) = self.said("이만 구천 원이에요.", self.sold(number=7), final_s=final_s)
+            self.assertEqual(
+                {k: v for k, v in got.items() if k not in ("judgedAt", "at", "utteranceId")},
+                {
+                    "broadcastSessionId": "s1",
+                    "productId": 7,
+                    "spokenAt": at(1.16),
+                    "stage": "RULE",
+                    "ruleVersion": broadcast.CHECK_VERSION,
+                    "criterionIds": ["P01"],
+                    "violationTypes": [SPEC],
+                    "severity": "HIGH",
+                    "reviewRequired": True,
+                    "utteranceText": "이만 구천 원이에요.",
+                    "reason": "등록한 가격은 29,900원인데 29,000원이라고 말했습니다.",
+                    "lawRef": "",
+                    "alternative": "가격은 상품 정보에 적힌 금액을 확인해 주세요",
+                },
+            )
+        (got,) = self.said("30ml에 만 원이에요.", self.sold(), final_s=1.2)
+        self.assertEqual((got["criterionIds"], got["violationTypes"]), (["P01", "P02"], [SPEC]))
+        self.assertIn("50ml인데 30ml라고", got["reason"])
+
+    def test_words_that_change_the_meaning_are_in_the_next_line(self) -> None:
+        """한 단어가 한 줄이다."""
+        for text, count in (
+            ("만 원 할인해 드려요.", 0),
+            ("원래 4만 원이에요.", 0),
+            ("두 개에 5만 원이에요.", 0),
+            ("3만 원도 안 해요.", 0),
+            ("2만 9천 9백 원이에요.", 0),
+            ("2만 9천 원이에요.", 1),
+            ("정가 4만 원인데 오늘은 2만 원이에요.", 1),
+            ("오늘은 2만 원이에요", 1),  # 마침표 없이 방송이 끝났다
+        ):
+            self.assertEqual(len(self.said(text, self.sold())), count, text)
+
+    def test_words_before_a_sentence_that_was_cut(self) -> None:
+        """너무 길어 나뉜 문장도 앞말을 함께 본다."""
+        with mock.patch.object(broadcast, "SENTENCE_S", 0.5):
+            for text, count in (("원래 이게 4만 원이에요.", 0), ("오늘 이게 4만 원이에요.", 1)):
+                self.assertEqual(len(self.said(text, self.sold(), final_s=0.8)), count, text)
+
+    def test_long_silence_closes_the_sentence(self) -> None:
+        """마침표가 없어도 말이 멈추면 방송 중에 나간다."""
+        self.no_poll()
+        b = self.open(self.hub(rules("2만 원이에요"), llm=None))
+        b.see_product(self.sold().encode())
+        self.feed(b, range(8))
+        self.assertEqual(self.results(), [])
+        b.heard -= broadcast.QUIET_S
+        wait(self.results)
+        self.finish(b)
+        self.assertEqual(len(self.results()), 1)
+
+    def test_value_at_the_time_of_the_words(self) -> None:
+        """G-3: 가격이나 상품이 바뀌면 발언한 때의 값과 비교한다."""
+        text = "가격은 19,900원이에요. 가격은 19,900원이에요."
+        old, new = self.sold(), self.sold(0.8, price=19900)
+        self.assertEqual([e["at"] for e in self.said(text, old, new, final_s=0.8)], [0])
+        old, new = self.sold(price=19900), self.sold(0.8, 2)
+        got = self.said(text, old, new, final_s=0.8)
+        self.assertEqual([(e["at"], e["productId"]) for e in got], [(800, 2)])
+        # 말하는 동안 바뀌었다
+        self.assertEqual(self.said("가격은 만 원이에요.", old, self.sold(0.6), final_s=1.2), [])
+
+    def test_unknown_values_are_not_compared_and_other_rules_still_run(self) -> None:
+        """G-3."""
+        text = "아토피에 좋은 만 원 30ml예요."
+        for snapshots, want in (
+            ([self.sold()], [["P01", "P02"]]),
+            ([], []),
+            ([b"{"], []),
+            ([self.sold(), b"{"], [["P01", "P02"]]),  # 깨지기 전에 한 말이다
+            ([self.sold(price="29900")], [["P02"]]),
+            ([self.sold(productName=None)], [["P01"]]),
+            ([self.sold(price=None, productName=3)], []),
+        ):
+            got = self.said(text, *snapshots, final_s=2)
+            self.assertEqual([e["criterionIds"] for e in got], want, snapshots)
+            self.assertEqual([e["criterionIds"] for e in self.rest], [["C01"]], snapshots)
+
+    def test_the_other_warning_of_the_same_words_does_not_change(self) -> None:
+        """G-4: 이벤트가 따로 나가고, 앞의 경고는 상품 값이 맞을 때와 같다."""
+        for text, review in (
+            ("아토피에 좋은 만 원이에요.", False),
+            ("아토피는 아니고 만 원이에요.", True),
+            ("미백 효과 앰플 만 원이에요.", False),
+        ):
+            changed = []
+            for value in (10000, 29900):
+                got = self.said(text, self.sold(price=value), final_s=2)
+                changed.append([e | {"judgedAt": ""} for e in self.rest])
+                self.assertEqual(len(got), int(value == 29900), text)
+            self.assertEqual(changed[0], changed[1], text)
+            self.assertEqual([e["reviewRequired"] for e in changed[0]], [review], text)
+            self.assertEqual(len({i["eventId"] for _, i in self.redis.items}), 2, text)
+
+    def test_failure_does_not_stop_the_other_rules(self) -> None:
+        with mock.patch.object(broadcast, "mismatches", side_effect=RuntimeError("비밀")):
+            self.assertEqual(self.said("아토피에 만 원이에요.", self.sold(), final_s=1.2), [])
+        self.assertEqual(len(self.rest), 1)
+
+
 class OneSentence(Base):
     """LC-43: 여러 줄로 나뉜 문장은 LLM에 한 번만 간다. 단어 하나가 한 줄이다."""
 
@@ -1444,7 +1572,7 @@ class RulesOnly(Base):
 
     def test_llm_code_can_be_taken_out(self) -> None:
         """hub.py만 LLM 코드를 부른다. LLM 파일이 없어도 나머지는 불러올 수 있다."""
-        llm = ("llm_stage", "judge", "model_client", "units")
+        llm = ("llm_stage", "judge", "model_client")
         code = (
             "import sys\n"
             f"for m in {llm}: sys.modules['app.' + m] = None\n"

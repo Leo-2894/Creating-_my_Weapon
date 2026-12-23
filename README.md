@@ -499,13 +499,14 @@ python -m lc.stt_vs --mode mock
 
 ```text
 음성(/stt-ws) → Transcribe → 완성된 자막 줄 → 규칙(바로 전송)
+                                           ├→ 문장 단위로 묶기 → 말한 가격·용량과 상품 정보 비교(운영자에게만)
                                            └→ LLM_URL이 있을 때만: 문장 단위로 묶기 → 분류기 자리 → LLM(앞 30초의 말과 함께) → 찾은 것만 전송
 ```
 
 - 백엔드, 브라우저와의 약속: [AI 엔진 연동 형식 v0](docs/api/ai-engine-v0.md). 팀 연동 계약 초안을 따른다.
 - 판정, Transcribe, 금액 한도의 코드는 `ai-engine/app/`에 한 벌만 있다. 시연 페이지(`lc/`)가 이것을 불러 쓰고, 화면에 보일 글과 통계는 `lc/aws.py`가 덧붙인다(LC-48). 반대로 `ai-engine/`은 `lc/`를 부르지 않는다.
-- `app/main.py`는 연결과 헬스, `app/hub.py`는 설정과 티켓과 방송 목록, `app/broadcast.py`는 방송 하나의 처리, `app/rules.py`는 규칙, `app/outbox.py`는 Redis 전송, `app/events.py`는 이벤트 형식이다. 형식을 바꾸면 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든다.
-- LLM 코드는 `app/llm_stage.py`, `app/units.py`, `app/judge.py`, `app/model_client.py`에만 있고 `app/hub.py`에서만 부른다. 네 파일을 빼고 `hub.py`의 LLM 부분을 지우면 규칙만 남는다.
+- `app/main.py`는 연결과 헬스, `app/hub.py`는 설정과 티켓과 방송 목록, `app/broadcast.py`는 방송 하나의 처리, `app/rules.py`는 규칙, `app/product_check.py`는 [가격·용량 비교](docs/api/ai-engine-v0.md#가격과-용량-비교)(LC-62), `app/units.py`는 문장 묶기, `app/outbox.py`는 Redis 전송, `app/events.py`는 이벤트 형식이다. 형식을 바꾸면 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든다.
+- LLM 코드는 `app/llm_stage.py`, `app/judge.py`, `app/model_client.py`에만 있고 `app/hub.py`에서만 부른다. 세 파일을 빼고 `hub.py`의 LLM 부분을 지우면 규칙만 남는다.
 - **분류기는 연결되지 않았다.** 붙일 때는 `score(글) -> 0~1`이 있는 객체와 기준 점수를 `Hub(Settings.from_env(), classifier=…, threshold=…)`로 넘겨 `app.main.app.state.hub`에 넣고 `app.main.run()`을 부른다. LLM을 켰을 때만 쓰인다.
 
 ## 엔진 실행

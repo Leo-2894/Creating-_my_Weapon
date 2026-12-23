@@ -122,8 +122,9 @@ def event_id(*parts: str) -> str:
     return str(uuid.uuid5(NAMESPACE, json.dumps(parts)))
 
 
-def judgment_event(broadcast: str, p: Judgment) -> Event:
-    made = event_id(broadcast, p.broadcastSessionId, p.utteranceId, p.stage)
+def judgment_event(broadcast: str, p: Judgment, *kind: str) -> Event:
+    """kind: 같은 발언, 같은 단계에서 따로 보내는 결과를 구분한다."""
+    made = event_id(broadcast, p.broadcastSessionId, p.utteranceId, p.stage, *kind)
     return Event(made, "STT_JUDGMENT_RESULT", broadcast, p.model_dump_json())
 
 
