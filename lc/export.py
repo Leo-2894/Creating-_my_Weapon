@@ -9,9 +9,10 @@ from . import display
 FIELDS = ["줄 번호", "시작", "끝", "대사", "자막 걸린 시간(초)", "규칙 경고", "걸린 단어", "규칙 경고 걸린 시간(초)",
           "AI 결과", "AI 기준", "AI 설명", "AI 경고 걸린 시간(초)", "맞는 대사", "실제 위반 여부",
           "원본 시작", "원본 끝", "자막 모델", "AI 판정 모델", "방송 상태 모델", "편집 설정",
-          "고친 대사", "정정 방법", "정정 걸린 시간(초)", "적용하지 않은 이유"]  # 새 열은 뒤에만 더한다
+          "고친 대사", "정정 방법", "정정 걸린 시간(초)", "적용하지 않은 이유",
+          "카드 번호", "카드 마지막 상태", "카드 상태가 바뀐 시각"]  # 새 열은 뒤에만 더한다
 QA_FIELDS = ["번호", "물은 위치", "질문", "결과", "답", "근거 자막 번호", "근거 시각", "걸린 시간(초)", "걸린 단어", "길어서 뺀 자막 줄 수", "답한 모델", "버리거나 실패한 이유"]
-AI_RESULTS = {"AI": "경고", "AI 공백": "답 없음", "상한 초과": "호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
+AI_RESULTS = {"AI": "경고", "AI 통과": "통과", "분류기 통과": "분류기 통과", "AI 공백": "답 없음", "상한 초과": "호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
 ASKED = ("경고", "통과", "답 없음", "확인 대기")  # AI에 물은 줄(대기 포함)
 
 
@@ -36,20 +37,18 @@ def took(item):
     return display.UNKNOWN if item.get("latency_s") is None else f"{item['latency_s']:.1f}"
 
 
-def rows(lines, warns, ai_rows, names, source, models, edit_text, fixes=None):
-    """source(초)는 원본 파일의 시각, models는 실제로 쓴 모델 이름(stt, judge, context)이다. warns는 줄마다 규칙 1건, AI(답 없음·한도·취소 포함) 1건 이하다."""
+def rows(lines, warns, ai_rows, names, source, models, edit_text, fixes=None, cards=None, waiting=()):
+    """source(초)는 원본 파일의 시각, models는 실제로 쓴 모델 이름(stt, judge, context)이다. warns는 줄마다 규칙 1건 이하, 발언마다 AI의 결론 1건 이하다.
+    AI는 여러 줄을 묶은 발언마다 답하므로 AI와 카드의 칸에는 그 발언의 줄마다 같은 값을 적는다. waiting: 문장이 끝나지 않아 아직 묻지 않은 줄."""
     rule = {w["line_id"]: w for w in warns if w["kind"] == "규칙"}
-    ai = {w["line_id"]: w for w in warns if w["kind"] != "규칙"}
-    status = {r["line_id"]: r.get("status") for r in ai_rows}
+    ai = {i: w for w in warns if w["kind"] != "규칙" for i in w["line_ids"]}
+    status = {int(i): r.get("status") for r in ai_rows for i in r["line_ids"].split("|")}
+    card = {i: (n, c) for n, c in (cards or {}).items() for i in c["line_ids"]}
     out = []
     for x in lines:
         r, a = rule.get(x["id"]), ai.get(x["id"])
-        if a:
-            result = AI_RESULTS[a["kind"]]
-        elif x["id"] not in status:
-            result = "꺼짐"
-        else:  # 상태가 경고여도 경고 이벤트가 아직이면 화면처럼 대기로 적는다
-            result = {"AI 통과": "통과", "분류기 통과": "분류기 통과"}.get(status[x["id"]], "확인 대기")
+        result = AI_RESULTS.get(status[x["id"]], "확인 대기") if x["id"] in status else "확인 대기" if x["id"] in waiting else "꺼짐"
+        n, c = card.get(x["id"], ("", None))
         note = (a.get("explanation") or (display.gap_reason(a["reason"]) if a.get("reason") else "")) if a else ""
         out.append([x["id"], clock(x["start"]), clock(x["end"]), safe(x["text"]), took(x),
                     safe(display.criteria_text(r["criteria"], names)) if r else "", safe(", ".join(r["words"])) if r else "",
@@ -57,7 +56,8 @@ def rows(lines, warns, ai_rows, names, source, models, edit_text, fixes=None):
                     result, safe(display.criteria_text(a["criteria"], names)) if a else "", safe(note),
                     took(a) if a and a["kind"] == "AI" else "", "", "",
                     clock2(source(x["start"])), clock2(source(x["end"])), safe(models["stt"]),
-                    safe(models["judge"]) if result in ASKED else "", safe(models["context"]), edit_text, *fixed(x, (fixes or {}).get(x["id"], []))])
+                    safe(models["judge"]) if result in ASKED else "", safe(models["context"]), edit_text, *fixed(x, (fixes or {}).get(x["id"], [])),
+                    n, c["state"] if c else "", " → ".join(f"{s} {clock(t)}" for s, t in c["log"]) if c else ""])
     return out
 
 

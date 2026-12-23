@@ -17,12 +17,14 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from app import judge, transcribe, usage
 from app.model_client import ERROR, OK, TIMEOUT, CallResult, MockClient, OllamaClient
+from app.units import Units
 from . import aws, context, correct, display, edit, export, models, qa, stt
 from .bench import CTX_FIELDS, ContextLoop, SyncExecutor, pct, write_csv
 from .classifier import MockClassifier
@@ -34,9 +36,15 @@ PAGE = Path(__file__).with_name("live_page.html")
 EDIT_JS = Path(__file__).with_name("edit.js")
 RULE, AI, AI_GAP, AI_CAP, AI_PASS, AI_STOP = "규칙", "AI", "AI 공백", "상한 초과", "AI 통과", "정지 취소"
 AI_SKIP = "분류기 통과"  # 의심 점수가 기준보다 낮아 AI에 묻지 않은 줄
-WARN_FIELDS = ["mode", "warn_id", "kind", "line_id", "line_end_s", "criterion_ids", "shown_clock_s", "latency_ms"]
+AI_OFF = "AI 꺼짐"
+# 카드 상태(LC-50)
+CHECKING, SUSPECT, CLEARED, UNJUDGED = "확인 중", "위반 의심", "해제", "판정 못 함"
+STATES = {RULE: CHECKING, AI: SUSPECT, AI_PASS: CLEARED, AI_GAP: UNJUDGED, AI_CAP: UNJUDGED, AI_STOP: UNJUDGED, AI_OFF: UNJUDGED}
+QUIET_S = 3.0  # 이만큼 음성이 오지 않으면 이어질 줄이 없다고 본다(엔진의 broadcast.QUIET_S와 같다. 그 파일은 pydantic이 필요해 가져오지 않는다)
+WARN_FIELDS = ["mode", "warn_id", "kind", "line_id", "line_end_s", "criterion_ids", "shown_clock_s", "latency_ms",
+               "card_id", "card_state"]
 AI_FIELDS = ["mode", "line_id", "line_end_s", "status", "call_status", "detail", "queued_at_s", "done_at_s", "queue_wait_ms",
-             "judge_rtt_ms", "criterion_ids", "prompt_tokens", "completion_tokens"]
+             "judge_rtt_ms", "criterion_ids", "prompt_tokens", "completion_tokens", "line_ids", "stt_ms", "wait_ms", "ai_ms"]
 FIX_FIELDS = ["mode", "line_id", "try_id", "method", "status", "reason", "chars", "fix_ms", "ai_rtt_ms", "prompt_tokens", "completion_tokens"]
 LINE_FIELDS = ["mode", "idx", "start_s", "end_s", "chars", "confirmed_at_s", "played_end_clock_s", "shown_clock_s", "latency_ms"]
 MAX_CHUNK_BYTES = 2 * SR * 10  # 10초 분량. 0.5초 조각이 기본이다
@@ -55,6 +63,11 @@ def line_latency(marks, pos, shown_clock):
     """말 끝(재생 시각) → 화면 표시(재생 시계) 지연(초). 모르는 위치면 None."""
     p = played_at(marks, pos)
     return None if p is None else shown_clock - p
+
+
+def clean(text):
+    """짝 없는 유니코드 조각은 파일에도 화면에도 보낼 수 없다: '?'로 바꿔 줄이나 카드가 빠지지 않게 한다(엔진과 같다)."""
+    return text.encode("utf-8", "replace").decode()
 
 
 class MockLiveEngine:
@@ -90,14 +103,15 @@ class MockLiveEngine:
             out.append((cur, int(t1 * 10) / 10))
         return out
 
-    PHRASES = ("피부 재생 문장", "평범한 안내 문장", "최고 표현 문장", "주문 안내 문장")  # 합성 문장: 1·3번째에 규칙 단어
+    # 합성 문장. 모의 AI의 답(MockLiveJudge)과 만나면 차례로 위반 의심, 카드 없음, 해제, 판정 못 함(카드), 판정 못 함(카드 없음)
+    PHRASES = ("피부 재생 문장", "평범한 안내 문장", "치료 아니라는 문장", "답이 늦는 치료 문장", "답이 늦는 주문 문장")
 
     def transcribe(self, t0, t1):
-        return [(s, e, f"[모의] {self.PHRASES[int(s) // 3 % 4]} {s:.1f}~{e:.1f}초") for s, e in self.vad(t0, t1)]
+        return [(s, e, f"[모의] {self.PHRASES[int(s) // 3 % len(self.PHRASES)]} {s:.1f}~{e:.1f}초.") for s, e in self.vad(t0, t1)]
 
 
 class MockLiveJudge(MockClient):
-    """모의 AI 판정: 기존 mock_keywords 대조, 네 번째 줄마다 시간 초과(AI 공백)를 흉내 낸다. 외부 호출 없음.
+    """모의 AI 판정: 기존 mock_keywords 대조. "아니라"가 있으면 문제없다고 하고, "늦는"이 있으면 시간 초과를 흉내 낸다. 외부 호출 없음.
     delay(초)를 주면 줄마다 그만큼 늦게 답해 대기·동시 처리·정지 취소를 화면에서 볼 수 있다."""
 
     def __init__(self, criteria, delay=0.0):
@@ -106,68 +120,133 @@ class MockLiveJudge(MockClient):
 
     def complete(self, prompt, utterance):
         time.sleep(self.delay)
-        if int(utterance["id"][1:]) % 4 == 0:
+        if "늦는" in utterance["text"]:
             return CallResult(TIMEOUT, rtt_ms=self.delay * 1000, detail="모의 시간 초과")
-        r = super().complete(prompt, utterance)
+        r = super().complete(prompt, {**utterance, "text": ""} if "아니라" in utterance["text"] else utterance)
         r.rtt_ms += self.delay * 1000
         return r
 
 
-class Warner:
-    """확정 줄마다 규칙 대조(즉시)와 AI 판정(켬일 때, 재시도 없음, 상한)을 하고 경고 이벤트를 낸다.
-    동시 판정 수는 executor의 스레드 수다. lock은 경고 번호·호출 수·대기 수를 지킨다."""
+@dataclass(eq=False)
+class Said:
+    """완성된 줄 하나. 엔진과 함께 쓰는 문장 묶기(units.py)에 넣는다."""
 
-    def __init__(self, session, criteria, client, on=False, max_calls=120, time_limit=5.0, executor=None,
-                 classifier=None, threshold=0.5):
+    id: int
+    start: float
+    end: float
+    text: str
+    ids: list  # 규칙에 걸린 기준
+    words: list
+    joined: list  # words 가운데 앞줄과 이어서 찾은 표현
+    at: float  # 줄이 완성된 때(재생 중인 음성 위치)
+
+
+class Warner:
+    """완성된 줄은 규칙을 바로 대조하고, 문장으로 묶어 AI에 묻는다(켬일 때, 재시도 없음, 상한). 경고 이벤트를 낸다.
+    발언(묶음) 하나에 카드가 하나고, 카드 번호는 첫 줄의 번호다(LC-50). 규칙이 걸린 카드는 묶음이 닫힌 뒤 반드시 한 번 결론이 난다.
+    동시 판정 수는 executor의 스레드 수(parallel)다. lock은 경고 번호, 카드, 호출 수, 대기 수를 지킨다."""
+
+    def __init__(self, session, criteria, client, on=False, max_calls=300, time_limit=5.0, executor=None,
+                 classifier=None, threshold=0.5, parallel=1):
         self.s, self.criteria, self.client = session, criteria, client
         self.classifier, self.threshold, self.scored = classifier, threshold, []  # scored: (걸린 밀리초, 결과)
         self.names = {c["id"]: c["name"] for c in criteria}
         self.on, self.max_calls, self.time_limit = on, max_calls, time_limit
-        self.executor = executor or SyncExecutor()
+        self.executor, self.parallel = executor or SyncExecutor(), parallel
         self.warns, self.ai_rows, self.calls, self.pending, self.stopping = [], [], 0, 0, False
-        self.lock = threading.Lock()
+        self.cards, self.failing = {}, ""  # failing: 가장 최근 판정이 실패했으면 그 이유
+        self.lock = threading.RLock()
+        self.units = Units()
         self.prev = None  # 앞줄: 두 줄에 걸친 규칙 표현을 찾는다. Warner는 재생마다 새로 만들어 다른 재생과 이어지지 않는다
 
-    def _warn(self, kind, line, ids, **extra):
+    def _warn(self, kind, unit, line=None, ids=(), **extra):
+        """line: 규칙이 걸린 줄. 없으면 묶음 전체의 결론이다. 규칙도 AI도 위반이라고 하지 않은 발언은 카드 없이 이벤트만 낸다."""
+        ruled = [x for x in unit if x.ids]
         with self.lock:  # 번호 매기기와 이벤트 내기를 묶는다: 동시에 끝난 판정이 같은 번호를 받지 않게
-            w = {"id": len(self.warns) + 1, "kind": kind, "line_id": line["id"], "line_end": line["end"], "criteria": ids, **extra}
+            w = {"id": len(self.warns) + 1, "kind": kind, "line_id": (line or unit[0]).id, "line_ids": [x.id for x in unit],
+                 "line_end": line.end if line else max(x.end for x in unit), "criteria": list(ids), "card": None, **extra}
+            view = None
+            if ruled or ids:
+                uid, state = unit[0].id, STATES[kind]
+                w.update(card=uid, state=state, first=uid not in self.cards)
+                card = self.cards.setdefault(uid, {"log": []})
+                card.update(state=state, line_ids=w["line_ids"])
+                if not card["log"] or card["log"][-1][0] != state:
+                    card["log"].append((state, self.s.at()))
+                view = {"id": uid, **display.card_view(
+                    kind, state, unit[0].start, " ".join(x.text for x in unit), ids or sorted({i for x in ruled for i in x.ids}), self.names,
+                    sorted({v for x in ruled for v in x.words}), sorted({v for x in ruled for v in x.joined}),
+                    extra.get("reason", ""), extra.get("explanation", ""))}
             self.warns.append(w)
-            self.s._emit(type="warn", wid=w["id"], kind=kind, line_id=line["id"], criteria=ids,
-                         view=display.warn_text(kind, line["id"], ids, self.names, **extra), **extra)
+            self.s._emit(type="warn", wid=w["id"], kind=kind, line_id=w["line_id"], criteria=w["criteria"], card=view, **extra)
 
-    def on_line(self, line):
+    def _said(self, line):
         joined = judge.joined_hits(self.prev, line, self.criteria)
         self.prev = line
         hits = judge.rule_hits(line["text"], self.criteria) + joined
-        if hits:  # 규칙 단어는 기준 목록의 표현이라 화면에만 보이고 CSV에는 기준 ID만 쓴다
-            self._warn(RULE, line, sorted({c for c, _ in hits}), words=sorted({w for _, w in hits}),
-                       **({"joined": sorted({w for _, w in joined})} if joined else {}))
+        return Said(line["id"], line["start"], line["end"], line["text"], sorted({c for c, _ in hits}), sorted({w for _, w in hits}),
+                    sorted({w for _, w in joined}), self.s.at())
+
+    def step(self, lines, cuts=(), now=0.0, coming=None, close=False):
+        """새로 완성된 줄을 받는다. 줄이 없어도 시간이 가면 부른다. cuts, now, coming은 Units.step에 그대로 넘긴다. close: 이어질 줄이 없다."""
+        new = [self._said(x) for x in lines]
+        closed = self.units.step(new, cuts, now, coming) + (self.units.close() if close else [])
+        for unit in (*closed, self.units.open):  # 규칙 경고는 문장이 끝나기를 기다리지 않는다
+            for x in unit:
+                if x in new and x.ids:  # 규칙 단어는 기준 목록의 표현이라 화면에만 보이고 CSV에는 기준 ID만 쓴다
+                    self._warn(RULE, unit, x, x.ids, words=x.words, **({"joined": x.joined} if x.joined else {}))
+        for unit in closed:
+            self._send(unit)
+
+    def _send(self, unit):
+        """닫힌 묶음을 AI에 맡긴다. 묻지 않으면 그 자리에서 결론을 낸다."""
+        ruled = any(x.ids for x in unit)
         if not self.on:
+            if ruled:
+                self._warn(AI_OFF, unit)
             return
-        row = {"mode": self.s.engine.label, "line_id": line["id"], "line_end_s": round(line["end"], 3),
-               "queued_at_s": round(self.s.received, 3), "prompt_tokens": UNKNOWN, "completion_tokens": UNKNOWN}
-        if self.classifier and self._skipped(line, row):
-            self.ai_rows.append(row)
-            return
+        now, done, end = self.s.at(), max(x.at for x in unit), max(x.end for x in unit)
+        row = {"mode": self.s.engine.label, "line_id": unit[0].id, "line_end_s": round(end, 3), "queued_at_s": round(now, 3),
+               "prompt_tokens": UNKNOWN, "completion_tokens": UNKNOWN, "line_ids": "|".join(str(x.id) for x in unit),
+               "stt_ms": round((done - end) * 1000, 1), "wait_ms": round((now - done) * 1000, 1)}
         self.ai_rows.append(row)
+        if self.classifier and self._skipped(" ".join(x.text for x in unit), row, ruled):
+            return
         with self.lock:
             capped = self.calls >= self.max_calls
             if not capped:
                 self.calls += 1
                 self.pending += 1
+            free = self.pending <= self.parallel  # 바로 시작한다: 정지해도 취소하지 않는다(마지막 문장)
         if capped:
-            row.update(status=AI_CAP, call_status="", detail=f"상한 {self.max_calls}")
-            self._warn(AI_CAP, line, [])
+            self._settle(row, unit, AI_CAP, detail=f"상한 {self.max_calls}")
             return
-        self.executor.submit(self._judge, line, row)
+        # 순서를 기다리는 시간까지 넣어 기한을 잰다(엔진과 같다). 호출이 멈춰도 카드는 '확인 중'에 남지 않는다
+        timer = threading.Timer(self.time_limit, self._settle, (row, unit, AI_GAP), {"call_status": TIMEOUT, "detail": "시간 제한 초과"})
+        timer.daemon = True
+        timer.start()
+        self.executor.submit(self._judge, unit, row, free, timer)
 
-    def _skipped(self, line, row):
-        """의심 점수가 기준보다 낮으면 True. 분류기가 실패하거나 0~1이 아닌 값을 내면 AI로 넘긴다.
+    def _settle(self, row, unit, status, ids=(), explanation="", call_status="", detail=""):
+        """발언 하나의 결론을 낸다. 먼저 온 결론만 남는다: 기한이 지난 뒤에 온 답은 버린다."""
+        with self.lock:
+            if "status" in row:
+                return
+            now = self.s.at()
+            row.update(status=status, call_status=call_status, detail=detail, criterion_ids="|".join(ids), done_at_s=round(now, 3),
+                       ai_ms=round((now - row["queued_at_s"]) * 1000, 1))
+            self.failing = "" if status in (AI, AI_PASS) else self.failing if status == AI_STOP else detail
+            if status != AI_PASS or any(x.ids for x in unit):
+                self._warn(status, unit, ids=ids, **({"explanation": explanation} if explanation else {}),
+                           **({"reason": detail} if status == AI_GAP else {}))
+
+    def _skipped(self, text, row, ruled):
+        """의심 점수가 기준보다 낮으면 True. 규칙이 걸린 발언, 분류기가 실패하거나 0~1이 아닌 값을 낸 발언은 AI로 넘긴다(엔진과 같다).
         shortcut: 자막 작업 스레드에서 바로 잰다. 한 줄에 수십 ms가 넘는 실제 분류기를 넣으면 판정 스레드로 옮긴다."""
         t0 = time.perf_counter()
         try:
-            score = float(self.classifier.score(line["text"]))
-            result = "실패" if not 0 <= score <= 1 else "통과" if score < self.threshold else "AI"
+            score = float(self.classifier.score(text))
+            result = "실패" if not 0 <= score <= 1 else "통과" if score < self.threshold and not ruled else "AI"
         except Exception:
             result = "실패"
         self.scored.append(((time.perf_counter() - t0) * 1000, result))
@@ -185,46 +264,40 @@ class Warner:
                 "failed": count("실패"), "to_ai": len(done) - count("통과"),
                 "to_ai_ratio": round(1 - count("통과") / len(done), 3) if done else None, "time_ms": {"p50": ms(50), "p95": ms(95)}}
 
-    def _judge(self, line, row):
+    def _judge(self, unit, row, free, timer):
         try:
-            if self.stopping:  # 정지 뒤 아직 시작 못 한 판정은 보내지 않고 취소 상태로 화면·CSV에 남긴다
-                row.update(status=AI_STOP, call_status="", detail="정지 전 미시작")
-                with self.lock:
+            with self.lock:
+                late, stop = "status" in row, self.stopping and not free
+                if late or stop:  # 순서를 기다리다 기한이 지났거나 정지했다: 부르지 않는다
                     self.calls -= 1
-                self._warn(AI_STOP, line, [])
+            if late or stop:
+                self._settle(row, unit, AI_STOP, detail="정지 전 미시작")
                 return
             try:
-                ids, extra = self._ask(line, row)
-            except Exception as e:  # 무엇이 잘못돼도 그 줄은 조용히 사라지지 않고 AI 공백으로 남는다
-                row.update(status=AI_GAP, call_status=ERROR, detail=f"예상 밖 오류: {type(e).__name__}", criterion_ids="",
-                           done_at_s=round(self.s.received, 3))
-                ids, extra = [], {"reason": row["detail"]}
-            if row["status"] != AI_PASS:
-                self._warn(row["status"], line, ids, **extra)
+                result = self._ask(unit, row)
+            except Exception as e:  # 무엇이 잘못돼도 그 발언은 조용히 사라지지 않고 AI 공백으로 남는다
+                result = {"status": AI_GAP, "call_status": ERROR, "detail": f"예상 밖 오류: {type(e).__name__}"}
+            self._settle(row, unit, **result)
         finally:
+            timer.cancel()
             with self.lock:
                 self.pending -= 1
 
-    def _ask(self, line, row):
-        """판정기를 한 번 부르고 row를 채운다. 반환: (기준 ID, 경고 이벤트에 더할 값)."""
-        start = self.s.received
-        call, status, data, reason = judge.judge({"id": f"L{line['id']}", "text": line["text"]}, self.client, self.criteria)
+    def _ask(self, unit, row):
+        """판정기를 한 번 부른다. 반환: _settle에 넘길 결론. 걸린 시간과 토큰은 답이 늦었어도 row에 남긴다."""
+        start = self.s.at()
+        call, status, data, reason = judge.judge({"id": f"L{unit[0].id}", "text": " ".join(x.text for x in unit)}, self.client, self.criteria)
         late = call.rtt_ms is not None and call.rtt_ms > self.time_limit * 1000
-        ids = data["criterion_ids"] if data else []
-        row.update(call_status=call.status, detail=("시간 제한 초과" if late else reason or ""), done_at_s=round(self.s.received, 3),
-                   queue_wait_ms=round((start - row["queued_at_s"]) * 1000, 1),
-                   judge_rtt_ms="" if call.rtt_ms is None else round(call.rtt_ms, 1), criterion_ids="|".join(ids),
+        row.update(queue_wait_ms=round((start - row["queued_at_s"]) * 1000, 1),
+                   judge_rtt_ms="" if call.rtt_ms is None else round(call.rtt_ms, 1),
                    prompt_tokens=UNKNOWN if call.prompt_tokens is None else call.prompt_tokens,
                    completion_tokens=UNKNOWN if call.completion_tokens is None else call.completion_tokens)
         if status != judge.VALID or late:
-            row["status"] = AI_GAP
-            return [], {"reason": row["detail"] or call.status}
-        if not data["violation_candidate"]:
-            row["status"] = AI_PASS
-            return [], {}
-        self.s._private(judgments={"line_id": line["id"], "criterion_ids": ids, "explanation": data["explanation"]})
-        row["status"] = AI
-        return ids, {"explanation": data["explanation"]}  # 설명은 화면 이벤트와 private 파일에만
+            return {"status": AI_GAP, "call_status": call.status, "detail": "시간 제한 초과" if late else reason or call.status}
+        ids, said = data["criterion_ids"], clean(data["explanation"])  # 설명은 화면 이벤트와 private 파일에만
+        if ids:
+            self.s._private(judgments={"line_id": unit[0].id, "criterion_ids": ids, "explanation": said})
+        return {"status": AI if ids else AI_PASS, "call_status": call.status, "ids": ids, "explanation": said}
 
     def shown(self, wid, clock):
         if not 1 <= wid <= len(self.warns):
@@ -235,14 +308,22 @@ class Warner:
         return w["latency_s"]
 
     def stats(self):
-        lat = lambda k: [w["latency_s"] for w in self.warns if w["kind"] == k and w.get("latency_s") is not None]
-        count = lambda k: sum(w["kind"] == k for w in self.warns)
-        rule, ai = lat(RULE), lat(AI)
+        with self.lock:
+            warns, rows, states = list(self.warns), list(self.ai_rows), [c["state"] for c in self.cards.values()]
+        lat = lambda ok: [w["latency_s"] for w in warns if w.get("latency_s") is not None and ok(w)]
+        count = lambda k: sum(w["kind"] == k for w in warns)
+        rule, ai = lat(lambda w: w["kind"] == RULE), lat(lambda w: w["kind"] == AI)
+        first, final = lat(lambda w: w.get("first")), lat(lambda w: w["card"] and w["kind"] != RULE)
+        part = lambda k: [r[k] / 1000 for r in rows if r.get("status") in (AI, AI_PASS)]
+        both = lambda xs: {"n": len(xs), "p50": pct(xs, 50), "p95": pct(xs, 95)}
         return {"ai_on": self.on, "ai_calls": self.calls, "ai_max": self.max_calls, "ai_pending": self.pending,
                 "rule_warns": count(RULE), "rule_p50_ms": pct(rule, 50), "rule_p95_ms": pct(rule, 95),
                 "ai_warns": count(AI), "ai_p50_ms": pct(ai, 50), "ai_p95_ms": pct(ai, 95),
                 "rule_shown": len(rule), "ai_shown": len(ai),
                 "ai_gaps": count(AI_GAP), "ai_caps": count(AI_CAP), "ai_stops": count(AI_STOP),
+                "cards": {**{s: states.count(s) for s in (SUSPECT, CHECKING, CLEARED)}, UNJUDGED: sum(STATES[w["kind"]] == UNJUDGED for w in warns)},
+                "no_card": sum(STATES[w["kind"]] == UNJUDGED and not w["card"] for w in warns), "ai_failing": self.failing if self.on else "",
+                "first_ms": both(first), "final_ms": both(final), "parts_ms": {k: both(part(k)) for k in ("stt_ms", "wait_ms", "ai_ms")},
                 "classifier": self.classifier_stats()}
 
     def drain(self):
@@ -259,7 +340,7 @@ class Session:
 
     def __init__(self, engine, client, out_dir, private_dir, max_buffer=2.0, min_silence=0.3, partial_interval=1.0,
                  period=10.0, window=60.0, max_calls=30, executor=None, gpu=None, ctx_out=None,
-                 criteria=None, judge_client=None, ai_max_calls=120, ai_time_limit=5.0, ai_parallel=1, ai_executor=None,
+                 criteria=None, judge_client=None, ai_max_calls=300, ai_time_limit=5.0, ai_parallel=1, ai_executor=None,
                  classifier=None, threshold=0.5, model_names=None, edits=None,
                  fix_words=(), fix_client=None, fix_max_calls=None, fix_executor=None, fix_warm=None, qa_client=None, qa_max=30):
         self.engine, self.out_dir = engine, Path(out_dir)
@@ -277,6 +358,7 @@ class Session:
         engine.set_min_silence(min_silence)
         self.cond = threading.Condition()
         self.received, self.marks, self.events, self.lines = 0.0, [], [], []
+        self._fed, self._inbox = (0.0, None), []  # (받은 음성 길이, 받은 때. 멈췄으면 None), 엔진에 아직 넣지 않은 조각
         self.busy, self.ended, self.finished, self.ctx_on = 0.0, False, False, False
         self.gpu = gpu
         self.ctx = ContextLoop(client, self.lines, self, period, window, max_calls, executor or SyncExecutor(),
@@ -284,9 +366,9 @@ class Session:
         criteria = criteria if criteria is not None else load("criteria.json")["criteria"]
         self.models = {"stt": engine.model_name, "judge": "", "context": "", **(model_names or {})}
         self.edit, self.positions = edits or edit.check(), []  # positions: [(지금까지 받은 음성 길이, 그 끝의 재생 위치)]
-        self.ai_parallel = ai_parallel  # 요약에 적는 값. 실제 동시 수는 ai_executor의 스레드 수다
+        self.ai_parallel = ai_parallel  # ai_executor의 스레드 수와 같아야 한다
         self.warner = Warner(self, criteria, judge_client or MockLiveJudge(criteria), False, ai_max_calls, ai_time_limit, ai_executor,
-                             classifier, threshold)
+                             classifier, threshold, ai_parallel)
         self.fixer = correct.Fixer(self, criteria, fix_words, fix_client, self.models.get("fix", ""), fix_max_calls,
                                    fix_executor or SyncExecutor(), fix_warm)
         self.qa = qa.Qa(self, criteria, qa_client, self.models.get("qa", ""), qa_max)
@@ -297,12 +379,26 @@ class Session:
     def now(self):  # 문맥 파악의 시계: 지금까지 받은 음성 길이(일시정지 동안 멈춘다)
         return self.received
 
+    def at(self):
+        """지금 재생 중인 음성 위치(초). 마지막으로 받은 조각의 끝에 그 뒤 흐른 시간을 더한다. 일시정지 동안 멈춘다."""
+        pos, wall = self._fed
+        return pos if wall is None else pos + time.monotonic() - wall
+
+    def _quiet(self):
+        """일시정지했거나 음성이 오지 않는다."""
+        wall = self._fed[1]
+        return wall is None or time.monotonic() - wall > QUIET_S
+
     def feed(self, pcm, play_clock, position=None):
         with self.cond:
             if self.ended:
                 return False
-            self.engine.append(pcm)
+            if self.streaming:
+                self._inbox += [pcm[i:i + transcribe.PIECE] for i in range(0, len(pcm), transcribe.PIECE)]
+            else:
+                self.engine.append(pcm)
             self.received += len(pcm) // 2 / SR
+            self._fed = self.received, time.monotonic()
             self.marks.append((self.received, play_clock))
             if position is not None:
                 self.positions.append((self.received, position))
@@ -338,21 +434,22 @@ class Session:
                 self.cond.wait_for(lambda: self.ended or self.received >= done + 0.5, timeout=0.5)
                 t, final = self.received, self.ended
             if t <= done and not final:
+                if self._quiet():
+                    self._add_lines([], t, close=True)
                 continue
             done = t
             speech = self._timed(self.engine.vad, committed, t)
             closed = [e for s, e in speech if e <= t - self.min_silence]
+            segs = []
             cut = t if final else closed[-1] if closed else t if t - committed >= self.max_buffer else None
             if cut is not None and cut > committed:
-                segs = self._timed(self.engine.transcribe, committed, cut)
-                for s, e, x in segs:
-                    s, e = max(s, committed), min(e, cut)  # Whisper 시각이 받아쓴 구간 밖으로 나가면 잘라 재생 시각을 찾게 한다
-                    if x:
-                        self._add_line(s, e, x, t)
+                # Whisper 시각이 받아쓴 구간 밖으로 나가면 잘라 재생 시각을 찾게 한다
+                segs = [(max(s, committed), min(e, cut), x) for s, e, x in self._timed(self.engine.transcribe, committed, cut) if x]
                 committed = cut
                 self._emit(type="partial", text="")
             elif not speech:
                 committed = max(committed, t - self.min_silence)  # 무음만 쌓이면 버린다
+            self._add_lines(segs, t, coming=next((max(s, committed) for s, e in speech if e > committed), None), close=final)
             backlog = self.received - t
             if (not final and t - last_partial >= self.partial_interval and t - committed > 0.3
                     and backlog < self.partial_interval):  # 밀려 있으면 확정 전 자막은 건너뛴다
@@ -365,32 +462,48 @@ class Session:
                 self._emit(type="ended")
                 return
 
-    def _add_line(self, s, e, x, t):
-        line = {"id": len(self.lines) + 1, "start": s, "end": e, "text": x, "confirmed_at": t}
+    def _add_lines(self, segs, now, cuts=(), coming=None, close=False):
+        """완성된 줄 [(시작, 끝, 글)]을 내고 경고를 검사한다. 줄이 없어도 부른다: 시간이 가면 문장 묶음이 닫힌다. now부터는 Warner.step 참고."""
         with self._line_lock:
-            self.lines.append(line)
-            self._subs_f.write(json.dumps(line, ensure_ascii=False) + "\n")
-            self._emit(type="line", id=line["id"], start=round(s, 3), end=round(e, 3), text=x)
-            self.warner.on_line(line)  # 확정 줄만 검사한다(확정 전 자막은 검사하지 않는다)
-            self.fixer.on_line(line)  # 경고 검사 뒤에 맡기기만 한다. 경고는 원래 자막으로 하고 정정을 기다리지 않는다(LC-33)
+            new = []
+            for s, e, x in segs:
+                line = {"id": len(self.lines) + 1, "start": s, "end": e, "text": clean(x), "confirmed_at": self.received if self.streaming else now}
+                new.append(line)
+                self.lines.append(line)
+                self._subs_f.write(json.dumps(line, ensure_ascii=False) + "\n")
+                self._emit(type="line", id=line["id"], start=round(s, 3), end=round(e, 3), text=line["text"])
+            self.warner.step(new, cuts, now, coming, close)  # 확정 줄만 검사한다(확정 전 자막은 검사하지 않는다)
+            for line in new:
+                self.fixer.on_line(line)  # 경고 검사 뒤에 맡기기만 한다. 경고는 원래 자막으로 하고 정정을 기다리지 않는다(LC-33)
+
+    def _take(self, close=False):
+        """Transcribe의 완성된 줄을 꺼낸다. 묶는 데 필요한 시각과 마침표는 엔진(broadcast._lines)과 같은 방법, 같은 순서로 넘긴다."""
+        eng = self.engine
+        cuts = [*eng.lines.take_stops(), *(end - 1e-3 for _, end in list(eng.gaps))]
+        coming = min((a for a, _ in eng.lines.pending_spans()), default=None)
+        self._add_lines(eng.lines.take(), eng.pos, cuts, coming, close)
 
     def _run_stream(self):
         """Transcribe(LC-35): 쌓인 음성을 보내고, 완성된 줄을 받아 Whisper와 같은 길로 낸다."""
-        eng, shown, told = self.engine, "", False
+        eng, shown, told, samples = self.engine, "", False, 0
         while True:
             with self.cond:
-                self.cond.wait_for(lambda: self.ended or eng.q or self._pause_req, timeout=0.2)
+                self.cond.wait_for(lambda: self.ended or self._inbox or self._pause_req, timeout=0.1)
                 final, pause, t = self.ended, self._pause_req, self.received
-                self._pause_req = False
-            notes = eng.pump(t)
+                pieces, self._inbox, self._pause_req = self._inbox, [], False
+            for pcm in pieces or [None]:  # 엔진처럼 0.1초 조각마다 보내고 묶는다: 6초를 넘긴 때를 똑같이 안다
+                if pcm:
+                    eng.append(pcm)
+                    samples += len(pcm) // 2
+                    eng.pos = samples / SR  # 0.1초를 계속 더하면 계산 오차가 쌓인다
+                for n in eng.pump(eng.pos):
+                    self._emit(type="stt", text=n)
+                self._take()
             if final:
                 eng.finish()
             elif pause:
                 eng.pause()
-            for s, e, x in eng.lines.take():
-                self._add_line(s, e, x, t)
-            for n in notes:
-                self._emit(type="stt", text=n)
+            self._take(close=final or self._quiet() and not eng.closing)  # 닫는 중인 연결에서 올 마지막 말은 기다린다
             if eng.error and not told:  # 화면이 이것을 받으면 소리도 멈춘다(LC-40)
                 told = True
                 self._emit(type="stt_stop", lines=aws.guide(eng.error))
@@ -408,6 +521,7 @@ class Session:
         """일시정지(LC-35): Transcribe 연결을 닫는다. 다음 음성이 오면 새로 연다."""
         with self.cond:
             self._pause_req = True
+            self._fed = self.at(), None
             self.cond.notify_all()
 
     def stt_stats(self):
@@ -448,8 +562,10 @@ class Session:
     def export(self):
         """대사 추출: 지금까지 확정된 줄을 비공개 재생 폴더의 새 CSV로 쓴다. 반환: (경로, 줄 수). 줄이 없으면 (None, 0)."""
         with self._line_lock, self.warner.lock:
+            waiting = {x.id for x in self.warner.units.open} if self.warner.on else ()
             table = export.rows(self.lines, self.warner.warns, self.warner.ai_rows, self.warner.names, self.source,
-                                {**self.models, "context": self.models["context"] if self.ctx.calls else ""}, display.edit_text(self.edit), self.fixer.by_line())
+                                {**self.models, "context": self.models["context"] if self.ctx.calls else ""}, display.edit_text(self.edit), self.fixer.by_line(),
+                                self.warner.cards, waiting)
         return (export.save(self.priv, self.run_id, table) if table else None), len(table)  # 디스크 쓰기는 잠금 밖에서 한다
 
     def export_qa(self):
@@ -498,7 +614,8 @@ class Session:
         write_csv(self.out_dir / f"live-context-{self.run_id}.csv", CTX_FIELDS, self.ctx.rows)
         wrows = [{"mode": mode, "warn_id": w["id"], "kind": w["kind"], "line_id": w["line_id"], "line_end_s": round(w["line_end"], 3),
                   "criterion_ids": "|".join(w["criteria"]), "shown_clock_s": "" if "shown_clock" not in w else round(w["shown_clock"], 3),
-                  "latency_ms": "" if w.get("latency_s") is None else round(w["latency_s"] * 1000, 1)} for w in self.warner.warns]
+                  "latency_ms": "" if w.get("latency_s") is None else round(w["latency_s"] * 1000, 1),
+                  "card_id": w["card"] or "", "card_state": w.get("state", "")} for w in self.warner.warns]
         write_csv(self.out_dir / f"live-warnings-{self.run_id}.csv", WARN_FIELDS, wrows)
         write_csv(self.out_dir / f"live-ai-{self.run_id}.csv", AI_FIELDS, self.warner.ai_rows)
         blank = lambda v: "" if v is None else round(v, 1)
@@ -548,11 +665,13 @@ class Session:
                 "ai_gap": {"count": s["ai_gaps"], "per_min": per_min(s["ai_gaps"]),
                            "reasons": {d: sum(r.get("detail") == d for r in w.ai_rows if r.get("status") == AI_GAP)
                                        for d in sorted({r.get("detail") for r in w.ai_rows if r.get("status") == AI_GAP})}},
+                "cards": s["cards"], "no_card": s["no_card"], "first_ms": s["first_ms"], "final_ms": s["final_ms"], "parts_ms": s["parts_ms"],
                 "ai_cap_lines": s["ai_caps"], "ai_stop_lines": s["ai_stops"], "ai_calls": w.calls, "ai_max_calls": w.max_calls, "ai_parallel": self.ai_parallel, "ai_time_limit_s": w.time_limit,
                 "ai_status": status, "judge_rtt_ms": {"n": len(rtt), "p50": pct(rtt, 50), "p95": pct(rtt, 95)},
                 "tokens": {"prompt": sum(r["prompt_tokens"] for r in toks),
                            "completion": sum(r["completion_tokens"] for r in toks)} if toks else UNKNOWN,
-                "note": "경고 지연 = 줄 말 끝(재생 시각) → 브라우저 경고 표시. AI는 판정 대기·왕복을 포함한다"}
+                "note": "경고 지연 = 말 끝(재생 시각) → 브라우저 카드 표시. 규칙은 걸린 줄의 끝, 결론은 묶은 발언의 끝부터. "
+                        "first: 카드가 처음 뜰 때, final: 카드의 결론이 뜰 때, parts: AI가 답한 모든 발언의 받아쓰기, 문장 기다림, AI 답(대기 포함)"}
 
 
 class _StateTap:
@@ -616,7 +735,7 @@ class App:
         s = self.session
         return self.usage.view(s.engine.sent_s if s and s.streaming else 0.0)
 
-    def start(self, context_on=False, ai_on=False, judge_model=None, context_model=None, classifier_on=False, threshold=0.5, edits=None,
+    def start(self, context_on=False, ai_on=True, judge_model=None, context_model=None, classifier_on=False, threshold=0.5, edits=None,
               fix_on=False, fix_model=None, qa_model=None):
         # 잘못된 값은 지금 재생을 건드리기 전에 거절한다
         picked = {"judge": models.pick(self.models, judge_model or self.default_model),
@@ -676,7 +795,7 @@ def make_handler(app, port_check=True):
             pass
 
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
-            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
@@ -744,7 +863,7 @@ def make_handler(app, port_check=True):
                     e = edit.check(body.get("edit"))
                     return self._send(200, {"edit": e, "edited": e != edit.NONE, "view": display.edit_text(e)})
                 if u.path == "/api/start":
-                    s = app.start(bool(body.get("context")), bool(body.get("ai")), body.get("judge_model"), body.get("context_model"),
+                    s = app.start(bool(body.get("context")), bool(body.get("ai", True)), body.get("judge_model"), body.get("context_model"),
                                   bool(body.get("classifier")), body.get("threshold", 0.5), body.get("edit"),
                                   bool(body.get("fix")), body.get("fix_model"), body.get("qa_model"))
                     return self._send(200, {"sid": s.id, "mode": s.engine.label, "device": s.engine.device,
@@ -826,7 +945,7 @@ def main(argv=None):
     ap.add_argument("--period", type=float, default=10.0, help="방송 상태 주기(초)")
     ap.add_argument("--window", type=float, default=60.0, help="방송 상태 자막 창(초)")
     ap.add_argument("--max-calls", type=int, default=30, help="재생 1회당 방송 상태 호출 상한")
-    ap.add_argument("--ai-max-calls", type=int, default=120, help="재생 1회당 AI 판정 호출 상한")
+    ap.add_argument("--ai-max-calls", type=int, default=300, help="재생 1회당 AI 판정 호출 상한")
     ap.add_argument("--ai-parallel", type=int, default=3, help="동시에 하는 AI 판정 수")
     ap.add_argument("--mock-judge-delay", type=float, default=0.0, help="모의 모드에서 AI 판정이 답하는 데 걸리는 시간(초)")
     ap.add_argument("--mock-fix-delay", type=float, default=0.0, help="모의 모드에서 자막 정정이 답하는 데 걸리는 시간(초)")
@@ -863,7 +982,7 @@ def main(argv=None):
                                                   options={"temperature": 0} if use == "fix" else None)
         if whisper:
             print(f"자막: {display.device(engine.device)} · 모델 {engine.model_name}. 음성을 외부로 전송하지 않습니다.")
-        print(f"AI 판정과 방송 상태(처음에는 꺼짐): {display.model_option(default)}. {display.model_notice(default, False)}. 화면에서 바꿀 수 있습니다.")
+        print(f"AI 판정(처음부터 켜짐)과 방송 상태(처음에는 꺼짐): {display.model_option(default)}. {display.model_notice(default, False)}. 화면에서 바꿀 수 있습니다.")
         print(f"방송 상태는 한 번 재생에 최대 {args.max_calls}회 호출합니다.")
         service = aws.Service(args.aws_profile) if args.aws_profile and not whisper else None
         if not whisper:
@@ -880,7 +999,7 @@ def main(argv=None):
                          rate, args.aws_daily_limit)
     print(f"AWS 사용 금액(추정): 하루 한도 ${args.aws_daily_limit:.2f}" + (" · 기록 파일을 읽지 못해 확인 불가, Transcribe를 막습니다" if ledger.broken else ""))
     print(f"AI 판정: 동시에 {args.ai_parallel}건까지, 한 번 재생에 최대 {args.ai_max_calls}회. {args.ai_time_limit:g}초 안에 답이 없으면 "
-          "'AI 답 없음'으로 표시하고 다시 묻지 않습니다.")
+          "'판정 못 함'으로 표시하고 다시 묻지 않습니다.")
     if args.words and engine:
         engine.hotwords = " ".join(read_words(args.words)) or None
     fix_words = read_words(args.fix_words or args.words) if args.fix_words or args.words else []

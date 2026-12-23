@@ -50,7 +50,7 @@ class Base(unittest.TestCase):
         """조각마다 작업 스레드가 보낼 때까지 기다린다: 실제 시간으로 재생한 것과 같다."""
         for i in range(round(sec / chunk)):
             s.feed(silence(chunk), start + (i + 1) * chunk)
-            self.wait(lambda: not self.eng.q)
+            self.wait(lambda: self.eng.pos > s.received - 1e-6 and not self.eng.q)
 
     @staticmethod
     def notes(s):
@@ -148,7 +148,7 @@ class JoinedRules(Base):  # T-1, T-10: 두 줄에 걸친 규칙 표현(LC-17). �
                          criteria=load("criteria.json")["criteria"], judge_client=self.judge)
         s.warner.on = True
         for a, b, x in lines:
-            s._add_line(a, b, x, b)
+            s._add_lines([(a, b, x)], b)
         self.addCleanup(s.finish)
         return s, [(w["line_id"], w["criteria"], w["words"], w.get("joined", [])) for w in s.warner.warns if w["kind"] == live.RULE]
 
@@ -174,8 +174,8 @@ class JoinedRules(Base):  # T-1, T-10: 두 줄에 걸친 규칙 표현(LC-17). �
             self.assertEqual(warns, [(2, ["C03"], ["자외선 차단"], ["자외선 차단"])])
             ev = [e for e in s.events if e["type"] == "warn" and e["kind"] == live.RULE]
             self.assertEqual(len(ev), 1)
-            self.assertIn("앞줄과 이어진 표현: 자외선 차단", ev[0]["view"])
-            self.assertNotIn("걸린 단어", ev[0]["view"])
+            self.assertIn("앞줄과 이어진 표현: 자외선 차단", ev[0]["card"]["rule"])
+            self.assertNotIn("걸린 단어", ev[0]["card"]["rule"])
             self.assertEqual(s.warner.warns[ev[0]["wid"] - 1]["line_end"], 4.0)  # 지연은 이번 줄의 말 끝부터
             table = export.rows(s.lines, s.warner.warns, [], s.warner.names, lambda t: t, dict.fromkeys(("stt", "judge", "context"), ""), "없음")
             self.assertEqual([r[6] for r in table], ["", "자외선 차단", ""])  # 추출 파일에도 이번 줄에 남는다
@@ -189,8 +189,8 @@ class JoinedRules(Base):  # T-1, T-10: 두 줄에 걸친 규칙 표현(LC-17). �
     def test_both_lines_warn_by_themselves_and_join_into_one_warning(self):
         s, warns = self.run_lines([(0, 2, "치료 말고 자외선"), (2, 4, "차단 레이저")])
         self.assertEqual(warns, [(1, ["C01"], ["치료"], []), (2, ["C03", "C04"], ["레이저", "자외선 차단"], ["자외선 차단"])])
-        view = [e["view"] for e in s.events if e["type"] == "warn" and e["kind"] == live.RULE][-1]
-        self.assertIn("걸린 단어: 레이저 · 앞줄과 이어진 표현: 자외선 차단", view)
+        view = [e["card"]["rule"] for e in s.events if e["type"] == "warn" and e["kind"] == live.RULE][-1]
+        self.assertIn("걸린 단어: 레이저, 치료 · 앞줄과 이어진 표현: 자외선 차단", view)
 
     def test_gap_boundary_is_one_second(self):
         for gap, n in ((-0.5, 1), (0.0, 1), (1.0, 1), (1.01, 0)):
@@ -200,9 +200,9 @@ class JoinedRules(Base):  # T-1, T-10: 두 줄에 걸친 규칙 표현(LC-17). �
     def test_other_playback_and_three_lines_are_not_joined(self):
         app = live.App(live.MockLiveEngine(), context.MockContextClient(), SyncExecutor, self.dir / "out", self.dir / "priv", ctx_out=io.StringIO(),
                        criteria=load("criteria.json")["criteria"])
-        app.start()._add_line(0.0, 0.5, "자외선", 0.5)
+        app.start()._add_lines([(0.0, 0.5, "자외선")], 0.5)
         s = app.start()
-        s._add_line(0.6, 1.0, "차단", 1.0)
+        s._add_lines([(0.6, 1.0, "차단")], 1.0)
         app._close(s)
         self.assertEqual([w for w in s.warner.warns if w["kind"] == live.RULE], [])
         self.assertEqual(self.run_lines([(0, 1, "자외"), (1, 2, "선"), (2, 3, "차단")])[1], [])
@@ -210,11 +210,13 @@ class JoinedRules(Base):  # T-1, T-10: 두 줄에 걸친 규칙 표현(LC-17). �
     def test_only_joined_warnings_are_new(self):  # T-1
         lines = [*self.SPLIT, (5, 6, "질병 치료"), (6, 7, "부작용이"), (7, 8, "전혀 없는 레이저")]
         s, after = self.run_lines(lines)
+        s.end()
         asked, self.asked[:] = list(self.asked), []
         with mock.patch.object(live.judge, "joined_hits", lambda *a: []):  # 버전 12의 규칙 검사
             old, before = self.run_lines(lines)
-        self.assertEqual(asked, [x for _, _, x in lines])  # AI에는 지금처럼 한 줄씩 묻는다
-        self.assertEqual(asked, self.asked)
+            old.end()
+        self.assertEqual(" ".join(asked), " ".join(x for _, _, x in lines))  # AI에는 줄의 글을 빠짐없이 한 번씩 묻는다
+        self.assertEqual(" ".join(self.asked), " ".join(asked))
         self.assertEqual(s.lines, old.lines)
         own = [(i, [w for w in words if w not in j]) for i, _, words, j in after]
         self.assertEqual([x for x in own if x[1]], [(i, words) for i, _, words, _ in before])
@@ -263,7 +265,7 @@ class Errors(Base):  # T-4
         self.assertEqual(svc.connects, 2)  # 한 번만 다시 연결한다
         seen[tr.NETWORK] = notes[-1]
         s, notes = self.run_with(aws.MockService(), aws.Usage(self.dir / "u2.json", RATE, RATE * 1.0))
-        self.assertEqual(self.eng.sent_s, 1.0)  # 1초 보낸 뒤 한도
+        self.assertAlmostEqual(self.eng.sent_s, 1.0)  # 1초 보낸 뒤 한도
         self.assertEqual(self.eng.stats()["gaps"], [[1.0, 3.0]])
         seen[usage.LIMIT] = notes[-1]
         self.assertEqual([len({m[i] for m in seen.values()}) for i in range(3)], [1, 4, 4])  # 제목은 같고 이유와 할 일은 모두 다르다

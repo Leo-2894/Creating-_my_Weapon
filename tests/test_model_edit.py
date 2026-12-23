@@ -124,7 +124,7 @@ class ModelServer(Server):  # 나-1, 나-2의 기록. Server의 기존 시험도
         self.assertEqual(self.post("/api/start", {})[1]["using"], {"judge": "a:cloud", "context": "a:cloud", "fix": "b:1b", "qa": "a:cloud"})
 
     def test_unused_models_are_blank(self):  # 부르지 않은 모델을 쓴 것처럼 적지 않는다
-        _, rows = self.play()
+        _, rows = self.play(ai=False)
         self.assertEqual([rows[0][k] for k in ("AI 결과", "AI 판정 모델", "방송 상태 모델")], ["꺼짐", "", ""])
         _, rows = self.play(ai=True, classifier=True, threshold=0.5)  # 모의 자막에 SYN 단어가 없어 0.1점
         self.assertEqual([rows[0][k] for k in ("AI 결과", "AI 판정 모델")], ["분류기 통과", ""])
@@ -159,12 +159,12 @@ class Scores:
 
 
 class ClassifierSlot(Base):  # 나-3
-    def run_lines(self, classifier, n=6, **kw):
+    def run_lines(self, classifier, n=6, text="평범", **kw):
         fake = FakeJudge("pass")
         s = self.session(criteria=SYN, judge_client=fake, classifier=classifier, **kw)
         s.warner.on = True
         for i in range(1, n + 1):
-            s.warner.on_line({"id": i, "start": i - 1.0, "end": float(i), "text": "가나다"})
+            s.warner.step([{"id": i, "start": i - 1.0, "end": float(i), "text": text}], close=True)
         s.end()
         return s, fake, s.finish()
 
@@ -180,9 +180,13 @@ class ClassifierSlot(Base):  # 나-3
         c = summary["classifier"]
         self.assertEqual((fake.calls, s.warner.calls, c["to_ai"], c["skipped"], c["to_ai_ratio"]), (3, 3, 3, 3, 0.5))
         self.assertIsNotNone(c["time_ms"]["p95"])
-        self.assertIn("6줄 중 AI로 3줄 (50%) · 분류기 통과 3줄", display.stats_view(s.stats())["cls_n"])
+        self.assertIn("발언 6개 중 AI로 3개 (50%) · 분류기 통과 3개", display.stats_view(s.stats())["cls_n"])
         self.assertTrue(any(x.startswith("분류기: ") for x in display.summary_view(summary)))
-        self.assertEqual(sum(w["kind"] == live.RULE for w in s.warner.warns), 6)  # 규칙 경고는 그대로다
+
+    def test_rule_hit_always_goes_to_ai(self):  # 건너뛰면 카드가 '확인 중'에 남는다. 엔진과 같다
+        s, fake, summary = self.run_lines(Scores([0.0] * 6), text="가나다")
+        self.assertEqual((fake.calls, summary["classifier"]["skipped"]), (6, 0))
+        self.assertEqual(summary["warnings"]["cards"], {live.SUSPECT: 0, live.CHECKING: 0, live.CLEARED: 6, live.UNJUDGED: 0})
 
     def test_failures_go_to_ai(self):
         s, fake, summary = self.run_lines(Scores([RuntimeError("시험"), None, "x", float("nan"), -0.1, 1.1]))
