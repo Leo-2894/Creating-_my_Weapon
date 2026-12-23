@@ -41,8 +41,8 @@ RETRY_S, RETRY_LONG_S = 1.0, 30.0
 FINISH_S, LAST_S = 5.0, 6.0  # 방송이 끝났을 때 남은 자막과 남은 LLM 답을 기다리는 시간
 STOP_S = 1.2  # 서버가 꺼질 때는 둘 다 이만큼만 기다린다. Hub.close는 3초를 기다린다
 AUDIO_LOST, STT_DISCONNECTED = "AUDIO_LOST", "STT_DISCONNECTED"  # events.GapReason
-# 기능성화장품 기준. 상품이 기능성이 아님이 확인됐을 때만 바로 위반 후보로 볼 수 있다
-FUNCTIONAL, NOT_FUNCTIONAL = "C03", "VERIFIED_NON_FUNCTIONAL"
+FUNCTIONAL = "C03"  # 기능성화장품 기준. 상품의 기능성 정보와 맞춰 본다(LC-61)
+IS_FUNCTIONAL, NOT_FUNCTIONAL = "VERIFIED_FUNCTIONAL", "VERIFIED_NON_FUNCTIONAL"
 
 
 class Received(BaseModel):
@@ -65,12 +65,24 @@ class Snapshot(Received):
 
     productId: int | None
     functionalStatus: str
+    functionalCertifications: Any = None  # 틀려도 상품 번호는 쓴다: 형식은 product()가 본다
     updatedAt: Time
+
+    def product(self) -> "Product":
+        """상태와 범위가 계약과 맞지 않으면 기능성은 확인 안 됨으로 본다."""
+        status, codes = self.functionalStatus, self.functionalCertifications
+        if status == NOT_FUNCTIONAL and codes == []:
+            return Product(self.productId, status)
+        if status == IS_FUNCTIONAL and isinstance(codes, list) and codes:
+            if all(isinstance(c, str) for c in codes):
+                return Product(self.productId, status, frozenset(codes))
+        return Product(self.productId, "UNKNOWN")
 
 
 class Product(NamedTuple):
     id: int | None
     functional: str  # 기능성 확인 상태
+    scope: frozenset[str] = frozenset()  # 확인된 기능의 코드
 
 
 NO_PRODUCT = Product(None, "UNKNOWN")
@@ -87,6 +99,42 @@ class Line:
     product: Product
     rules: list[tuple[str, str]]
     doubt: bool  # 부정·인용·정정하는 말이 있다
+    mixed: bool = False  # 말하는 동안 상품의 기능성 정보가 바뀌었다
+
+
+class Claims(NamedTuple):
+    """기능성화장품 기준에 걸린 말을 상품 정보와 맞춰 본 결과."""
+
+    rules: list[tuple[str, str]]  # 통과한 말을 뺀 나머지
+    mismatch: bool = False  # 확인된 상품 정보와 다르다
+    unsure: bool = False  # 확인할 수 없어 운영자에게만 보낸다
+
+
+def check_claims(line: Line, functions: dict[str, str | None]) -> Claims:
+    """functions: 규칙 단어 → 기능 코드(criteria.json의 rule_word_functions)."""
+    p, words = line.product, [w for i, w in line.rules if i == FUNCTIONAL]
+    if not words:
+        return Claims(line.rules)
+    if line.mixed or p.functional not in (IS_FUNCTIONAL, NOT_FUNCTIONAL):
+        return Claims(line.rules, unsure=True)
+    if p.functional == NOT_FUNCTIONAL:
+        return Claims(line.rules, mismatch=True)
+    inside = {w for w in words if functions.get(w) in p.scope}
+    undecided = {w for w in words if functions.get(w, "") is None}
+    # 모르는 코드가 있으면 그 말이 확인된 기능인지 알 수 없다
+    known = p.scope <= set(functions.values())
+    mismatch = known and bool(set(words) - inside - undecided)
+    # 부정하거나 인용한 말은 통과시키지 않고 운영자에게 보낸다
+    passed = set() if line.doubt else inside
+    rules = [(i, w) for i, w in line.rules if i != FUNCTIONAL or w not in passed]
+    return Claims(rules, mismatch, not mismatch and bool(set(words) - passed))
+
+
+def mismatched(criterion: dict[str, Any]) -> dict[str, Any]:
+    """기능성화장품 기준의 위반 유형만 상품 정보 불일치로 바꾼다."""
+    if criterion["id"] != FUNCTIONAL:
+        return criterion
+    return criterion | {"violation_type": "SPEC_MISMATCH"}
 
 
 class Later(Protocol):
@@ -242,7 +290,7 @@ class Broadcast:
         if raw is not None:
             try:
                 p = Snapshot.model_validate_json(raw)
-                since, product = p.updatedAt, Product(p.productId, p.functionalStatus)
+                since, product = p.updatedAt, p.product()
             except ValidationError:
                 log.warning("상품 키의 형식이 맞지 않는다: %r", self.id)
                 # 앞의 상품 번호는 두지만, 기능성이 아니라고 확인된 것으로 치지 않는다
@@ -368,7 +416,11 @@ class Broadcast:
             hits = rule_hits(text, criteria) + across
             doubt = doubted(text, prev["text"]) if prev and across else doubted(text)
             self.prev = now
-            line = Line(self.last, start, end, text, self._product(start), hits, doubt)
+            product, seen = self._product(start), [self._product(end)]
+            if prev and any(i == FUNCTIONAL for i, _ in across):
+                seen.append(self._product(prev["end"]))
+            mixed = any(p[1:] != product[1:] for p in seen)
+            line = Line(self.last, start, end, text, product, hits, doubt, mixed)
             new.append(line)
             if hits:
                 self._warn(line)
@@ -384,16 +436,29 @@ class Broadcast:
         return next((p for since, p in reversed(self.products) if since <= at), NO_PRODUCT)
 
     def _warn(self, line: Line) -> None:
-        ids = [c["id"] for c in self.parts.criteria if c["id"] in {i for i, _ in line.rules}]
-        names = ", ".join(c["name"] for c in self.parts.criteria if c["id"] in ids)
-        words = ", ".join(dict.fromkeys(w for _, w in line.rules))
+        criteria = self.parts.criteria
+        functions = next((c for c in criteria if c["id"] == FUNCTIONAL), {})
+        claims = check_claims(line, functions.get("rule_word_functions", {}))
+        if not claims.rules:
+            return
+        ids = [c["id"] for c in criteria if c["id"] in {i for i, _ in claims.rules}]
+        names = ", ".join(c["name"] for c in criteria if c["id"] in ids)
+        words = ", ".join(dict.fromkeys(w for _, w in claims.rules))
         try:
-            self._send(line, "RULE", ids, f"검토 후보: {names} (걸린 말: {words})")
+            self._send(line, "RULE", ids, f"검토 후보: {names} (걸린 말: {words})", claims)
         except Exception as e:  # 한 줄이 실패해도 함께 온 다음 줄은 검사한다
             log.error("결과를 못 보냈다: %r %d %s", self.session, line.id, type(e).__name__)
 
-    def _send(self, line: Line, stage: str, ids: list[str], reason: str) -> None:
+    def _send(
+        self, line: Line, stage: str, ids: list[str], reason: str, claims: Claims | None = None
+    ) -> None:
+        """claims: 규칙이면 준다. LLM의 답은 어느 기능인지 알 수 없어 상태만 본다."""
         unsure = FUNCTIONAL in ids and line.product.functional != NOT_FUNCTIONAL
+        found = findings(self.parts.criteria, ids)
+        if claims:
+            unsure = claims.unsure
+            if claims.mismatch:
+                found = findings([mismatched(c) for c in self.parts.criteria], ids)
         self.parts.send(
             judgment_event(
                 self.id,
@@ -408,7 +473,7 @@ class Broadcast:
                     reviewRequired=line.doubt or unsure,
                     utteranceText=line.text,
                     reason=reason,
-                    **findings(self.parts.criteria, ids),
+                    **found,
                 ),
             )
         )
