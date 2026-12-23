@@ -691,6 +691,131 @@ class Sound(Base):
             self.assertEqual(x.end < 3.4, x.id < 3400)
 
 
+class Returning(Base):
+    """R2-1: 침묵, 다시 잇기, end, 서버 종료가 이어져도 빠진 시간은 빈틈없이 한 번씩 알린다."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name, sec in (("QUIET_S", 0.1), ("KEEP_S", 0.4)):
+            patch = mock.patch.object(broadcast, name, sec)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def silence(self, h: Hub, name: str = "1") -> None:
+        """이은 방송이 소리 없이 침묵으로 끝난다."""
+        self.open(h, name).thread.join(10)
+        self.assertNotIn(f"s{name}", h.broadcasts)
+
+    def joined(self, session: str = "s1") -> list[str]:
+        """맞닿은 구간을 하나로 이은 [시작, 끝]. 빈틈이나 겹침이 있으면 실패한다."""
+        gaps = sorted(self.gaps(session))
+        self.assertEqual({why for _, _, why in gaps}, {AUDIO_LOST})
+        for (_, end, _), (start, _, _) in zip(gaps, gaps[1:], strict=False):
+            self.assertEqual(end, start)
+        return [gaps[0][0], gaps[-1][1]]
+
+    def test_speech_after_connections_without_sound(self) -> None:
+        for name, empty in (("1", 1), ("2", 2)):
+            h = self.hub(rules("아토피"), llm=None)
+            self.feed(self.open(h, name), range(8))
+            wait(lambda h=h: not h.broadcasts)
+            for _ in range(empty):
+                self.silence(h, name)
+            b = self.open(h, name)
+            self.feed(b, range(50, 58))
+            self.finish(b)
+            self.assertEqual(self.joined(f"s{name}"), [at(0.8), at(5)])
+            starts = sorted(e["at"] for e in self.results(f"s{name}"))
+            self.assertEqual(starts, [0, 400, 5000, 5400])
+
+    def test_end_or_server_stop_without_sound_closes_the_gap(self) -> None:
+        for name, empty, stop in (("1", 0, False), ("2", 2, False), ("3", 0, True), ("4", 1, True)):
+            h = self.hub(rules("아토피"), llm=None)
+            began = time.monotonic()
+            self.feed(self.open(h, name), range(8))
+            wait(lambda h=h: not h.broadcasts)
+            time.sleep(0.3)  # 이어지지 않은 동안도 빠진 시간이다
+            for _ in range(empty):
+                self.silence(h, name)
+            b = self.open(h, name)
+            time.sleep(0.05)
+            took = time.monotonic() - began
+            h.close() if stop else self.finish(b)
+            start, end = self.joined(f"s{name}")
+            self.assertEqual(start, at(0.8))
+            self.assertGreaterEqual(end, at(0.8 + took - 0.1))
+            self.assertLess(end, at(0.8 + took + 0.5))
+
+    def test_connection_that_never_speaks_again_is_told_when_it_ends(self) -> None:
+        """그 뒤 아무도 다시 잇지 않아도 이어 둔 동안은 알린다."""
+        h = self.hub(rules("아토피"), llm=None)
+        self.feed(self.open(h), range(8))
+        wait(lambda: not h.broadcasts and self.gaps())
+        before = self.joined()[1]
+        self.silence(h)
+        wait(lambda: len(self.gaps()) == 2)
+        self.assertGreater(self.joined()[1], before)
+
+    def test_return_after_the_end(self) -> None:
+        """end 뒤의 시간은 방송이 아니다. 소리가 다시 오면 그때 알린다."""
+        h = self.hub(rules("아토피"), llm=None)
+        b = self.open(h)
+        self.feed(b, range(8))
+        self.finish(b)
+        self.finish(self.open(h))
+        self.silence(h)
+        self.assertEqual(self.gaps(), [])
+        b = self.open(h)
+        self.feed(b, range(50, 58))
+        self.finish(b)
+        self.assertEqual(self.gaps(), [(at(0.8), at(5), AUDIO_LOST)])
+
+    def test_sound_from_before_the_told_end_is_not_told_again(self) -> None:
+        """시계가 조금 어긋나 앞 구간의 끝보다 이른 소리가 와도 구간은 겹치지 않는다."""
+        h = self.hub(rules("아토피"), llm=None)
+        self.feed(self.open(h), range(8))
+        wait(lambda: not h.broadcasts and self.gaps())
+        b = self.open(h)
+        self.feed(b, [9, 50])
+        self.finish(b)
+        self.assertEqual(self.joined(), [at(0.8), at(5)])
+
+    def test_any_order_leaves_no_hole_and_no_overlap(self) -> None:
+        h = self.hub(rules("아토피"), llm=None)
+
+        def go(seed: int) -> tuple[str, list[str], list[tuple[float, float]]]:
+            """말하기, 침묵, end를 섞고 말하기나 서버 종료로 끝낸다."""
+            rng, name = random.Random(seed), str(seed)
+            did, heard, seq, b = [], [], 0, None
+            for step in ["말", *rng.choices(["말", "침묵", "쉼", "end"], k=7), "말"]:
+                did.append(step)
+                b = b or self.open(h, name)
+                if step == "말":
+                    n = rng.randint(1, 8)
+                    self.feed(b, range(seq, seq + n))
+                    heard.append((seq / 10, (seq + n) / 10))
+                    seq += n + 60  # 실제로 흐른 시간보다 넉넉히 건너뛴다
+                    wait(lambda b=b, at=heard[-1][1]: b.next == round(at * 10))
+                elif step == "쉼":
+                    time.sleep(0.2)
+                else:
+                    if step == "end":
+                        b.end()
+                    b.thread.join(10)
+                    b = None
+            return name, did, heard
+
+        with concurrent.futures.ThreadPoolExecutor(24) as pool:
+            done = list(pool.map(go, range(24)))
+        h.close()
+        for name, did, heard in done:
+            told = [(at(a), at(b)) for a, b in heard]
+            told += [(a, b) for a, b, _ in self.gaps(f"s{name}")]
+            told.sort()
+            for (_, end), (start, _) in zip(told, told[1:], strict=False):
+                self.assertEqual(end, start, (did, told))
+
+
 class Classifiers(Base):
     """E-8. 실제 분류기는 없다. 서버 코드를 고치지 않고 Hub에 끼운다."""
 

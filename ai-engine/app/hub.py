@@ -14,7 +14,7 @@ from typing import Self
 from pydantic import ValidationError
 from redis import Redis
 
-from .broadcast import Broadcast, Hello, Parts, Received
+from .broadcast import Broadcast, Hello, Parts, Received, Rest
 from .events import STREAM, Text
 from .llm_stage import LLM_S, LlmParts, LlmStage, Scorer
 from .model_client import Client, MockClient, OllamaClient
@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 KST = dt.timezone(dt.timedelta(hours=9))
 DAILY_LIMIT_USD = 1.0
 PRODUCT_POLL_S = 0.2
-KEEP_SILENT = 100  # 침묵으로 끝난 방송을 기억하는 수
+KEEP_RESTS = 1000  # 끝난 방송이 멈춘 곳을 기억하는 수
 TICKET = "stt-ticket:"  # 뒤에 티켓을 붙인 것이 Redis 키다
 MODES = ("RULE_LLM", "RULE_ONLY", "NOT_ANALYZING")  # 나쁜 것이 뒤
 
@@ -132,8 +132,8 @@ class Hub:
         )
         self.parts = Parts(criteria, self.usage, self.outbox.put, later)
         self.lock, self.broadcasts = threading.Lock(), dict[str, Broadcast]()
-        # 침묵으로 끝난 방송의 세션 → (방송 ID, capturedAt, 끝난 소리 위치). 다시 이을 때 쓴다
-        self.silent: dict[str, tuple[str, str, float]] = {}
+        # 끝난 방송의 세션 → (방송 ID, capturedAt, 멈춘 곳). 다시 이을 때 쓴다
+        self.rests: dict[str, tuple[str, str, Rest]] = {}
         self.closed, self.reading = threading.Event(), True
         threading.Thread(target=self._products, daemon=True).start()
 
@@ -160,10 +160,10 @@ class Hub:
                 raise Refused("서버가 꺼지는 중이다")
             b = self.broadcasts.get(hello.sessionId)
             if b is None:
-                *whose, end = self.silent.pop(hello.sessionId, (None, None, None))
-                since = end if whose == [hello.broadcastId, hello.capturedAt] else None
+                *whose, last = self.rests.pop(hello.sessionId, (None, None, None))
+                rest = last if whose == [hello.broadcastId, hello.capturedAt] else None
                 stt = self.stt(hello.broadcastId)
-                b = Broadcast(hello, stt, self.parts, self._done, since)
+                b = Broadcast(hello, stt, self.parts, self._done, rest)
                 self.broadcasts[hello.sessionId] = b
             elif (b.id, b.captured_at) != (hello.broadcastId, hello.capturedAt):
                 raise Refused("같은 sessionId인데 broadcastId나 capturedAt이 다르다")
@@ -174,10 +174,10 @@ class Hub:
     def _done(self, b: Broadcast) -> None:
         with self.lock:
             self.broadcasts.pop(b.session, None)
-            if b.silent_end and b.next is not None:
-                self.silent[b.session] = b.id, b.captured_at, b.stream.pos
-                if len(self.silent) > KEEP_SILENT:
-                    del self.silent[next(iter(self.silent))]
+            if b.rest:
+                self.rests[b.session] = b.id, b.captured_at, b.rest
+                if len(self.rests) > KEEP_RESTS:
+                    del self.rests[next(iter(self.rests))]
 
     def _all(self) -> list[Broadcast]:
         with self.lock:

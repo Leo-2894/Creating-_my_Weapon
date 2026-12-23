@@ -113,6 +113,13 @@ class Parts:
     later: Callable[[str, Callable[[Line, str, list[str], str], None]], Later] | None = None
 
 
+class Rest(NamedTuple):
+    """끝난 방송이 멈춘 곳. 같은 세션이 다시 이으면 여기서부터가 빠진 구간이다."""
+
+    pos: float  # 소리 위치(초)
+    at: float | None  # 그때의 monotonic 시각. end로 끝났으면 None: 그 뒤는 방송이 아니다
+
+
 class Stream(Engine):
     """검사하지 못한 구간을 이유와 함께 모은다."""
 
@@ -120,6 +127,7 @@ class Stream(Engine):
         super().__init__(service, usage)
         self.missed: list[tuple[float, float, str]] = []  # 아직 알리지 않은 (시작, 끝, 이유)
         self.why = STT_DISCONNECTED
+        self.told = 0.0  # 앞서 끝난 방송이 여기까지 알렸다
 
     def skip_to(self, pos: float) -> None:
         """소리가 빠졌다. 새 연결로 이어야 그 뒤 자막의 시각이 밀리지 않는다."""
@@ -138,6 +146,7 @@ class Stream(Engine):
     def _gap(self, s: float, e: float) -> None:
         with self.lock:
             super()._gap(s, e)
+            s = max(s, self.told)
             if e - s <= 1e-6:
                 return
             out: list[tuple[float, float, str]] = []
@@ -170,9 +179,9 @@ class Broadcast:
         stt: Service | MockService,
         parts: Parts,
         on_done: Callable[["Broadcast"], None] = lambda b: None,
-        since: float | None = None,
+        rest: Rest | None = None,
     ) -> None:
-        """since: 같은 세션이 침묵으로 끝났던 소리 위치(초). 그 뒤 첫 소리까지도 빠진 구간이다."""
+        """rest: 같은 세션이 앞서 멈춘 곳. 그 뒤 첫 소리나 끝난 때까지도 빠진 구간이다."""
         self.id, self.session = hello.broadcastId, hello.sessionId
         self.captured_at, self.parts, self.on_done = hello.capturedAt, parts, on_done
         self.first = dt.datetime.fromisoformat(hello.capturedAt)
@@ -182,7 +191,10 @@ class Broadcast:
         self.stopped = False  # 서버가 꺼진다
         self.gate = threading.Lock()  # inbox에 넣는 것과 ended를 함께 바꾼다
         self.ended = False  # 끝났거나 끝나기로 했다. 소리를 더 받지 않는다
-        self.since, self.silent_end = since, False  # silent_end: 소리가 오래 오지 않아 끝났다
+        self.silent_end = False  # 소리가 오래 오지 않아 끝났다
+        self.rest = rest  # 끝나면 이 방송이 멈춘 곳으로 바뀐다
+        if rest:
+            self.stream.pos = self.stream.told = rest.pos
         # 음성
         self.next: int | None = None  # 다음 순번
         self.heard, self.flowing, self.retry_at = time.monotonic(), True, 0.0
@@ -256,11 +268,11 @@ class Broadcast:
 
     def _finish(self) -> None:
         """남은 자막과 검사하지 못한 구간을 낸다. 하나가 실패해도 나머지는 나가야 한다."""
-        quiet = time.monotonic() - self.heard
+        now = time.monotonic()
         steps = [
             lambda: self.stream.finish(STOP_S if self.stopped else FINISH_S),
             self._lines,
-            lambda: self._report(quiet),
+            lambda: self._report(now),
         ]
         if self.later:
             steps += [
@@ -309,8 +321,7 @@ class Broadcast:
     def _piece(self, seq: int, pcm: bytes) -> None:
         self.heard = time.monotonic()
         pos = seq / 10
-        if self.next is None and self.since is not None and pos > self.since:
-            self.stream.pos = self.since
+        if self.next is None and self.rest and pos > self.rest.pos:
             self.stream.skip_to(pos)
         if self.next is not None and seq < self.next:
             return  # 겹친 소리
@@ -406,11 +417,17 @@ class Broadcast:
     def _at(self, pos: float) -> str:
         return utc(self.first + dt.timedelta(seconds=pos))
 
-    def _report(self, quiet: float | None = None) -> None:
-        """끝난 구간을 한 번씩 알린다. quiet: 방송이 끝났고, 마지막 소리부터 이만큼 지났다."""
-        s, ended = self.stream, quiet is not None
-        if ended and not self.flowing and self.next is not None:
-            s.skip_to(s.pos + quiet)  # 소리가 끊긴 채 끝났다. 끝난 시각까지가 빠진 구간이다
+    def _report(self, now: float | None = None) -> None:
+        """끝난 구간을 한 번씩 알린다. now: 방송이 끝난 때."""
+        s, ended = self.stream, now is not None
+        if ended:
+            # 소리가 끊긴 채 끝났다. 끝난 시각까지가 빠진 구간이다
+            if self.next is not None and not self.flowing:
+                s.skip_to(s.pos + now - self.heard)
+            elif self.next is None and self.rest and self.rest.at is not None:
+                s.skip_to(self.rest.pos + now - self.rest.at)
+            if self.next is not None or self.rest and self.rest.at is not None:
+                self.rest = Rest(max(s.pos, s.told), now if self.silent_end else None)
         for start, end, why in s.finished(ended):
             a, b = self._at(start), self._at(end)
             if a >= b:  # 1ms보다 짧다
