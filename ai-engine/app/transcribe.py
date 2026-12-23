@@ -13,6 +13,7 @@ import collections
 import datetime as dt
 import hashlib
 import hmac
+import http.client
 import json
 import logging
 import os
@@ -49,6 +50,9 @@ SILENT_S = 5.0
 # 가장 길어도 첫 연결 실패 + 다시 연결 + 답 없음 = 5 + 5 + 5 = 15초다
 # (여기에 화면이 알아채는 1초 안팎이 더해진다).
 CONNECT_S = 5.0
+# EC2가 자기 서버에만 알려 주는 주소. 세 번 묻는 시간이 CONNECT_S보다 짧아야 한다
+METADATA, METADATA_S = "169.254.169.254", 1.0
+ROLE_PATH = "/latest/meta-data/iam/security-credentials/"
 
 
 class AwsError(Exception):
@@ -96,7 +100,7 @@ def credentials(
 
 
 def env_credentials(profile: str) -> Creds:
-    """환경변수의 임시 키(컨테이너에는 AWS CLI가 없다). 없으면 profile로 AWS CLI에 묻는다(LC-46)."""
+    """환경변수의 키 → profile이 있으면 AWS CLI → EC2 서버에 붙은 권한(LC-46, LC-54)."""
     env = os.environ
     if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
         return {
@@ -105,9 +109,39 @@ def env_credentials(profile: str) -> Creds:
             "SessionToken": env.get("AWS_SESSION_TOKEN") or None,
             "Expiration": None,  # 만료되면 AWS가 거절해 로그인 만료로 알게 된다
         }
-    if not profile:
-        raise AwsError(LOGIN)
-    return credentials(profile)
+    return credentials(profile) if profile else instance_credentials()
+
+
+def instance_credentials() -> Creds:
+    """EC2 서버에 붙은 권한의 임시 키(IMDSv2). 못 받으면 까닭의 종류만 로그에 적는다."""
+
+    def ask(method: str, path: str, headers: dict[str, str]) -> str:
+        conn = http.client.HTTPConnection(METADATA, timeout=METADATA_S)
+        try:
+            conn.request(method, path, headers=headers)
+            r = conn.getresponse()
+            body = r.read(65536).decode()
+            if r.status != 200:
+                raise ValueError
+            return body
+        finally:
+            conn.close()
+
+    try:
+        token = ask("PUT", "/latest/api/token", {"X-aws-ec2-metadata-token-ttl-seconds": "60"})
+        seen = {"X-aws-ec2-metadata-token": token}
+        role = ask("GET", ROLE_PATH, seen).split()[0]
+        d = json.loads(ask("GET", ROLE_PATH + quote(role), seen))
+        dt.datetime.fromisoformat(d["Expiration"])
+        return {
+            "AccessKeyId": d["AccessKeyId"],
+            "SecretAccessKey": d["SecretAccessKey"],
+            "SessionToken": d["Token"],
+            "Expiration": d["Expiration"],
+        }
+    except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError) as e:
+        log.warning("EC2 서버에 붙은 AWS 권한을 받지 못했다: %s", type(e).__name__)
+        raise AwsError(LOGIN) from None
 
 
 def presign(
@@ -191,6 +225,9 @@ def decode_event(data: bytes) -> tuple[dict[str, str | bytes], bytes]:
 
 
 # WebSocket(RFC 6455, 클라이언트 쪽만) ----------------------------------------------------
+NORMAL = struct.pack(">H", 1000)  # 닫는 이유: 정상
+
+
 class HandshakeError(Exception):
     def __init__(self, status: int, body: str) -> None:
         super().__init__(status)
@@ -262,12 +299,12 @@ class WebSocket:
                 self.sending = None
 
     def recv(self) -> tuple[int, bytes]:
-        """다음 메시지 (op, 내용). 서버가 닫으면 (8, b'')."""
+        """다음 메시지 (op, 내용). 서버가 닫겠다고 알리면 op이 8이고, 알리지 않고 끊기면 오류다."""
         parts, op = [], None
         while True:
             h = self.f.read(2)
             if len(h) < 2:
-                return 8, b""
+                raise ConnectionError("닫는다는 말 없이 끊겼다")
             self.asked = None
             n = h[1] & 0x7F
             if n == 126:
@@ -384,6 +421,9 @@ class Connection:
             while True:
                 op, data = self.ws.recv()
                 if op == 8:
+                    # 끝 신호를 받은 AWS는 남은 결과를 모두 보낸 뒤 1000(정상)으로 닫는다
+                    if not (self.ending and data[:2] in (NORMAL, b"")):
+                        why = NETWORK
                     break
                 heads, body = decode_event(data)
                 if heads.get(":message-type") == "exception":
@@ -401,9 +441,7 @@ class Connection:
                 "Transcribe 결과를 받다가 끊겼다: %s",
                 type(e).__name__,
             )
-            why = None if self.ending else NETWORK
-        else:
-            why = why or (None if self.ending else NETWORK)
+            why = NETWORK
         if self.ws.dead:
             why = STALLED
         self.ws.release()
@@ -420,13 +458,17 @@ class Service:
     def login(self) -> Creds:
         """로그인 정보를 준비한다. 못 읽으면 AwsError."""
         exp = (self.creds or {}).get("Expiration")
-        if (
-            not self.creds
-            or exp
-            and dt.datetime.fromisoformat(exp.replace("Z", "+00:00"))
-            < dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
-        ):
-            self.creds = self.get(self.profile)
+        left = (
+            dt.datetime.fromisoformat(exp) - dt.datetime.now(dt.timezone.utc)
+            if exp
+            else dt.timedelta.max
+        )
+        if not self.creds or left < dt.timedelta(minutes=2):
+            try:
+                self.creds = self.get(self.profile)
+            except AwsError:
+                if not self.creds or left <= dt.timedelta(0):
+                    raise  # 아직 만료되지 않았으면 있던 것을 쓰고 다음에 다시 받는다
         return self.creds
 
     def connect(self, on_result: OnResult, on_close: OnClose) -> Connection:
@@ -586,6 +628,7 @@ class Engine:
         self.gaps: list[list[float]] = []
         self.lost: str | None = None  # 끊긴 이유
         self.opened = 0.0  # 지금 연결이 시작된 시각
+        self.heard_at = -1.0  # 결과를 준 마지막 연결이 시작된 시각
 
     def append(self, pcm: bytes) -> None:
         self.q.append((self.pos, pcm))
@@ -600,11 +643,17 @@ class Engine:
                 conn.finish()
 
     def _gap(self, s: float, e: float) -> None:
-        if e - s > 1e-6:
-            if self.gaps and s - self.gaps[-1][1] <= 1e-6:
-                self.gaps[-1][1] = e
-            else:
-                self.gaps.append([s, e])
+        """닫던 연결이 늦게 끊기면 앞의 구간이 나중에 온다: 시각 순서로 두고 맞닿으면 잇는다."""
+        if e - s <= 1e-6:
+            return
+        with self.lock:
+            out: list[list[float]] = []
+            for a, b in sorted([*self.gaps, [s, e]]):
+                if out and a - out[-1][1] <= 1e-6:
+                    out[-1][1] = max(out[-1][1], b)
+                else:
+                    out.append([a, b])
+            self.gaps[:] = out
 
     def _lost_gap(self, at: float, opened: float | None = None) -> None:
         """끊긴 연결에서 받은 말을 모두 내고, 그 뒤부터 at까지를 빠진 구간으로 남긴다.
@@ -633,7 +682,7 @@ class Engine:
         """받는 스레드에서 불린다."""
         with self.lock:
             span = self.closing.pop(conn, None)
-            if span and why == STALLED:  # 끝 신호에도 답이 없었다: 마지막 말을 못 받았다
+            if span and why:  # 정상으로 닫히지 않았다: 마지막 말을 못 받았을 수 있다
                 self._lost_gap(span[1], span[0])
             if conn is not self.conn:
                 return
@@ -653,10 +702,14 @@ class Engine:
             if not late:
                 self._closed(conn, why)
 
+        def on_result(r: dict[str, Any]) -> None:
+            self.lines.update(r, at)
+            self.heard_at = max(self.heard_at, at)
+
         def run() -> None:
             nonlocal conn, error
             try:
-                conn = self.service.connect(lambda r: self.lines.update(r, at), on_close)
+                conn = self.service.connect(on_result, on_close)
             except Exception as e:
                 error = e
             with lock:
@@ -772,6 +825,7 @@ class MockService:
     words: 들은 것으로 칠 단어를 차례로 돌려 쓴다(없으면 모의1, 모의2, …).
     fail: 연결할 때마다 하나씩 꺼내 쓰는 오류 종류(None이면 연결됨).
     drops: 연결마다 하나씩 꺼내 쓰는 (이만큼 보낸 뒤, 끊긴 이유).
+    cuts: 연결마다 하나씩 꺼내 쓰는, 끝 신호 뒤에 남은 결과 없이 끊긴 이유(None이면 정상 종료).
     실제 연결처럼 0.1초씩 보내므로 소리 조각 가운데에서도 끊긴다.
     """
 
@@ -784,7 +838,9 @@ class MockService:
         fail: Iterable[str | None] = (),
         drops: Iterable[tuple[float, str]] = (),
         words: Iterable[str] = (),
+        cuts: Iterable[str | None] = (),
     ) -> None:
+        self.cuts = list(cuts)
         self.word_s, self.stable_s = word_s, stable_s
         self.final_s, self.punct = final_s, punct_every
         self.words = list(words)
@@ -860,8 +916,10 @@ class _MockConn:
     def finish(self) -> None:
         if self.alive:
             self.alive = False
-            self._emit(True)
-            self.on_close(None)
+            why = self.svc.cuts.pop(0) if self.svc.cuts else None
+            if not why:
+                self._emit(True)
+            self.on_close(why)
 
     def abort(self) -> None:
         self.alive = False

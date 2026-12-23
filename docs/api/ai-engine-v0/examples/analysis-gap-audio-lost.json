@@ -1,0 +1,6 @@
+{
+  "broadcastSessionId": "sess-42-01",
+  "gapStartedAt": "2027-01-05T11:03:00.000Z",
+  "gapEndedAt": "2027-01-05T11:03:05.000Z",
+  "reason": "AUDIO_LOST"
+}

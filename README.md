@@ -479,33 +479,34 @@ python -m lc.stt_vs --mode mock
 - 브라우저 창이 가려지거나 최소화되면 조회 타이머가 느려질 수 있다. 그러면 지연이 실제보다 크게 잡힌다.
 - GPU 메모리는 프로세스별이 아니라 GPU 전체 사용량이다.
 
-# AI 엔진 (LC-44, LC-45, LC-46, LC-47)
+# AI 엔진 (LC-44, LC-46, LC-47, LC-53, LC-54)
 
-방송 음성을 받아 판정하고 결과를 Redis Streams로 백엔드에 보내는 서버다. 코드는 [ai-engine/](ai-engine/)에 있고 폴더, 헬스 주소, 환경변수, 검사 방법을 팀 저장소 형식에 맞췄다.
+방송 음성을 받아 판정하고 결과를 Redis Streams로 백엔드에 보내는 서버다. 코드는 [ai-engine/](ai-engine/)에 있고 폴더, 헬스 주소, 환경변수, 검사 방법, 이벤트 형식을 팀 저장소에 맞췄다.
 
 ```text
 음성(/stt-ws) → Transcribe → 완성된 자막 줄 → 규칙(바로 전송)
-                                           └→ 문장 단위로 묶기 → 분류기 자리 → LLM → 전송
+                                           └→ LLM_URL이 있을 때만: 문장 단위로 묶기 → 분류기 자리 → LLM → 찾은 것만 전송
 ```
 
-- 백엔드와의 약속(팀 합의 전 제안): [AI 엔진 연동 형식 v0](docs/api/ai-engine-v0.md)
+- 백엔드, 브라우저와의 약속: [AI 엔진 연동 형식 v0](docs/api/ai-engine-v0.md). 팀 연동 계약 초안을 따른다.
 - 판정, Transcribe, 금액 한도의 코드는 `ai-engine/app/`에 한 벌만 있다. 시연 페이지(`lc/`)가 이것을 불러 쓰고, 화면에 보일 글과 통계는 `lc/aws.py`가 덧붙인다(LC-48). 반대로 `ai-engine/`은 `lc/`를 부르지 않는다.
-- `app/main.py`는 연결과 헬스, `app/hub.py`는 설정과 방송 목록, `app/broadcast.py`는 방송 하나의 처리, `app/units.py`는 LLM에 보낼 줄 묶기, `app/outbox.py`는 Redis 전송, `app/events.py`는 이벤트 형식이다. 형식을 바꾸면 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든다.
-- **분류기는 연결되지 않았다.** 모든 이벤트에 `NOT_CONNECTED`로 적힌다. 붙일 때는 `score(글) -> 0~1`이 있는 객체와 기준 점수를 `Hub(Settings.from_env(), classifier=…, threshold=…)`로 넘겨 `app.main.app.state.hub`에 넣고 `app.main.run()`을 부른다.
+- `app/main.py`는 연결과 헬스, `app/hub.py`는 설정과 티켓과 방송 목록, `app/broadcast.py`는 방송 하나의 처리, `app/rules.py`는 규칙, `app/outbox.py`는 Redis 전송, `app/events.py`는 이벤트 형식이다. 형식을 바꾸면 `ai-engine/`에서 `python -m app.events`로 스키마를 다시 만든다.
+- LLM 코드는 `app/llm_stage.py`, `app/units.py`, `app/judge.py`, `app/model_client.py`에만 있고 `app/hub.py`에서만 부른다. 네 파일을 빼고 `hub.py`의 LLM 부분을 지우면 규칙만 남는다.
+- **분류기는 연결되지 않았다.** 붙일 때는 `score(글) -> 0~1`이 있는 객체와 기준 점수를 `Hub(Settings.from_env(), classifier=…, threshold=…)`로 넘겨 `app.main.app.state.hub`에 넣고 `app.main.run()`을 부른다. LLM을 켰을 때만 쓰인다.
 
 ## 엔진 실행
 
 Docker Desktop을 켠 뒤 모의로 띄운다. 모의는 AWS와 LLM을 부르지 않고 결과를 `stream:analysis:results:mock`으로만 보낸다.
 
 ```powershell
-$env:ENGINE_TOKEN = "아무 값"; $env:ENGINE_MODE = "mock"
+$env:ENGINE_MODE = "mock"
 docker compose up --build --wait
 cd ai-engine
-..\.venv\Scripts\python -m devtools.send_audio <16kHz 단일 채널 WAV> --broadcast broadcast-1
+..\.venv\Scripts\python -m devtools.send_audio <16kHz 단일 채널 WAV> --broadcast 42   # 백엔드 대신 티켓도 발급한다
 ..\.venv\Scripts\python -m devtools.read_events --mock --seconds 5   # 읽고 스키마와 맞춰 본다
 ```
 
-실제로 돌리려면 Ollama를 켜고, `ENGINE_MODE`를 지우고, AWS 임시 키를 셸에만 넣은 뒤 다시 띄운다. **음성이 AWS로, 자막이 Ollama Cloud로 나가고 돈이 든다.**
+실제로 돌리려면 `ENGINE_MODE`를 지우고, AWS 임시 키를 셸에만 넣은 뒤 다시 띄운다. **음성이 AWS로 나가고 돈이 든다.** `LLM_URL`까지 적으면 자막이 Ollama Cloud로도 나간다.
 
 ```powershell
 Remove-Item Env:ENGINE_MODE
@@ -517,13 +518,18 @@ docker compose up --wait
 
 | 환경변수 | 기본 | 뜻 |
 |---|---|---|
-| `ENGINE_TOKEN` | 없음 | 음성 연결의 **개발용** 허가값. 비어 있으면 모두 거절한다 |
 | `ENGINE_MODE` | `real` | `mock`이면 모의 |
 | `AI_ENGINE_PORT`, `REDIS_HOST`, `REDIS_PORT` | `8000`, `127.0.0.1`, `6379` | 팀과 같은 이름. Compose에서는 이 PC에서만 접속된다 |
-| `LLM_URL` | `http://127.0.0.1:11434` | Ollama 주소. Compose에서는 이 PC의 Ollama(`host.docker.internal`) |
+| `REDIS_PASSWORD` | 없음 | Redis 비밀번호. 로그와 헬스에 나오지 않는다 |
+| `REDIS_SSL_ENABLED` | `false` | `true`면 암호화해 연결하고 서버 인증서를 확인한다 |
+| `LLM_URL` | 없음 | Ollama 주소. **비어 있으면 LLM을 부르지 않고 규칙만 쓴다.** Compose에서 이 PC의 Ollama는 `http://host.docker.internal:11434` |
 | `LLM_MAX_CALLS` | `1000` | 방송 하나의 LLM 호출 한도 |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | 없음 | 임시 키. 없으면 `AWS_PROFILE`로 AWS CLI에 묻는다(컨테이너에는 CLI가 없다) |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | 없음 | 임시 키. 없으면 `AWS_PROFILE`로 AWS CLI에 묻고, 그것도 없으면 EC2 서버에 붙은 권한을 쓴다 |
 | `USAGE_DIR` | `~/.lc-private`, 이미지에서는 `/data` | 오늘 쓴 Transcribe 금액 기록. 하루 $1에 닿으면 자막을 멈춘다. 컨테이너와 시연 페이지는 기록이 따로라 한도도 따로 센다 |
+
+모두 비어 있어도 서버는 켜지고 `/stt-health`가 200을 돌려준다. 음성 연결은 백엔드가 Redis에 넣은 [1회용 티켓](docs/api/ai-engine-v0.md#연결-허가-1회용-티켓)이 있어야만 열린다.
+
+EC2에서 서버 권한을 쓰려면 그 역할에 Transcribe 스트리밍 권한이 있어야 하고, 컨테이너 안에서 읽을 수 있게 메타데이터의 hop limit이 2여야 한다. 실제 EC2에서는 확인하지 않았다. 키는 만료 2분 전부터 새로 받고, 받지 못하면 로그에 적고 30초마다 다시 해 본다.
 
 키는 `.env`에도 적을 수 있지만(`.env.example`을 복사) AWS 키는 셸로만 넘긴다. `.env`는 저장소와 이미지에 들어가지 않는다.
 
@@ -543,7 +549,9 @@ PR을 올리면 GitHub Actions가 3.12에서 자동 테스트, `ai-engine/` 검�
 
 ## 엔진 측정값과 한계
 
-2026-12-22, 이 PC의 Docker에서 합성 음성 2건(102초, 90초)을 방송 2개로 차례로 보내 실제 Transcribe와 실제 LLM(`gpt-oss:120b-cloud`)으로 처리한 값이다. 목표가 아니라 측정값이고, 화면까지의 전체 지연이 아니다.
+2026-12-23, 규칙만 쓰는 지금 형식으로 합성 음성 13.3분을 실제 Transcribe와 비밀번호가 있는 Redis(같은 PC)로 보낸 값이다([기록](results/real-team-contract-latency.json)). 규칙에 걸린 줄 67개에서 말 끝 → Redis에서 받을 때까지 **p50 1.57초, p95 2.32초**, 가장 느린 것 2.66초였다. 형식이 틀리거나 겹친 이벤트는 없었다. 백엔드와 화면까지의 시간은 들어 있지 않다.
+
+LLM까지 켠 값은 형식을 바꾸기 전 것이다. 2026-12-22, 이 PC의 Docker에서 합성 음성 2건(102초, 90초)을 방송 2개로 차례로 보내 실제 Transcribe와 실제 LLM(`gpt-oss:120b-cloud`)으로 처리한 값이다. 목표가 아니라 측정값이고, 화면까지의 전체 지연이 아니다.
 
 | 말 끝 → 이벤트를 받을 때까지 | 보통(p50) | 느림(p95) | 표본 |
 |---|---|---|---|
@@ -553,8 +561,8 @@ PR을 올리면 GitHub Actions가 3.12에서 자동 테스트, `ai-engine/` 검�
 LLM의 지연은 묶음의 마지막 줄이 끝난 때부터 잰다. 자막 97줄이 묶음 47개로 LLM에 한 번씩만 갔다. 이벤트 74개 중 형식이 틀린 것, 겹친 것, 판정 못 한 것은 없었다. 줄마다 보내던 때(같은 날, 앞의 102초 음성만)의 LLM은 보통 1.88초, 느림 2.84초(30회)였다.
 
 - LLM에는 줄을 문장 단위로 묶어 보낸다([결정 문서 0002](docs/adr/0002-judge-routing.md)). 실제 녹음 10분으로 추정하면 방송 1시간에 약 1,140회다. 한도 1,000회면 약 52분 뒤 AI 판정이 멈추고 규칙만 남는다.
-- 서버를 정상으로 끄면 기다리던 줄을 LLM에 보내고 2초까지 답을 기다린다. 갑자기 꺼지면 그 줄은 규칙 결과만 남는다.
-- 서버가 다시 켜지면 처리 중이던 말, 못 보낸 이벤트, 방송별 LLM 호출 수가 사라진다. 갑자기 꺼지면 금액 기록에서 마지막 5초까지 빠질 수 있다.
+- 서버를 정상으로 끄면 남은 자막을 1.2초까지 기다려 규칙으로 검사하고, 검사하지 못한 구간을 알린 뒤 꺼진다. LLM을 켰으면 그 답도 1.2초까지 기다린다.
+- 서버가 갑자기 꺼지면 처리 중이던 말, 못 보낸 이벤트, 방송별 LLM 호출 수가 사라진다. 갑자기 꺼지면 금액 기록에서 마지막 5초까지 빠질 수 있다.
 - Transcribe는 실제 방송 녹음에서 문장의 14.2%를 빠뜨렸다(T05). 빠진 말은 판정할 수 없다.
 - 실제 백엔드, 브라우저 송출, 실제 방송 녹음으로는 확인하지 않았다.
 
@@ -572,17 +580,14 @@ LLM의 지연은 묶음의 마지막 줄이 끝난 때부터 잰다. 자막 97�
 
 ## 팀과 합의할 것
 
-| 합의할 것 | 상대 | 제안 |
+음성 형식과 캡처 시각은 [형식 문서](docs/api/ai-engine-v0.md#팀에-아직-확인하지-않은-것)에 있다. 티켓, `productId`의 `null`, `utteranceId`는 백엔드 담당이 동의했다. 그 밖에 남은 것이다.
+
+| 합의할 것 | 상대 | 지금 |
 |---|---|---|
-| 스트림, 소비자 그룹 이름, 보관 길이 | 백엔드 | Redis Streams, 약 10,000개 |
-| 위반을 목록으로, 문제없는 발언도 보내기 | 백엔드 | 보낸다 |
-| 규칙 경고와 LLM 결과를 묶는 방법 | 백엔드 | [`lineIds`](docs/api/ai-engine-v0.md#judgment-판정-결과)로 묶는다 |
-| 규칙은 걸렸지만 LLM은 괜찮다고 할 때 | 백엔드 | 규칙 경고 유지 |
-| 같은 `sessionId`의 `STARTED`가 다시 올 때 | 백엔드 | 빠진 말이 있을 수 있다고 표시 |
-| 지금 상품을 알려 주는 방법 | 백엔드 | Redis 키 |
-| 다시 연결할 때의 `sessionId`, `capturedAt`, 순번 | 송출 | [형식 문서](docs/api/ai-engine-v0.md#다시-연결할-때)대로 |
-| 음성 연결 허가 | 백엔드·송출 | 방송마다 발급하는 짧은 허가값 |
-| C06의 위반 유형, 1번 유형의 심각도를 기준마다 다르게 할지, `LOW` 심각도 | 팀 | [형식 문서의 표](docs/api/ai-engine-v0.md#위반-유형) |
+| 운영자에게만 보내는 경고(`reviewRequired`)를 백엔드가 따로 보내는지 | 백엔드 | 값만 보낸다 |
+| C06의 위반 유형, C04의 근거 조항 | 팀 | [형식 문서의 표](docs/api/ai-engine-v0.md#기준마다의-유형-근거-조항-대신-쓸-표현). C04는 비어 있다 |
+| 근거 조항과 대신 쓸 표현의 법률 검토 | 팀 | 받지 않았다 |
 | `/stt-ws` 주소 | 인프라 | ADR-0007은 `/stt-ws`, ADR-0009는 `/stt-ws/*` |
 | 컨테이너를 하나로 할지 둘로 할지 | 인프라 | 하나. ADR-0009는 `stt-bridge`와 `ai-engine` 둘 |
+| EC2 역할의 Transcribe 권한, 메타데이터 hop limit 2 | 인프라 | 확인하지 않았다 |
 | 팀 CI와 Dockerfile의 패키지 설치 | 인프라 | 엔진을 옮길 때 설치 단계를 더한다. 없으면 테스트와 실행이 실패한다 |

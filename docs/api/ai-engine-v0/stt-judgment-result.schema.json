@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "STT_JUDGMENT_RESULT의 payload.",
+  "properties": {
+    "broadcastSessionId": {
+      "minLength": 1,
+      "title": "broadcastSessionId",
+      "type": "string"
+    },
+    "utteranceId": {
+      "pattern": "^utt-.+-[0-9]+$",
+      "title": "utteranceId",
+      "type": "string"
+    },
+    "productId": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "productId"
+    },
+    "spokenAt": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "title": "spokenAt",
+      "type": "string"
+    },
+    "judgedAt": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "title": "judgedAt",
+      "type": "string"
+    },
+    "stage": {
+      "enum": [
+        "RULE",
+        "CLASSIFIER",
+        "LLM_RAG"
+      ],
+      "title": "stage",
+      "type": "string"
+    },
+    "ruleVersion": {
+      "minLength": 1,
+      "title": "ruleVersion",
+      "type": "string"
+    },
+    "criterionIds": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "criterionIds",
+      "type": "array"
+    },
+    "violationTypes": {
+      "items": {
+        "enum": [
+          "MEDICAL_MISCONCEPTION",
+          "EXPERIENCE_CLAIM",
+          "UNSUPPORTED_SUPERLATIVE",
+          "SPEC_MISMATCH",
+          "PROFANITY_SLANDER",
+          "CONDITION_OMITTED"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "violationTypes",
+      "type": "array"
+    },
+    "severity": {
+      "enum": [
+        "LOW",
+        "MEDIUM",
+        "HIGH"
+      ],
+      "title": "severity",
+      "type": "string"
+    },
+    "reviewRequired": {
+      "title": "reviewRequired",
+      "type": "boolean"
+    },
+    "utteranceText": {
+      "minLength": 1,
+      "title": "utteranceText",
+      "type": "string"
+    },
+    "reason": {
+      "title": "reason",
+      "type": "string"
+    },
+    "lawRef": {
+      "title": "lawRef",
+      "type": "string"
+    },
+    "alternative": {
+      "title": "alternative",
+      "type": "string"
+    }
+  },
+  "required": [
+    "broadcastSessionId",
+    "utteranceId",
+    "productId",
+    "spokenAt",
+    "judgedAt",
+    "stage",
+    "ruleVersion",
+    "criterionIds",
+    "violationTypes",
+    "severity",
+    "reviewRequired",
+    "utteranceText",
+    "reason",
+    "lawRef",
+    "alternative"
+  ],
+  "title": "Judgment",
+  "type": "object"
+}
