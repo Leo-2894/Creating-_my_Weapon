@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Annotated, Any, NamedTuple, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from .events import (
     AnalysisGap,
@@ -49,6 +49,7 @@ IS_FUNCTIONAL, NOT_FUNCTIONAL = "VERIFIED_FUNCTIONAL", "VERIFIED_NON_FUNCTIONAL"
 # 가격·용량 비교(LC-62)는 "만 원 / 할인"처럼 다음 줄까지 봐야 해서 문장이 끝나기를 기다린다.
 # shortcut: 마침표도 쉼도 없이 이보다 오래 말하면 여기서 끊는다, 잘못 알리는 일이 잦으면 늘린다
 SENTENCE_S = 15.0
+AHEAD = dt.timedelta(hours=24)  # capturedAt이 서버 시각보다 이만큼까지 앞서도 받는다
 CHECK_VERSION = rule_version(CHECK, NEGATION)
 
 
@@ -58,12 +59,20 @@ class Received(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True)
 
 
-class Hello(Received):
-    """음성 연결의 첫 메시지."""
+def _not_ahead(s: str) -> str:
+    if dt.datetime.fromisoformat(s) > dt.datetime.now(dt.UTC) + AHEAD:
+        raise ValueError("서버 시각보다 너무 미래다")
+    return s
 
-    broadcastId: Text
+
+class Hello(Received):
+    """음성 연결의 첫 메시지. 결과를 하나도 만들 수 없는 값은 여기서 거절한다(LC-64)."""
+
+    # 줄바꿈과 제어 문자가 있으면 utteranceId가 계약의 형식에 맞지 않는다
+    broadcastId: Annotated[str, Field(pattern=r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")]
     sessionId: Text
-    capturedAt: Time
+    # 지난 시각은 받는다: 다시 연결할 때 처음 값을 그대로 보낸다
+    capturedAt: Annotated[Time, AfterValidator(_not_ahead)]
     token: Annotated[str, Field(min_length=1, max_length=256, repr=False)]  # 1회용 티켓
 
 
@@ -513,7 +522,8 @@ class Broadcast:
             found.setdefault(span(m.said)[1], []).append(m)
         for b, ms in found.items():
             a = min(span(m.said)[0] for m in ms)
-            line = replace(lines[b], text=" ".join(x.text for x in lines[a : b + 1]))
+            text = " ".join(x.text for x in lines[a : b + 1])
+            line = replace(lines[b], start=lines[a].start, text=text)
             values = findings(CHECK["criteria"], [m.criterion for m in ms])
             reason, product = " ".join(m.reason for m in ms), ms[0].spec.product
             self._judged(line, product, "RULE", reason, True, values, CHECK_VERSION, "product")
@@ -550,6 +560,7 @@ class Broadcast:
                     **found,
                 ),
                 *kind,
+                start=self._at(line.start),
             )
         )
 
