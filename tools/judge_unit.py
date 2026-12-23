@@ -81,11 +81,11 @@ def trim(pcm, quiet=200):
     return x[loud[0]:loud[-1] + 1].tobytes()
 
 
-def lay(clips):
+def lay(clips, group=GROUP):
     """문장 소리를 이어 붙인다. 반환: (전체 소리, 문장마다 [시작, 끝])."""
     out, spans = bytearray(), []
     for i, pcm in enumerate(clips):
-        gap = 0.5 if i == 0 else NEAR_S if i % GROUP else FAR_S
+        gap = 0.5 if i == 0 else NEAR_S if i % group else FAR_S
         out += bytes(round(gap * stt.SR) * 2)
         t = len(out) / 2 / stt.SR
         out += pcm
@@ -106,13 +106,13 @@ def read_wav(path):
         return w.readframes(w.getnframes())
 
 
-def voice(a):
-    rows, clips = sentences(a.sentences), a.home / "clips"
+def voice(a, rows=None, group=GROUP):
+    rows, clips = rows or sentences(a.sentences), a.home / "clips"
     clips.mkdir(parents=True, exist_ok=True)
     (a.home / "speak.txt").write_text("\n".join(r["text"] for r in rows), encoding="utf-8")
     (a.home / "speak.ps1").write_text(SPEAK, encoding="utf-8-sig")
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(a.home / "speak.ps1"), str(a.home / "speak.txt"), str(clips)], check=True)
-    pcm, spans = lay([trim(read_wav(clips / f"{i:03}.wav")) for i in range(len(rows))])
+    pcm, spans = lay([trim(read_wav(clips / f"{i:03}.wav")) for i in range(len(rows))], group)
     write_wav(a.home / "voice.wav", pcm)
     (a.home / "spans.json").write_text(json.dumps({r["id"]: s for r, s in zip(rows, spans)}), encoding="utf-8")
     print(f"문장 {len(rows)}개, 소리 {len(pcm) / 2 / stt.SR:.1f}초")

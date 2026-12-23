@@ -1,3 +1,4 @@
 # 정답 파일의 지문(SHA-256)이 어디서 받아도 같게 줄 끝을 바꾸지 않는다
 /tools/data/judge-unit/*.csv -text
 /tools/data/judge-context/*.csv -text
+/tools/data/category-check/* -text
