@@ -130,6 +130,8 @@ class Answers(Base):
     def test_model_says_they_differ_only_without_numbers(self):
         r = self.ask("향 있어요?", reply(("향료를 넣지 않았습니다", "P6"), ("라벤더 향이 납니다", 1), differs=True), ["은은한 라벤더 향이 나요."])
         self.assertTrue(r["differs"])
+        r = self.ask("향 있어요?", reply(("향료를 넣지 않았습니다", "P6"), ("향료는 없습니다", 1)), ["향료는 안 넣었어요."])
+        self.assertFalse(r["differs"])
         r = self.ask("얼마예요?", reply(("24,000원입니다", "P2"), ("24,000원입니다", 1), differs=True), ["크림은 이만 사천 원이에요."])
         self.assertFalse(r["differs"])
 

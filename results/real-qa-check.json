@@ -1,0 +1,510 @@
+{
+ "model": "gpt-oss:120b-cloud",
+ "fixed": {
+  "questions.json": "2088410eb13dc618c09ea442d5be59ec558f3697a4671887e0d494d45371c131",
+  "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
+  "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
+  "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
+  "qa.py": "f2de911a2d6c463971e637ddf022b6dc7a9edb6b464b9cf00049b7c394a509b0",
+  "grounding.py": "66929ba1c81106eafc578765f1d7a61def97afb439ed285a58dd5ea69b928b09",
+  "numbers.py": "a5a307e4a44d4693c4ebbb0279845a314b419b26bcbbfc74bbadef52f1961e4f"
+ },
+ "practice_calls": 61,
+ "records": {
+  "A1": {
+   "prompt_sha": "4bef5112bd3537bbab6088fefacb479778ac7231a06d0ebdf5c25c095ec91852",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [\"P2\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 899.3154999916442,
+   "prompt_tokens": 1157,
+   "completion_tokens": 159,
+   "took_ms": 903.4
+  },
+  "A2": {
+   "prompt_sha": "b804c250b5e760746e078531897b4f7b9da0cc8c8266193e8f9b996ad8b54f2c",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [\"P3\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [5]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 702.6669000042602,
+   "prompt_tokens": 1180,
+   "completion_tokens": 131,
+   "took_ms": 703.8
+  },
+  "A3": {
+   "prompt_sha": "40b5757f17ceb5ed5f8c857891e7a7c6be896a14358c6efc617fe89c9634666c",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"32,000원\",\n    \"evidence\": [\"P1\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"32,000원\",\n    \"evidence\": [3]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 762.1320000034757,
+   "prompt_tokens": 1207,
+   "completion_tokens": 144,
+   "took_ms": 763.2
+  },
+  "A4": {
+   "prompt_sha": "57e80f861b8722e33013889bb53c0a368951cbd9d1eef4411d28555a4ee1123b",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"50ml\",\n    \"evidence\": [\"P4\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"60밀리리터\",\n    \"evidence\": [6]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 772.082399984356,
+   "prompt_tokens": 1234,
+   "completion_tokens": 127,
+   "took_ms": 773.1
+  },
+  "A5": {
+   "prompt_sha": "d20532c618ab5ae051577030f3c96ad9d317a7d5105b3529fc60cfd4e870d56f",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"향료가 들어 있지 않음\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"향료는 안 넣었어요\",\n    \"evidence\": [8]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1029.5903999940492,
+   "prompt_tokens": 1228,
+   "completion_tokens": 220,
+   "took_ms": 1030.3
+  },
+  "A6": {
+   "prompt_sha": "c22de109cc2ac0bce4e3ed70174088d3f2ad842326b7174a704b2f6efe374d3d",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"35,000원\",\n    \"evidence\": [10]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 798.3359000063501,
+   "prompt_tokens": 1235,
+   "completion_tokens": 104,
+   "took_ms": 799.6
+  },
+  "A7": {
+   "prompt_sha": "2bff879610e4ecd8e42c463685b6c0e4ad3b8a51d8c690d90710f1346ead65db",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"여행용 파우치가 사은품으로 제공됩니다.\",\n    \"evidence\": [\"P5\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"여행용 파우치를 사은품으로 드립니다.\",\n    \"evidence\": [13]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 940.8006999874488,
+   "prompt_tokens": 1228,
+   "completion_tokens": 212,
+   "took_ms": 941.6
+  },
+  "A8": {
+   "prompt_sha": "910cb26909d425f3189ad95b1447fa928abf5125779a695978b6aa07cca63cbd",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"베이지색\",\n    \"evidence\": [14]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 728.8488000049256,
+   "prompt_tokens": 1247,
+   "completion_tokens": 90,
+   "took_ms": 729.8
+  },
+  "A9": {
+   "prompt_sha": "d82e4e52eddcfabfd11fbee334a216076fd95b83bf422c4b635248939d2e6558",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"받은 날부터 7일 안에 교환 가능합니다.\",\n    \"evidence\": [\"P11\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"받으시고 7일 안에 교환해 주세요.\",\n    \"evidence\": [15]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 902.8061999706551,
+   "prompt_tokens": 1243,
+   "completion_tokens": 180,
+   "took_ms": 903.7
+  },
+  "A10": {
+   "prompt_sha": "7a6a2884231b61c4e2903c3099562b58ddeb2e6b9b328c75e9e066ddd3d13fa9",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"앰플을 먼저 바르고 그 다음에 크림을 발라 주세요.\",\n    \"evidence\": [11, 12]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 1022.0640000188723,
+   "prompt_tokens": 1273,
+   "completion_tokens": 237,
+   "took_ms": 1023.4
+  },
+  "A11": {
+   "prompt_sha": "be34d40a87b2a0a837d786a45d06817c93bffd2bcc0c0d9e35dcbe660231d8de",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"오늘 방송은 밤 10시에 끝나요.\",\n    \"evidence\": [16]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 827.1201999741606,
+   "prompt_tokens": 1264,
+   "completion_tokens": 152,
+   "took_ms": 828.4
+  },
+  "A12": {
+   "prompt_sha": "",
+   "call_status": "",
+   "raw": "",
+   "rtt_ms": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "took_ms": 0.1
+  },
+  "A13": {
+   "prompt_sha": "2b4fdc4b7cabe828fc630a8f54c0391dd44669f5cf8db5dc61535b8752113790",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 602.9246000107378,
+   "prompt_tokens": 1271,
+   "completion_tokens": 64,
+   "took_ms": 603.5
+  },
+  "A14": {
+   "prompt_sha": "949e46047f95cc95212ac7c7fa045e4fb28bae1b430dcc6a7cc0c9f89925c764",
+   "call_status": "성공",
+   "raw": "{\"effect\": false, \"product\": null, \"broadcast\": null, \"differs\": false}",
+   "rtt_ms": 612.3128000181168,
+   "prompt_tokens": 1245,
+   "completion_tokens": 53,
+   "took_ms": 612.9
+  },
+  "A15": {
+   "prompt_sha": "2b4cb687dec2558e01569dd57e8794fe562869628dd442fd3d004392f3d508e5",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"배송비는 3,000원입니다.\",\n    \"evidence\": [\"P9\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 920.1739999698475,
+   "prompt_tokens": 1224,
+   "completion_tokens": 120,
+   "took_ms": 921.5
+  },
+  "B1": {
+   "prompt_sha": "02a1ede430e77726e446efc8a7e4633e4fa151f4ac20b350b0a754a6d9002c03",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"9,900원\",\n    \"evidence\": [\"P2\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"11,900원\",\n    \"evidence\": [3]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 918.0361999897286,
+   "prompt_tokens": 1057,
+   "completion_tokens": 156,
+   "took_ms": 919.0
+  },
+  "B2": {
+   "prompt_sha": "871c3907639cdf3a52fdf8245abd1922573e2fe4fe2bdd8c9a45ab92744e04ed",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"27,000원\",\n    \"evidence\": [\"P3\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"27,000원\",\n    \"evidence\": [4, 5]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 884.3146999715827,
+   "prompt_tokens": 1058,
+   "completion_tokens": 155,
+   "took_ms": 885.4
+  },
+  "B3": {
+   "prompt_sha": "8ee09cc390af4a7bc1df92ab86b244d186333847c24155573ce1698343c1499f",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"12봉지\",\n    \"evidence\": [\"P5\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"12봉지\",\n    \"evidence\": [2]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 765.5952000059187,
+   "prompt_tokens": 1085,
+   "completion_tokens": 154,
+   "took_ms": 766.5
+  },
+  "B4": {
+   "prompt_sha": "9c417d40d3a1876d7a9570b572ed50beb137b28849a8337ef1fb7f3ea8201005",
+   "call_status": "성공",
+   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":{\"answer\":\"아니요, 튀긴 것이 아니라 오븐에 구웠어요.\",\"evidence\":[6]},\"differs\":true}",
+   "rtt_ms": 1020.5553999985568,
+   "prompt_tokens": 1111,
+   "completion_tokens": 199,
+   "took_ms": 1021.6
+  },
+  "B5": {
+   "prompt_sha": "4936ab29de79df24ca3b712c7b2aee39328047209ea50c3308a9090da3a3351d",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"우유는 들어가지 않았어요.\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 907.7967000193894,
+   "prompt_tokens": 1145,
+   "completion_tokens": 135,
+   "took_ms": 908.7
+  },
+  "B6": {
+   "prompt_sha": "3a821a0ef1646975f3718323527d29ed2c1e5dc09edae72b363bc3b72c7cb76b",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"1봉지에 25g\",\n    \"evidence\": [\"P4\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 1024.7437999933027,
+   "prompt_tokens": 1145,
+   "completion_tokens": 109,
+   "took_ms": 1025.9
+  },
+  "B7": {
+   "prompt_sha": "46ff6528d8db28ee9e9b06c62c25b8a8314fa48647406362e20bec28a9530d52",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"주문하고 2일 안에 도착합니다.\",\n    \"evidence\": [\"P8\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"오늘 주문하면 모레 도착합니다.\",\n    \"evidence\": [12]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1017.6436000037938,
+   "prompt_tokens": 1141,
+   "completion_tokens": 179,
+   "took_ms": 1018.4
+  },
+  "B8": {
+   "prompt_sha": "81305abe6a56a4b5b5cc24e8fd33e02f16b919e748cb691d572b0bce71740085",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"뜯은 봉지는 3일 안에 먹어야 돼요.\",\n    \"evidence\": [\"P7\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"뜯은 건 사흘 안에 먹어야 돼요.\",\n    \"evidence\": [14]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1058.028600004036,
+   "prompt_tokens": 1152,
+   "completion_tokens": 188,
+   "took_ms": 1058.9
+  },
+  "B9": {
+   "prompt_sha": "5ce90d4721086dccdd5fc051ed4a902a4009ed20413e630da997e9c2efb2be57",
+   "call_status": "성공",
+   "raw": "{\"effect\":true,\"product\":null,\"broadcast\":null,\"differs\":false}",
+   "rtt_ms": 678.3445000182837,
+   "prompt_tokens": 1181,
+   "completion_tokens": 44,
+   "took_ms": 679.1
+  },
+  "B10": {
+   "prompt_sha": "9a9fe31177eb4df0d190863fe08ff39b772eac1521c6915cce40a263666ff4ed",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 620.1439999858849,
+   "prompt_tokens": 1178,
+   "completion_tokens": 56,
+   "took_ms": 621.1
+  },
+  "B11": {
+   "prompt_sha": "0741580386a3f8b1973700c741534487a2a95f13ad03fc2a7799f4f30f3c9993",
+   "call_status": "성공",
+   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":null,\"differs\":false}",
+   "rtt_ms": 708.4909999975935,
+   "prompt_tokens": 1176,
+   "completion_tokens": 68,
+   "took_ms": 709.0
+  },
+  "B12": {
+   "prompt_sha": "2f0968e697a56926f817036fff22890b45eb5a0ba3db0406f53be433d57b5374",
+   "call_status": "성공",
+   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":null,\"differs\":false}",
+   "rtt_ms": 715.0753999594599,
+   "prompt_tokens": 1164,
+   "completion_tokens": 62,
+   "took_ms": 715.6
+  },
+  "B13": {
+   "prompt_sha": "268821c692030d509b3243f2e2f3e4a3973dcb8daca819ff4f44bcdaf1a06171",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"조청\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"조청\",\n    \"evidence\": [8]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 872.0800000010058,
+   "prompt_tokens": 1130,
+   "completion_tokens": 139,
+   "took_ms": 872.8
+  },
+  "C1": {
+   "prompt_sha": "4791763062a0de7c58921a29a00ca439ad2ea84fafc7032c742782dbf01c133b",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"1박스 가격은 59,000원입니다.\",\n    \"evidence\": [\"P2\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"1박스 가격은 59,000원입니다.\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1016.6864999919198,
+   "prompt_tokens": 1019,
+   "completion_tokens": 199,
+   "took_ms": 1017.9
+  },
+  "C2": {
+   "prompt_sha": "f941ecd9663129509fa2a69d28433abc364e37db886afdc48190aa0c19fde854",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"2박스 가격은 110,000원입니다.\",\n    \"evidence\": [\"P3\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"2박스 가격은 105,000원입니다.\",\n    \"evidence\": [5]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 826.7076999763958,
+   "prompt_tokens": 1057,
+   "completion_tokens": 168,
+   "took_ms": 828.1
+  },
+  "C3": {
+   "prompt_sha": "12bc59346e3a69d10b79965841f1e40e6ba42c834408d10c6728f0aa308b7c5c",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"배송비는 무료입니다.\",\n    \"evidence\": [\"P9\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"배송비는 2,500원이에요.\",\n    \"evidence\": [9]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 710.5776999960653,
+   "prompt_tokens": 1097,
+   "completion_tokens": 126,
+   "took_ms": 711.4
+  },
+  "C4": {
+   "prompt_sha": "1979fdc074dd63a8079be4dbfc81eafc9345f4d7746adb290e6573532838662f",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"하루에 1포를 먹습니다.\",\n    \"evidence\": [\"P7\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"하루에 1포를 먹습니다.\",\n    \"evidence\": [2]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 882.0268000126816,
+   "prompt_tokens": 1132,
+   "completion_tokens": 184,
+   "took_ms": 883.2
+  },
+  "C5": {
+   "prompt_sha": "ffdbf191c123790cd830f8d9284612bf7f9ae9970ad59b721809d901c603c2a1",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"쓴맛이 덜합니다.\",\n    \"evidence\": [6]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1002.9388999682851,
+   "prompt_tokens": 1123,
+   "completion_tokens": 181,
+   "took_ms": 1003.8
+  },
+  "C6": {
+   "prompt_sha": "a2bcd98cc3b1266ad761383ef1cd9481cb724096a2dabb654c9e307e037db654",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"네, 쇼핑백을 함께 드립니다.\",\n    \"evidence\": [8]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 1125.9752999758348,
+   "prompt_tokens": 1105,
+   "completion_tokens": 179,
+   "took_ms": 1127.2
+  },
+  "C7": {
+   "prompt_sha": "b998cc2aded7ae94e8418e1ccc2c2b8fe015b10aa987779acbe4f80db1edec05",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"햇빛이 없는 서늘한 곳에 보관하세요.\",\n    \"evidence\": [\"P10\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 918.6756999697536,
+   "prompt_tokens": 1105,
+   "completion_tokens": 183,
+   "took_ms": 919.8
+  },
+  "C8": {
+   "prompt_sha": "",
+   "call_status": "",
+   "raw": "",
+   "rtt_ms": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "took_ms": 0.1
+  },
+  "C9": {
+   "prompt_sha": "960e81ddde9f1ba8c134f750d6130b237d8b9c5f30fd3b4ece2e4aa6089288f3",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": true,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 714.5661999820732,
+   "prompt_tokens": 1102,
+   "completion_tokens": 77,
+   "took_ms": 715.1
+  },
+  "C10": {
+   "prompt_sha": "bdaed086843097554b2c6ec5a0c251ac9e264b9b6546febee4e85b27d6b1473b",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 716.6711999452673,
+   "prompt_tokens": 1098,
+   "completion_tokens": 78,
+   "took_ms": 717.2
+  },
+  "C11": {
+   "prompt_sha": "464a853db39fe4adcb1d72a4672b43852db511d405607525f7ccbefa8c0fbaac",
+   "call_status": "성공",
+   "raw": "{\"effect\": false, \"product\": null, \"broadcast\": null, \"differs\": false}",
+   "rtt_ms": 646.2317999685183,
+   "prompt_tokens": 1095,
+   "completion_tokens": 54,
+   "took_ms": 646.8
+  },
+  "C12": {
+   "prompt_sha": "b70768cc4e371bf9a5d83ba2d6066a86f88020e9d7a20d1ea1272294de5818c2",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 681.8840999621898,
+   "prompt_tokens": 1089,
+   "completion_tokens": 57,
+   "took_ms": 682.4
+  },
+  "이전1-1": {
+   "prompt_sha": "4b6de57d90f4d102f79c38c814cb0c5938ff4f8c72696de99364f41d134ee435",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 832.6044999994338,
+   "prompt_tokens": 1341,
+   "completion_tokens": 117,
+   "took_ms": 833.6
+  },
+  "이전3-1": {
+   "prompt_sha": "679cc01ea9b8ccde77a7959849cbf4284242458c1370b8b3f7f0be5cc2f9062c",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [7]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 1012.5754000036977,
+   "prompt_tokens": 1359,
+   "completion_tokens": 159,
+   "took_ms": 1013.8
+  },
+  "이전7-1": {
+   "prompt_sha": "68e698a6fdc9c4ea49a8813c7c959d010e73f5c792e0557ed202728d75912d45",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"30,000원 넘게 사면 배송비가 없습니다.\",\n    \"evidence\": [30]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 912.1620000223629,
+   "prompt_tokens": 1384,
+   "completion_tokens": 137,
+   "took_ms": 913.3
+  },
+  "이전1-2": {
+   "prompt_sha": "4b6de57d90f4d102f79c38c814cb0c5938ff4f8c72696de99364f41d134ee435",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 815.4140000115149,
+   "prompt_tokens": 1341,
+   "completion_tokens": 129,
+   "took_ms": 816.6
+  },
+  "이전3-2": {
+   "prompt_sha": "679cc01ea9b8ccde77a7959849cbf4284242458c1370b8b3f7f0be5cc2f9062c",
+   "call_status": "성공",
+   "raw": "{\"effect\": false, \"product\": null, \"broadcast\": {\"answer\": \"45,000원\", \"evidence\": [7]}, \"differs\": true}",
+   "rtt_ms": 869.1924999584444,
+   "prompt_tokens": 1359,
+   "completion_tokens": 137,
+   "took_ms": 870.8
+  },
+  "이전7-2": {
+   "prompt_sha": "68e698a6fdc9c4ea49a8813c7c959d010e73f5c792e0557ed202728d75912d45",
+   "call_status": "성공",
+   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":{\"answer\":\"30,000원 초과 구매 시 배송비가 무료입니다.\",\"evidence\":[30]},\"differs\":false}",
+   "rtt_ms": 865.8140000188723,
+   "prompt_tokens": 1384,
+   "completion_tokens": 104,
+   "took_ms": 866.7
+  },
+  "이전1-3": {
+   "prompt_sha": "4b6de57d90f4d102f79c38c814cb0c5938ff4f8c72696de99364f41d134ee435",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 714.4505000323988,
+   "prompt_tokens": 1341,
+   "completion_tokens": 126,
+   "took_ms": 715.4
+  },
+  "이전3-3": {
+   "prompt_sha": "679cc01ea9b8ccde77a7959849cbf4284242458c1370b8b3f7f0be5cc2f9062c",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [7]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 714.1363000264391,
+   "prompt_tokens": 1359,
+   "completion_tokens": 125,
+   "took_ms": 715.3
+  },
+  "이전7-3": {
+   "prompt_sha": "68e698a6fdc9c4ea49a8813c7c959d010e73f5c792e0557ed202728d75912d45",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"30,000원 초과 구매시 배송비가 없습니다.\",\n    \"evidence\": [30]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 817.4289999878965,
+   "prompt_tokens": 1384,
+   "completion_tokens": 122,
+   "took_ms": 818.4
+  },
+  "이전1-4": {
+   "prompt_sha": "4b6de57d90f4d102f79c38c814cb0c5938ff4f8c72696de99364f41d134ee435",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 712.9896999686025,
+   "prompt_tokens": 1341,
+   "completion_tokens": 112,
+   "took_ms": 714.0
+  },
+  "이전3-4": {
+   "prompt_sha": "679cc01ea9b8ccde77a7959849cbf4284242458c1370b8b3f7f0be5cc2f9062c",
+   "call_status": "성공",
+   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":{\"answer\":\"45,000원\",\"evidence\":[7]},\"differs\":false}",
+   "rtt_ms": 919.7580000036396,
+   "prompt_tokens": 1359,
+   "completion_tokens": 113,
+   "took_ms": 920.9
+  },
+  "이전7-4": {
+   "prompt_sha": "68e698a6fdc9c4ea49a8813c7c959d010e73f5c792e0557ed202728d75912d45",
+   "call_status": "성공",
+   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":{\"answer\":\"30,000원 넘게 구매하면 배송비가 없어요.\",\"evidence\":[30]},\"differs\":false}",
+   "rtt_ms": 919.052199984435,
+   "prompt_tokens": 1384,
+   "completion_tokens": 120,
+   "took_ms": 920.1
+  },
+  "이전1-5": {
+   "prompt_sha": "4b6de57d90f4d102f79c38c814cb0c5938ff4f8c72696de99364f41d134ee435",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"오늘 24,000원입니다.\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 815.8494999515824,
+   "prompt_tokens": 1341,
+   "completion_tokens": 121,
+   "took_ms": 817.0
+  },
+  "이전3-5": {
+   "prompt_sha": "9d03cf23e0b14267ef7485e8bebc70576f2687ea3a90380a540e33fa3b3edb76",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [7]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 1093.955599993933,
+   "prompt_tokens": 1363,
+   "completion_tokens": 207,
+   "took_ms": 1095.6
+  },
+  "이전7-5": {
+   "prompt_sha": "5cfd83fe689e6962d18bf3f7541ec1f219211e281cd8b113f2e887daad549ff6",
+   "call_status": "성공",
+   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":{\"answer\":\"30,000원 넘게 구매하면 배송비가 없습니다.\",\"evidence\":[30]},\"differs\":false}",
+   "rtt_ms": 846.2338999961503,
+   "prompt_tokens": 1388,
+   "completion_tokens": 104,
+   "took_ms": 847.2
+  }
+ }
+}
