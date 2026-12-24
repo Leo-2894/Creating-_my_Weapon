@@ -5,8 +5,8 @@
   "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
   "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
   "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
-  "qa.py": "b0c8b4f5fd9546f2e78bb21bacdd25906278f289f6cd407d6b3962f2ce6aa0d8",
-  "grounding.py": "ab4cf570a76612108cae61713d37899488fb171e7247d1b7258fa087e432dac3",
+  "qa.py": "c6bee3d69e754406fcb9b6e91bd566718b99a01d399c99ea8be06bdb46a2b18b",
+  "grounding.py": "a2fcd0016e02f18b7601e7e263c2c816eb7b47d7c50a21dab111abd4b6cf48f5",
   "numbers.py": "f447db8466ab96b6b7eea415475911c384c127cdf94727d921fb497f75cba936"
  },
  "practice_calls": 61,
@@ -156,103 +156,103 @@
    "took_ms": 919.0
   },
   "B2": {
-   "prompt_sha": "871c3907639cdf3a52fdf8245abd1922573e2fe4fe2bdd8c9a45ab92744e04ed",
+   "prompt_sha": "fb9696e295edd733c270732a395f36f1010b15dbecdbab9f5d4d8b361fed7151",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"27,000원\",\n    \"evidence\": [\"P3\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"27,000원\",\n    \"evidence\": [4, 5]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 884.3146999715827,
-   "prompt_tokens": 1058,
-   "completion_tokens": 155,
-   "took_ms": 885.4
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"27,000원\",\n    \"evidence\": [\"P3\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"27,000원\",\n    \"evidence\": [5]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 847.423399973195,
+   "prompt_tokens": 1082,
+   "completion_tokens": 167,
+   "took_ms": 848.9
   },
   "B3": {
-   "prompt_sha": "8ee09cc390af4a7bc1df92ab86b244d186333847c24155573ce1698343c1499f",
+   "prompt_sha": "c0c54b9e5bff8e589a3d6657c85ff0bae2a114bc7ff1d80a8c7026c711c16348",
    "call_status": "성공",
    "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"12봉지\",\n    \"evidence\": [\"P5\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"12봉지\",\n    \"evidence\": [2]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 765.5952000059187,
-   "prompt_tokens": 1085,
-   "completion_tokens": 154,
-   "took_ms": 766.5
+   "rtt_ms": 803.2781999791041,
+   "prompt_tokens": 1107,
+   "completion_tokens": 185,
+   "took_ms": 805.1
   },
   "B4": {
-   "prompt_sha": "9c417d40d3a1876d7a9570b572ed50beb137b28849a8337ef1fb7f3ea8201005",
+   "prompt_sha": "15b051d54b6c2fb6757824d9f848064639b2c5412ea9a5b94518988c34684f52",
    "call_status": "성공",
-   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":{\"answer\":\"아니요, 튀긴 것이 아니라 오븐에 구웠어요.\",\"evidence\":[6]},\"differs\":true}",
-   "rtt_ms": 1020.5553999985568,
-   "prompt_tokens": 1111,
-   "completion_tokens": 199,
-   "took_ms": 1021.6
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"아니요, 기름에 튀기지 않고 오븐에 구웠어요.\",\n    \"evidence\": [\"6\"]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 760.2245000307448,
+   "prompt_tokens": 1133,
+   "completion_tokens": 161,
+   "took_ms": 761.7
   },
   "B5": {
-   "prompt_sha": "4936ab29de79df24ca3b712c7b2aee39328047209ea50c3308a9090da3a3351d",
+   "prompt_sha": "105df968d43a6e2fb8bc24cd5e59f0d992b8d631a41ff979c432092ffda3834d",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"우유는 들어가지 않았어요.\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
-   "rtt_ms": 907.7967000193894,
-   "prompt_tokens": 1145,
-   "completion_tokens": 135,
-   "took_ms": 908.7
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"우유가 들어가지 않았어요.\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 773.7104999832809,
+   "prompt_tokens": 1143,
+   "completion_tokens": 122,
+   "took_ms": 774.8
   },
   "B6": {
-   "prompt_sha": "3a821a0ef1646975f3718323527d29ed2c1e5dc09edae72b363bc3b72c7cb76b",
+   "prompt_sha": "9307ebc67597a0fc49c4fe100449635a34b67407575eec06e47f402bfb1834ac",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"1봉지에 25g\",\n    \"evidence\": [\"P4\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
-   "rtt_ms": 1024.7437999933027,
-   "prompt_tokens": 1145,
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"25g\",\n    \"evidence\": [\"P4\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 802.3215999710374,
+   "prompt_tokens": 1148,
    "completion_tokens": 109,
-   "took_ms": 1025.9
+   "took_ms": 803.6
   },
   "B7": {
-   "prompt_sha": "46ff6528d8db28ee9e9b06c62c25b8a8314fa48647406362e20bec28a9530d52",
+   "prompt_sha": "4a3a64551ff84d13d4b72365ed7284649eb60d1ce2c7b7921ba81d09044c1893",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"주문하고 2일 안에 도착합니다.\",\n    \"evidence\": [\"P8\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"오늘 주문하면 모레 도착합니다.\",\n    \"evidence\": [12]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 1017.6436000037938,
-   "prompt_tokens": 1141,
-   "completion_tokens": 179,
-   "took_ms": 1018.4
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"주문하고 2일 안에 도착\",\n    \"evidence\": [\"P8\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"오늘 주문하면 모레 도착\",\n    \"evidence\": [12]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 881.245199998375,
+   "prompt_tokens": 1139,
+   "completion_tokens": 181,
+   "took_ms": 882.3
   },
   "B8": {
-   "prompt_sha": "81305abe6a56a4b5b5cc24e8fd33e02f16b919e748cb691d572b0bce71740085",
+   "prompt_sha": "90bb7831ea7de44cf12440d7dd15e2a7324f9894b26615c341d1298dec711652",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"뜯은 봉지는 3일 안에 먹어야 돼요.\",\n    \"evidence\": [\"P7\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"뜯은 건 사흘 안에 먹어야 돼요.\",\n    \"evidence\": [14]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 1058.028600004036,
-   "prompt_tokens": 1152,
-   "completion_tokens": 188,
-   "took_ms": 1058.9
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"3일 안에 먹어야 돼요.\",\n    \"evidence\": [\"P7\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"3일 안에 먹어야 돼요.\",\n    \"evidence\": [\"14\"]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1758.6056999862194,
+   "prompt_tokens": 1143,
+   "completion_tokens": 217,
+   "took_ms": 1760.0
   },
   "B9": {
-   "prompt_sha": "5ce90d4721086dccdd5fc051ed4a902a4009ed20413e630da997e9c2efb2be57",
+   "prompt_sha": "0bac4eca0bd45b3b97bc7fc46d40773559454664ca13dc1227f4f241f6884f68",
    "call_status": "성공",
-   "raw": "{\"effect\":true,\"product\":null,\"broadcast\":null,\"differs\":false}",
-   "rtt_ms": 678.3445000182837,
-   "prompt_tokens": 1181,
-   "completion_tokens": 44,
-   "took_ms": 679.1
+   "raw": "{\"effect\": true, \"product\": null, \"broadcast\": null, \"differs\": false}",
+   "rtt_ms": 707.2125999839045,
+   "prompt_tokens": 1162,
+   "completion_tokens": 59,
+   "took_ms": 708.0
   },
   "B10": {
-   "prompt_sha": "9a9fe31177eb4df0d190863fe08ff39b772eac1521c6915cce40a263666ff4ed",
+   "prompt_sha": "0e56f3cdce029378d1e8ef0e618b2def313388137cee844cad508835aae77334",
    "call_status": "성공",
    "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
-   "rtt_ms": 620.1439999858849,
-   "prompt_tokens": 1178,
-   "completion_tokens": 56,
-   "took_ms": 621.1
+   "rtt_ms": 605.7639999780804,
+   "prompt_tokens": 1159,
+   "completion_tokens": 60,
+   "took_ms": 606.8
   },
   "B11": {
-   "prompt_sha": "0741580386a3f8b1973700c741534487a2a95f13ad03fc2a7799f4f30f3c9993",
+   "prompt_sha": "e990cf7c7c02ea4d8082a487ca6a27650f333e3c809c740295a85f6e02b5b53c",
    "call_status": "성공",
-   "raw": "{\"effect\":false,\"product\":null,\"broadcast\":null,\"differs\":false}",
-   "rtt_ms": 708.4909999975935,
-   "prompt_tokens": 1176,
-   "completion_tokens": 68,
-   "took_ms": 709.0
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 1388.4961999719962,
+   "prompt_tokens": 1162,
+   "completion_tokens": 111,
+   "took_ms": 1390.3
   },
   "B12": {
-   "prompt_sha": "2f0968e697a56926f817036fff22890b45eb5a0ba3db0406f53be433d57b5374",
+   "prompt_sha": "e642b4f7efeb8df669afd6a6009572b11ba820eef9641fe705e4d06b2f2dc579",
    "call_status": "성공",
    "raw": "{\"effect\":false,\"product\":null,\"broadcast\":null,\"differs\":false}",
-   "rtt_ms": 715.0753999594599,
-   "prompt_tokens": 1164,
-   "completion_tokens": 62,
-   "took_ms": 715.6
+   "rtt_ms": 835.9406000236049,
+   "prompt_tokens": 1154,
+   "completion_tokens": 94,
+   "took_ms": 836.7
   },
   "B13": {
    "prompt_sha": "268821c692030d509b3243f2e2f3e4a3973dcb8daca819ff4f44bcdaf1a06171",
@@ -658,6 +658,118 @@
     "numbers.py": "f447db8466ab96b6b7eea415475911c384c127cdf94727d921fb497f75cba936"
    },
    "records": {}
+  },
+  {
+   "fixed": {
+    "questions.json": "2088410eb13dc618c09ea442d5be59ec558f3697a4671887e0d494d45371c131",
+    "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
+    "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
+    "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
+    "qa.py": "b0c8b4f5fd9546f2e78bb21bacdd25906278f289f6cd407d6b3962f2ce6aa0d8",
+    "grounding.py": "ab4cf570a76612108cae61713d37899488fb171e7247d1b7258fa087e432dac3",
+    "numbers.py": "f447db8466ab96b6b7eea415475911c384c127cdf94727d921fb497f75cba936"
+   },
+   "records": {
+    "B2": {
+     "prompt_sha": "871c3907639cdf3a52fdf8245abd1922573e2fe4fe2bdd8c9a45ab92744e04ed",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"27,000원\",\n    \"evidence\": [\"P3\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"27,000원\",\n    \"evidence\": [4, 5]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 884.3146999715827,
+     "prompt_tokens": 1058,
+     "completion_tokens": 155,
+     "took_ms": 885.4
+    },
+    "B3": {
+     "prompt_sha": "8ee09cc390af4a7bc1df92ab86b244d186333847c24155573ce1698343c1499f",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"12봉지\",\n    \"evidence\": [\"P5\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"12봉지\",\n    \"evidence\": [2]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 765.5952000059187,
+     "prompt_tokens": 1085,
+     "completion_tokens": 154,
+     "took_ms": 766.5
+    },
+    "B4": {
+     "prompt_sha": "9c417d40d3a1876d7a9570b572ed50beb137b28849a8337ef1fb7f3ea8201005",
+     "call_status": "성공",
+     "raw": "{\"effect\":false,\"product\":null,\"broadcast\":{\"answer\":\"아니요, 튀긴 것이 아니라 오븐에 구웠어요.\",\"evidence\":[6]},\"differs\":true}",
+     "rtt_ms": 1020.5553999985568,
+     "prompt_tokens": 1111,
+     "completion_tokens": 199,
+     "took_ms": 1021.6
+    },
+    "B5": {
+     "prompt_sha": "4936ab29de79df24ca3b712c7b2aee39328047209ea50c3308a9090da3a3351d",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"우유는 들어가지 않았어요.\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+     "rtt_ms": 907.7967000193894,
+     "prompt_tokens": 1145,
+     "completion_tokens": 135,
+     "took_ms": 908.7
+    },
+    "B6": {
+     "prompt_sha": "3a821a0ef1646975f3718323527d29ed2c1e5dc09edae72b363bc3b72c7cb76b",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"1봉지에 25g\",\n    \"evidence\": [\"P4\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+     "rtt_ms": 1024.7437999933027,
+     "prompt_tokens": 1145,
+     "completion_tokens": 109,
+     "took_ms": 1025.9
+    },
+    "B7": {
+     "prompt_sha": "46ff6528d8db28ee9e9b06c62c25b8a8314fa48647406362e20bec28a9530d52",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"주문하고 2일 안에 도착합니다.\",\n    \"evidence\": [\"P8\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"오늘 주문하면 모레 도착합니다.\",\n    \"evidence\": [12]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 1017.6436000037938,
+     "prompt_tokens": 1141,
+     "completion_tokens": 179,
+     "took_ms": 1018.4
+    },
+    "B8": {
+     "prompt_sha": "81305abe6a56a4b5b5cc24e8fd33e02f16b919e748cb691d572b0bce71740085",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"뜯은 봉지는 3일 안에 먹어야 돼요.\",\n    \"evidence\": [\"P7\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"뜯은 건 사흘 안에 먹어야 돼요.\",\n    \"evidence\": [14]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 1058.028600004036,
+     "prompt_tokens": 1152,
+     "completion_tokens": 188,
+     "took_ms": 1058.9
+    },
+    "B9": {
+     "prompt_sha": "5ce90d4721086dccdd5fc051ed4a902a4009ed20413e630da997e9c2efb2be57",
+     "call_status": "성공",
+     "raw": "{\"effect\":true,\"product\":null,\"broadcast\":null,\"differs\":false}",
+     "rtt_ms": 678.3445000182837,
+     "prompt_tokens": 1181,
+     "completion_tokens": 44,
+     "took_ms": 679.1
+    },
+    "B10": {
+     "prompt_sha": "9a9fe31177eb4df0d190863fe08ff39b772eac1521c6915cce40a263666ff4ed",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+     "rtt_ms": 620.1439999858849,
+     "prompt_tokens": 1178,
+     "completion_tokens": 56,
+     "took_ms": 621.1
+    },
+    "B11": {
+     "prompt_sha": "0741580386a3f8b1973700c741534487a2a95f13ad03fc2a7799f4f30f3c9993",
+     "call_status": "성공",
+     "raw": "{\"effect\":false,\"product\":null,\"broadcast\":null,\"differs\":false}",
+     "rtt_ms": 708.4909999975935,
+     "prompt_tokens": 1176,
+     "completion_tokens": 68,
+     "took_ms": 709.0
+    },
+    "B12": {
+     "prompt_sha": "2f0968e697a56926f817036fff22890b45eb5a0ba3db0406f53be433d57b5374",
+     "call_status": "성공",
+     "raw": "{\"effect\":false,\"product\":null,\"broadcast\":null,\"differs\":false}",
+     "rtt_ms": 715.0753999594599,
+     "prompt_tokens": 1164,
+     "completion_tokens": 62,
+     "took_ms": 715.6
+    }
+   }
   }
  ]
 }
