@@ -5,110 +5,110 @@
   "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
   "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
   "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
-  "qa.py": "f2de911a2d6c463971e637ddf022b6dc7a9edb6b464b9cf00049b7c394a509b0",
-  "grounding.py": "66929ba1c81106eafc578765f1d7a61def97afb439ed285a58dd5ea69b928b09",
-  "numbers.py": "a5a307e4a44d4693c4ebbb0279845a314b419b26bcbbfc74bbadef52f1961e4f"
+  "qa.py": "b0c8b4f5fd9546f2e78bb21bacdd25906278f289f6cd407d6b3962f2ce6aa0d8",
+  "grounding.py": "ab4cf570a76612108cae61713d37899488fb171e7247d1b7258fa087e432dac3",
+  "numbers.py": "f447db8466ab96b6b7eea415475911c384c127cdf94727d921fb497f75cba936"
  },
  "practice_calls": 61,
  "records": {
   "A1": {
-   "prompt_sha": "4bef5112bd3537bbab6088fefacb479778ac7231a06d0ebdf5c25c095ec91852",
+   "prompt_sha": "5b2d2c3ec5ad0632b2c81c3303ae94717bfed398286965d0102475bba98f2a49",
    "call_status": "성공",
    "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [\"P2\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 899.3154999916442,
+   "rtt_ms": 1657.0912000024691,
    "prompt_tokens": 1157,
-   "completion_tokens": 159,
-   "took_ms": 903.4
+   "completion_tokens": 161,
+   "took_ms": 1665.2
   },
   "A2": {
-   "prompt_sha": "b804c250b5e760746e078531897b4f7b9da0cc8c8266193e8f9b996ad8b54f2c",
+   "prompt_sha": "dcb03c1bac582c7525dc5c81dc18db0248aa1812f672d6804e1a0439adf6c789",
    "call_status": "성공",
    "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [\"P3\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [5]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 702.6669000042602,
+   "rtt_ms": 1123.3333999989554,
    "prompt_tokens": 1180,
-   "completion_tokens": 131,
-   "took_ms": 703.8
+   "completion_tokens": 162,
+   "took_ms": 1126.6
   },
   "A3": {
-   "prompt_sha": "40b5757f17ceb5ed5f8c857891e7a7c6be896a14358c6efc617fe89c9634666c",
+   "prompt_sha": "6873f083c6a98ba30f3d6eeabdd2f5db992dcd849dd3dbade3830d0b2ac62956",
    "call_status": "성공",
    "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"32,000원\",\n    \"evidence\": [\"P1\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"32,000원\",\n    \"evidence\": [3]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 762.1320000034757,
+   "rtt_ms": 911.4541000453755,
    "prompt_tokens": 1207,
-   "completion_tokens": 144,
-   "took_ms": 763.2
+   "completion_tokens": 141,
+   "took_ms": 913.2
   },
   "A4": {
-   "prompt_sha": "57e80f861b8722e33013889bb53c0a368951cbd9d1eef4411d28555a4ee1123b",
+   "prompt_sha": "bce6db4ed2b27349c506d80919de142f502e2dc10ac1504e102db05faf659f86",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"50ml\",\n    \"evidence\": [\"P4\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"60밀리리터\",\n    \"evidence\": [6]\n  },\n  \"differs\": true\n}",
-   "rtt_ms": 772.082399984356,
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"50ml\",\n    \"evidence\": [\"P4\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"60ml\",\n    \"evidence\": [6]\n  },\n  \"differs\": true\n}",
+   "rtt_ms": 782.75269997539,
    "prompt_tokens": 1234,
-   "completion_tokens": 127,
-   "took_ms": 773.1
+   "completion_tokens": 104,
+   "took_ms": 784.1
   },
   "A5": {
-   "prompt_sha": "d20532c618ab5ae051577030f3c96ad9d317a7d5105b3529fc60cfd4e870d56f",
+   "prompt_sha": "ff849e4af5bd2b0efe5d56516454a2f5e4951a24403b81a72313b0a5a565e389",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"향료가 들어 있지 않음\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"향료는 안 넣었어요\",\n    \"evidence\": [8]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 1029.5903999940492,
-   "prompt_tokens": 1228,
-   "completion_tokens": 220,
-   "took_ms": 1030.3
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"향료가 없습니다.\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"향료는 안 넣었어요.\",\n    \"evidence\": [8]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 876.4435999910347,
+   "prompt_tokens": 1225,
+   "completion_tokens": 156,
+   "took_ms": 877.4
   },
   "A6": {
-   "prompt_sha": "c22de109cc2ac0bce4e3ed70174088d3f2ad842326b7174a704b2f6efe374d3d",
+   "prompt_sha": "ae41ced6cc5fb03111e99fa894e2181bff570e343ad182f57f21acee5b142551",
    "call_status": "성공",
    "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"35,000원\",\n    \"evidence\": [10]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 798.3359000063501,
-   "prompt_tokens": 1235,
-   "completion_tokens": 104,
-   "took_ms": 799.6
+   "rtt_ms": 902.1873000310734,
+   "prompt_tokens": 1230,
+   "completion_tokens": 124,
+   "took_ms": 903.8
   },
   "A7": {
-   "prompt_sha": "2bff879610e4ecd8e42c463685b6c0e4ad3b8a51d8c690d90710f1346ead65db",
+   "prompt_sha": "dea4dd2ee6379b141b10fb8120cee44602270f02960def3a1845d9c7d6d7b025",
    "call_status": "성공",
    "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"여행용 파우치가 사은품으로 제공됩니다.\",\n    \"evidence\": [\"P5\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"여행용 파우치를 사은품으로 드립니다.\",\n    \"evidence\": [13]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 940.8006999874488,
-   "prompt_tokens": 1228,
-   "completion_tokens": 212,
-   "took_ms": 941.6
+   "rtt_ms": 1357.5242000515573,
+   "prompt_tokens": 1223,
+   "completion_tokens": 203,
+   "took_ms": 1358.6
   },
   "A8": {
-   "prompt_sha": "910cb26909d425f3189ad95b1447fa928abf5125779a695978b6aa07cca63cbd",
+   "prompt_sha": "606705b1ffa56100a088544656a4ede16cf3a878bb5fea8997b91396e419832d",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"베이지색\",\n    \"evidence\": [14]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 728.8488000049256,
-   "prompt_tokens": 1247,
-   "completion_tokens": 90,
-   "took_ms": 729.8
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"베이지색입니다.\",\n    \"evidence\": [14]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1020.3286000178196,
+   "prompt_tokens": 1245,
+   "completion_tokens": 178,
+   "took_ms": 1021.7
   },
   "A9": {
-   "prompt_sha": "d82e4e52eddcfabfd11fbee334a216076fd95b83bf422c4b635248939d2e6558",
+   "prompt_sha": "5fc2c9c814f7a855f4a89d53f35a259b125f61ae230b5aa7c7e2e1876a577d55",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"받은 날부터 7일 안에 교환 가능합니다.\",\n    \"evidence\": [\"P11\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"받으시고 7일 안에 교환해 주세요.\",\n    \"evidence\": [15]\n  },\n  \"differs\": false\n}",
-   "rtt_ms": 902.8061999706551,
-   "prompt_tokens": 1243,
-   "completion_tokens": 180,
-   "took_ms": 903.7
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"받은 날부터 7일 안에 신청해야 합니다.\",\n    \"evidence\": [\"P11\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"받으시고 7일 안에 해야 합니다.\",\n    \"evidence\": [15]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1059.1532999533229,
+   "prompt_tokens": 1245,
+   "completion_tokens": 211,
+   "took_ms": 1060.3
   },
   "A10": {
-   "prompt_sha": "7a6a2884231b61c4e2903c3099562b58ddeb2e6b9b328c75e9e066ddd3d13fa9",
+   "prompt_sha": "6e04fb35445ad18d81811a9c85c1223a1808c40581888ddae5bfd6103808f2fb",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"앰플을 먼저 바르고 그 다음에 크림을 발라 주세요.\",\n    \"evidence\": [11, 12]\n  },\n  \"differs\": true\n}",
-   "rtt_ms": 1022.0640000188723,
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"먼저 앰플을 바르고, 그 다음에 크림을 바릅니다.\",\n    \"evidence\": [11, 12]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 1314.0341999824159,
    "prompt_tokens": 1273,
-   "completion_tokens": 237,
-   "took_ms": 1023.4
+   "completion_tokens": 216,
+   "took_ms": 1316.5
   },
   "A11": {
-   "prompt_sha": "be34d40a87b2a0a837d786a45d06817c93bffd2bcc0c0d9e35dcbe660231d8de",
+   "prompt_sha": "98c4773f20ab979299951f4e0b431dff5afad028c9fc67d343b1e6f15d7e5fd3",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"오늘 방송은 밤 10시에 끝나요.\",\n    \"evidence\": [16]\n  },\n  \"differs\": true\n}",
-   "rtt_ms": 827.1201999741606,
-   "prompt_tokens": 1264,
-   "completion_tokens": 152,
-   "took_ms": 828.4
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"밤 10시\",\n    \"evidence\": [16]\n  },\n  \"differs\": false\n}",
+   "rtt_ms": 833.6619999608956,
+   "prompt_tokens": 1266,
+   "completion_tokens": 102,
+   "took_ms": 835.2
   },
   "A12": {
    "prompt_sha": "",
@@ -120,31 +120,31 @@
    "took_ms": 0.1
   },
   "A13": {
-   "prompt_sha": "2b4fdc4b7cabe828fc630a8f54c0391dd44669f5cf8db5dc61535b8752113790",
-   "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
-   "rtt_ms": 602.9246000107378,
-   "prompt_tokens": 1271,
-   "completion_tokens": 64,
-   "took_ms": 603.5
-  },
-  "A14": {
-   "prompt_sha": "949e46047f95cc95212ac7c7fa045e4fb28bae1b430dcc6a7cc0c9f89925c764",
+   "prompt_sha": "7b753bdadc5a386bf042c92086855b9cfcc16c749324e26af91402c7fbf5822e",
    "call_status": "성공",
    "raw": "{\"effect\": false, \"product\": null, \"broadcast\": null, \"differs\": false}",
-   "rtt_ms": 612.3128000181168,
-   "prompt_tokens": 1245,
-   "completion_tokens": 53,
-   "took_ms": 612.9
+   "rtt_ms": 983.8933999999426,
+   "prompt_tokens": 1265,
+   "completion_tokens": 59,
+   "took_ms": 984.5
+  },
+  "A14": {
+   "prompt_sha": "7d046944dcdab8198e07d3e4ac5670a1683e6d21473c076289aa833f2b4cc55b",
+   "call_status": "성공",
+   "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 1063.1183999939822,
+   "prompt_tokens": 1241,
+   "completion_tokens": 122,
+   "took_ms": 1063.9
   },
   "A15": {
-   "prompt_sha": "2b4cb687dec2558e01569dd57e8794fe562869628dd442fd3d004392f3d508e5",
+   "prompt_sha": "9b7684717d4be92d2fe42b33fa12df1f10696330242a223d74ef728a1005054f",
    "call_status": "성공",
-   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"배송비는 3,000원입니다.\",\n    \"evidence\": [\"P9\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
-   "rtt_ms": 920.1739999698475,
-   "prompt_tokens": 1224,
-   "completion_tokens": 120,
-   "took_ms": 921.5
+   "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"3,000원\",\n    \"evidence\": [\"P9\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+   "rtt_ms": 778.580000041984,
+   "prompt_tokens": 1218,
+   "completion_tokens": 118,
+   "took_ms": 780.2
   },
   "B1": {
    "prompt_sha": "02a1ede430e77726e446efc8a7e4633e4fa151f4ac20b350b0a754a6d9002c03",
@@ -506,5 +506,158 @@
    "completion_tokens": 104,
    "took_ms": 847.2
   }
- }
+ },
+ "rounds": [
+  {
+   "fixed": {
+    "questions.json": "2088410eb13dc618c09ea442d5be59ec558f3697a4671887e0d494d45371c131",
+    "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
+    "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
+    "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
+    "qa.py": "f2de911a2d6c463971e637ddf022b6dc7a9edb6b464b9cf00049b7c394a509b0",
+    "grounding.py": "66929ba1c81106eafc578765f1d7a61def97afb439ed285a58dd5ea69b928b09",
+    "numbers.py": "a5a307e4a44d4693c4ebbb0279845a314b419b26bcbbfc74bbadef52f1961e4f"
+   },
+   "records": {
+    "A1": {
+     "prompt_sha": "4bef5112bd3537bbab6088fefacb479778ac7231a06d0ebdf5c25c095ec91852",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [\"P2\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"24,000원\",\n    \"evidence\": [4]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 899.3154999916442,
+     "prompt_tokens": 1157,
+     "completion_tokens": 159,
+     "took_ms": 903.4
+    },
+    "A2": {
+     "prompt_sha": "b804c250b5e760746e078531897b4f7b9da0cc8c8266193e8f9b996ad8b54f2c",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [\"P3\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"45,000원\",\n    \"evidence\": [5]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 702.6669000042602,
+     "prompt_tokens": 1180,
+     "completion_tokens": 131,
+     "took_ms": 703.8
+    },
+    "A3": {
+     "prompt_sha": "40b5757f17ceb5ed5f8c857891e7a7c6be896a14358c6efc617fe89c9634666c",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"32,000원\",\n    \"evidence\": [\"P1\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"32,000원\",\n    \"evidence\": [3]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 762.1320000034757,
+     "prompt_tokens": 1207,
+     "completion_tokens": 144,
+     "took_ms": 763.2
+    },
+    "A4": {
+     "prompt_sha": "57e80f861b8722e33013889bb53c0a368951cbd9d1eef4411d28555a4ee1123b",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"50ml\",\n    \"evidence\": [\"P4\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"60밀리리터\",\n    \"evidence\": [6]\n  },\n  \"differs\": true\n}",
+     "rtt_ms": 772.082399984356,
+     "prompt_tokens": 1234,
+     "completion_tokens": 127,
+     "took_ms": 773.1
+    },
+    "A5": {
+     "prompt_sha": "d20532c618ab5ae051577030f3c96ad9d317a7d5105b3529fc60cfd4e870d56f",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"향료가 들어 있지 않음\",\n    \"evidence\": [\"P6\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"향료는 안 넣었어요\",\n    \"evidence\": [8]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 1029.5903999940492,
+     "prompt_tokens": 1228,
+     "completion_tokens": 220,
+     "took_ms": 1030.3
+    },
+    "A6": {
+     "prompt_sha": "c22de109cc2ac0bce4e3ed70174088d3f2ad842326b7174a704b2f6efe374d3d",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"35,000원\",\n    \"evidence\": [10]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 798.3359000063501,
+     "prompt_tokens": 1235,
+     "completion_tokens": 104,
+     "took_ms": 799.6
+    },
+    "A7": {
+     "prompt_sha": "2bff879610e4ecd8e42c463685b6c0e4ad3b8a51d8c690d90710f1346ead65db",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"여행용 파우치가 사은품으로 제공됩니다.\",\n    \"evidence\": [\"P5\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"여행용 파우치를 사은품으로 드립니다.\",\n    \"evidence\": [13]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 940.8006999874488,
+     "prompt_tokens": 1228,
+     "completion_tokens": 212,
+     "took_ms": 941.6
+    },
+    "A8": {
+     "prompt_sha": "910cb26909d425f3189ad95b1447fa928abf5125779a695978b6aa07cca63cbd",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"베이지색\",\n    \"evidence\": [14]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 728.8488000049256,
+     "prompt_tokens": 1247,
+     "completion_tokens": 90,
+     "took_ms": 729.8
+    },
+    "A9": {
+     "prompt_sha": "d82e4e52eddcfabfd11fbee334a216076fd95b83bf422c4b635248939d2e6558",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"받은 날부터 7일 안에 교환 가능합니다.\",\n    \"evidence\": [\"P11\"]\n  },\n  \"broadcast\": {\n    \"answer\": \"받으시고 7일 안에 교환해 주세요.\",\n    \"evidence\": [15]\n  },\n  \"differs\": false\n}",
+     "rtt_ms": 902.8061999706551,
+     "prompt_tokens": 1243,
+     "completion_tokens": 180,
+     "took_ms": 903.7
+    },
+    "A10": {
+     "prompt_sha": "7a6a2884231b61c4e2903c3099562b58ddeb2e6b9b328c75e9e066ddd3d13fa9",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"앰플을 먼저 바르고 그 다음에 크림을 발라 주세요.\",\n    \"evidence\": [11, 12]\n  },\n  \"differs\": true\n}",
+     "rtt_ms": 1022.0640000188723,
+     "prompt_tokens": 1273,
+     "completion_tokens": 237,
+     "took_ms": 1023.4
+    },
+    "A11": {
+     "prompt_sha": "be34d40a87b2a0a837d786a45d06817c93bffd2bcc0c0d9e35dcbe660231d8de",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": {\n    \"answer\": \"오늘 방송은 밤 10시에 끝나요.\",\n    \"evidence\": [16]\n  },\n  \"differs\": true\n}",
+     "rtt_ms": 827.1201999741606,
+     "prompt_tokens": 1264,
+     "completion_tokens": 152,
+     "took_ms": 828.4
+    },
+    "A13": {
+     "prompt_sha": "2b4fdc4b7cabe828fc630a8f54c0391dd44669f5cf8db5dc61535b8752113790",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": null,\n  \"broadcast\": null,\n  \"differs\": false\n}",
+     "rtt_ms": 602.9246000107378,
+     "prompt_tokens": 1271,
+     "completion_tokens": 64,
+     "took_ms": 603.5
+    },
+    "A14": {
+     "prompt_sha": "949e46047f95cc95212ac7c7fa045e4fb28bae1b430dcc6a7cc0c9f89925c764",
+     "call_status": "성공",
+     "raw": "{\"effect\": false, \"product\": null, \"broadcast\": null, \"differs\": false}",
+     "rtt_ms": 612.3128000181168,
+     "prompt_tokens": 1245,
+     "completion_tokens": 53,
+     "took_ms": 612.9
+    },
+    "A15": {
+     "prompt_sha": "2b4cb687dec2558e01569dd57e8794fe562869628dd442fd3d004392f3d508e5",
+     "call_status": "성공",
+     "raw": "{\n  \"effect\": false,\n  \"product\": {\n    \"answer\": \"배송비는 3,000원입니다.\",\n    \"evidence\": [\"P9\"]\n  },\n  \"broadcast\": null,\n  \"differs\": false\n}",
+     "rtt_ms": 920.1739999698475,
+     "prompt_tokens": 1224,
+     "completion_tokens": 120,
+     "took_ms": 921.5
+    }
+   }
+  },
+  {
+   "fixed": {
+    "questions.json": "2088410eb13dc618c09ea442d5be59ec558f3697a4671887e0d494d45371c131",
+    "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
+    "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
+    "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
+    "qa.py": "b0c8b4f5fd9546f2e78bb21bacdd25906278f289f6cd407d6b3962f2ce6aa0d8",
+    "grounding.py": "c71239f2301ca68d16a775d154b8db6e1c3b93d1291580a3967c882996c82afe",
+    "numbers.py": "f447db8466ab96b6b7eea415475911c384c127cdf94727d921fb497f75cba936"
+   },
+   "records": {}
+  }
+ ]
 }

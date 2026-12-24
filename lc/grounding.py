@@ -37,30 +37,33 @@ NOT_SUBJECT = re.compile(r".*(?:에|께|게|서|시|하|되|있|없|으|까지|�
 
 
 # 상품의 전체 이름을 불러도 다른 상품인 말: '타사 보습 크림', '어린이 보습 크림'
-OTHER_KIND = re.compile(r"(?:타사|다른|딴|경쟁|시중|일반|보통|예전|기존|구형|옛날|어린이|유아|아기|아이|베이비|키즈|남성|여성|임산부|강아지|고양이|반려)\S*\s?(?:\S+\s)?$")
+OTHER_KIND = re.compile(r"(?:타사|다른|딴|경쟁|시중|일반|보통|예전|기존|구형|옛날|어린이|유아|아기|아이|베이비|키즈|남성|여성|남자|여자|미니|\S+맛|임산부|강아지|고양이|반려)\S*\s?(?:\S+\s)?$")
 
 # 질문이 무엇의 값을 묻는지 찾는 데 쓰는 말들. 아래에 걸리지 않고 남은 말을 상품의 이름으로 본다
 VALUE = re.compile(r"얼[마만].*|가격.*|값.*|금액.*|비용.*|단가.*|몇.*|용량.*|정가.*|정상가.*|판매가.*|할인.*|세일.*|특가.*|무게.*|크기.*|개수.*|총량.*")
 TAILS = re.compile(r"(이요|은요|는요|도요|만요|은|는|이|가|도|만|을|를|의)$")
 WITH = re.compile(r"(.{2,}?)(?:이랑|랑|하고|와|과|이나|나)$")
-AT = re.compile(r".+(?:에서|에게|한테|께서|으로|로|에|까지|부터|보다|처럼|마다|대로)(?:는|은|도|만)?")
+AT = re.compile(r".+(?:에서|에게|한테|께서|으로|(?<!난)로|에|까지|부터|보다|처럼|마다|대로)(?:는|은|도|만)?")
 USING = re.compile(r"먹|드[시셔실세]|마[시셔]|바[르를]|발라|[쓰써쓸]|뿌[리려]|넣|타[요서면]|섭취|복용|사용")  # 얼마나 쓰는지 묻는 말. 앞의 말은 사람이나 때일 때가 많다
-CUT = re.compile(r".*(?:[어아여해돼왔했]요|예요|에요|세요|네요|니다|데요?|[어아여해와워]서|니까|지만|[았었했]는데|는데)")  # 여기서 말이 끊긴다
-DOING = re.compile(r".*(?<!라)(?<!냉)(?<!쫄)(?<!장)(?<!빔)(?<!소)(?<!당)(?<!생)(?<!건)(?<!중)(?<!밀)(?<!음)(?<!탕)(?<!컵)면"  # '사면', '담으면'. '라면'은 이름이다
+CUT = re.compile(r"(?!담요|요요|.*(?:이|은|는|도|만)요$).+요|.*(?:[죠까데]|니다|네|래|냐|(?<!소시)지만|니까|[어아여해와워라]서|[았었했]고|(?:싸|좋|많|크|예쁘|괜찮|있|없|한|된|[았었였했쳤])다)")  # 여기서 말이 끊긴다
+GOING_ON = re.compile(r".*(?:데|서|니까|지만|고)")  # 끊기지만 이어지는 말: '수건은 할인해서 얼마예요?'
+SELLING = re.compile(r"(?:있|팔|파[시나는]|나오|나와|보여(?!요)|줘|주[시나]|살|사[고려]).*")  # '텀블러도 팔아요? 얼마예요?'
+THINGS = frozenset("꿀 김 떡 빗 빵 잼 술 컵 솔 쌀 죽 껌 귤 콩 묵 옷 칼 붓 펜 책 엿 잣 깨 솥 끈 쑥 국 밥 회 배 차 초 공 약 젓".split())  # 한 글자 이름. 나머지 한 글자는 '헉', '쌤' 같은 말로 본다
+DOING = re.compile(r".*(?<!라)(?<!냉)(?<!쫄)(?<!장)(?<!빔)(?<!소)(?<!당)(?<!생)(?<!건)(?<!중)(?<!밀)(?<!음)(?<!탕)(?<!컵)(?<!스타)면"  # '사면', '담으면'. '라면'은 이름이다
                    r"|.*(?:[는은한인던운건]데요?|(?:어|아|해|써|사|면|려|워|와|쳐)서|니까|(?:하|되|있|없|같|좋|많|겠|았|었|였|싸|주|보|오|가|받|먹)지만|거나|다가|도록|려고|는지|을지)"
                    r"|.*(?:나요|까요|어요|아요|해요|돼요|예요|에요|세요|네요|습니다|죠|줘요|봐요)"
                    r"|.*(?:하|되|있|없|같|많|좋|작|높|낮|쓰|파|사|받|먹|넣|담|남|주|오|보|마시|드시|하시|계시|사시|쓰시|으시|르|들)(?:는|은|던|고)|.*(?:이렇|그렇|저렇|어떻|싸|크|작|적|많|늦|빠르|쉽|좋|하|되)게|.{2,}[히]"
                    r"|큰|싼|비싼|판|산|쓴|준|온|한|된|할|살|볼|쓸|낼|드릴|.+(?:한|된|던|려준|여준|해준|보신|하신|주신|파신)")
-KIND = re.compile(r".+(?:당|용|량|율|률|별|님|생|성분|피부)|.{2,}상|.*[건지복중민감]성|.+(?:엔|에선)|.+(?:몰|세일|색|쪽)|.*번째|풀세트"
-                  r"|(?:현금|카드|도매|소매|공급|시중|인터넷|온라인|매장|회원|직원|앱|기준|체험|런칭|시작|권장|적용|혜택|구매|결제)가|.*(?:나온|적힌|써진|쓰인|찍힌|붙은|올라온|계신|적인)|.+할|.*(?:하|받)기|.*[아어해사여]도|.*(?:라고|을까|살까|될까|이라)|.+[해봐]")  # '박스당', '휴대용', '적정량', '초등학생', '건성'
-BESIDE = re.compile(r"(?:거|것|건|게|걸|선물)(?:로|용|은|는|이|가|도|만)?|[전후]에?는?|구매.*|친구.*|녀석.*|아이.*")  # 앞에 붙은 말은 꾸미는 말이다: '빨간 거', '생일 선물로', '추석 전에'
+KIND = re.compile(r".+(?:당|용|량|율|률|별|님|생|성분|피부)|.{2,}상|.*[건지복중민감]성|.+(?:엔|에선)|.+(?:몰|세일|색|쪽)|.*번째|풀세트|.*(?:특가|파격가|시세)|호가|견적|.+[달분]"
+                  r"|(?:현금|카드|도매|소매|공급|시중|인터넷|온라인|매장|회원|직원|앱|기준|체험|런칭|시작|권장|적용|혜택|구매|결제)가|.*(?:나온|적힌|써진|쓰인|찍힌|붙은|올라온|계신|적인)|.+할|.*(?:하|받)기|.*[아어해사여봐]도|.+야|.*(?:라고|을까|살까|될까|이라)|.+[해봐]")  # '박스당', '휴대용', '적정량', '초등학생', '건성'
+BESIDE = re.compile(r"(?:거|것|건|게|걸|선물)(?:로|용|은|는|이|가|도|만)?|[전후]에?는?|구매.*|친구.*|녀석.*|아이.*|할인(?!가).*|사이즈.*|구성.*|옵션.*|행사.*|이벤트.*|특집.*|특가.*|기획.*|시세.*|단위.*|금액.*|세일.*")  # 앞에 붙은 말은 꾸미는 말이다: '빨간 거', '생일 선물로', '추석 전에'
 SUFFIX = re.compile(r"(?<=[가-힣A-Za-z]{2})(?:선물세트|세트|묶음|가격|값|한정판|단품|본품|리필|대용량)$")
 PLAIN = frozenset("""
 이 그 저 요 이거 그거 저거 요거 이것 그것 저것 이건 그건 저건 요건 이게 그게 저게 여기 거기 저기 거 것 건 게 걸 뭐 뭘 무엇 무슨 어디 언제 어느 어떤 어떻게 왜 누구 얘 쟤 걔
-그럼 그러면 그래서 근데 그런데 그리고 그래도 혹시 진짜 정말 대체 도대체 대략 대충 보통 원래 총 전부 모두 다 합쳐 합계 각각 각 따로 같이 함께 아직 벌써 다시 또 더 덜 좀 조금 많이 제일 가장 최대 최소 최저 최고 딱 약 거의 바로 먼저 빨리 계속 꼭 막 참 아 어 음 네 예 자 저기요 안녕 안녕하세요 와 우와 헐 대박 어머 오 잠깐 잠시 결론 소리 자막 채팅 말 말씀 일일 자기 운동 환자 따라 데 데서 타 딴 당뇨 체중
+그럼 그러면 그래서 근데 그런데 그리고 그래도 혹시 진짜 정말 대체 도대체 대략 대충 보통 원래 총 총합 합산 청구 전부 모두 다 합쳐 합계 각각 각 따로 같이 함께 아직 벌써 다시 또 더 덜 좀 조금 많이 제일 가장 최대 최소 최저 최고 딱 약 거의 바로 먼저 빨리 계속 꼭 막 참 아 어 음 네 예 자 저기요 안녕 안녕하세요 와 우와 헐 대박 어머 오 잠깐 잠시 결론 소리 자막 채팅 말 말씀 일일 자기 운동 환자 따라 데 데서 타 딴 당뇨 체중
 제발 아니 아니면 암튼 아무튼 어쨌든 실례지만 죄송 첫 다른 부담금 예산 한국 외국
 상단 하단 제목 댓글 공지 테이블 인기 베스트 메인 대표 본 해당 위 아래 옆 중간 단독 더블 트리플 이월 정상 깜짝 마감 타임 오픈 순수 고정 반만 A B C a b c
-저도 나도 연말 연초 목소리 수 알림 조건 앱 몽땅 보니 살래 할래 사고 재구매 정기 체험팩 입금 송금 계좌 요새 올해 작년 내년 녀석 친구들 섬
+저도 나도 연말 연초 기념 물량 공동구매 공구 총금액 변동 대비 스페셜 봄맞이 단골 파격 특집 켤레 막판 현지 라방 명품관 면세 달 해 주 반반 섞 중복 가성비 네고 에누리 흥정 딜 핫딜 목소리 수 알림 조건 앱 몽땅 보니 살래 할래 사고 재구매 정기 체험팩 입금 송금 계좌 요새 올해 작년 내년 녀석 친구들 섬
 기본 기존 신규 정식 공식 권장 추천 준비 대량 소량 단체 개별 일반 특별 전용 최신 전체 최소한 예상 실제 실 순 차액 총액 잔액 영수증 상품권 기프티콘 VIP vip 등급
 대신 말고 빼고 포함 제외 혼자 둘이 셋이 못 잘 한번 한꺼번에 이제 방금 곧 자주 가끔 일찍 서로 치 분 달분 달치 개월분 개월치 회분 선착순 역시 일단 결국 직접 추가 별도 이상 이하 정도 만큼 셈 점 데다 줄 채 탓 덕분 때문 경우 쪽
 오늘 지금 내일 어제 모레 이번 다음 지난 지난번 이번주 다음주 아까 방금 현재 당일 평소 처음 나중 마지막 요즘 매일 하루 아침 점심 저녁 밤 낮 오전 오후 주말 평일 명절 때 동안 전 후 뒤 앞 안 밖 중 시간 날짜 기간
@@ -107,7 +110,7 @@ class Items:
         if not name:
             return OWN
         if word == self.full and (front[-1] == " " or name[1] in ("고", "신", "새")):  # 전체 이름을 불렀으면 앞에 어떤 말이 붙어도 이 상품이다
-            return name[1] + word if OTHER_KIND.search(front) else OWN
+            return name[1] + word if OTHER_KIND.search(front) or len(name[1]) == 1 and name[1] != "새" and name[1] not in PLAIN and not NOT_NAME.fullmatch(name[1]) else OWN
         if NOT_NAME.fullmatch(name[1]) or name[1] + word in self.own:
             return OWN
         return name[1] + word
@@ -119,28 +122,28 @@ class Items:
             end = re.compile("[가-힣]*").match(question, n.end).end()  # '한 박스에'의 '에'도 뺀다
             text[n.start:end] = " " * (end - n.start)
         known, words = self.spans(question), [(m.start(), m.end(), m[0]) for m in re.finditer("[가-힣A-Za-z]+", "".join(text))]
-        value = next((i for i, w in enumerate(words) if VALUE.fullmatch(w[2])), None)
-        found, beside, open_ = [], [], True  # open_: 값을 묻는 말과 이어져 있는가
+        value = next((i for i in reversed(range(len(words))) if VALUE.fullmatch(words[i][2])), None)
         using = value is not None and USING.search(question) and not re.search("얼마(?!나)|가격|값|금액", question)
-        order = [*reversed(range(value)), *range(value, len(words))] if value is not None else [*reversed(range(len(words)))]
-        for i in order:
+        found, beside, open_, same = [], [], True, True  # open_: 값을 묻는 말과 이어져 있는가, same: 한 문장인가
+        for i in [*reversed(range(len(words) if value is None else value)), *range(len(words) if value is None else value, len(words))]:
             start, end, word = words[i]
-            after = value is not None and i >= value
+            after, last = value is not None and i >= value, i == len(words) - 1
+            follow = words[i + 1][2] if not last else ""
+            stop = not after and not last and re.search("[.?!~]", question[end:words[i + 1][0]])
+            if stop or not after and not (last and value is None) and CUT.fullmatch(word):
+                open_, same = False, same and not stop and bool(GOING_ON.fullmatch(word))
             item = next((name for a, b, name in known if a < end and start < b), "")
-            if not item and i + 1 < len(words) and BESIDE.fullmatch(words[i + 1][2]) and not re.search("[은는]$", word):
-                continue
-            joined = WITH.fullmatch(word)
             noun, tail = _noun(word)
-            if item or noun and not using and not _plain(noun, word):
-                name = item or noun
-                if joined and not item and _plain(joined[1], joined[1]):
-                    continue
-                if joined:
-                    beside.append(item or joined[1])
-                elif tail[:1] in tuple("은는도") or not after and not found and open_ and (value is not None or tail or i == len(words) - 1 and not re.search("[아어여해돼싸커려와워봐줘써켜나까죠지네]요?$", word)):
-                    found.append(name)
-            elif word not in PLAIN and (CUT.fullmatch(word) or AT.fullmatch(word)) and not _plain(AT_TAIL.sub("", word), ""):  # '소리가 안 들려요 얼마예요?', '아이 간식으로 얼마예요?'
-                open_ = False
+            topic = tail[:1] in tuple("은는") or tail == "도"
+            if not item and (using or not noun or _plain(noun, word) or CUT.fullmatch(word) and (not last or value is not None or re.search("[아어여해돼싸커려와워봐줘써켜나까죠지네]요$", word)) or not topic and BESIDE.fullmatch(follow)):
+                if open_ and not after and word not in PLAIN and AT.fullmatch(word) and not _plain(AT_TAIL.sub("", word), ""):  # '아이 간식으로 얼마예요?'
+                    open_ = False
+            elif WITH.fullmatch(word):
+                beside += [item or WITH.fullmatch(word)[1]] if open_ and (item or not _plain(WITH.fullmatch(word)[1], "")) else []
+            elif topic and same or not after and not stop and SELLING.fullmatch(follow) or not after and not found and open_ and (value is not None or tail or last):
+                found.append(item or noun)
+        if found and re.search("중에", question):  # '크림이랑 치약 중에 치약은 얼마예요?'
+            beside = []
         if beside and (not found or OWN in beside):
             found += beside if found else [*beside, OWN]
         return list(dict.fromkeys(found))
@@ -160,14 +163,14 @@ def _noun(word):
     """(이름으로 볼 말, 붙은 조사). '포도', '오이'처럼 떼면 한 글자만 남는 것은 떼지 않는다('은', '는'은 뗀다)."""
     m = TAILS.search(word)
     noun, tail = (word[:m.start()], m[1]) if m and (m.start() > 1 or m[1][0] in "은는" and m.start() or len(m[1]) == 2 and m.start()) else (word, "")
-    if not tail and re.fullmatch("[가-힣A-Za-z]+요", word) and not DOING.fullmatch(word):
+    if not tail and word != "담요" and re.fullmatch("[가-힣A-Za-z]+요", word) and not DOING.fullmatch(word):
         noun = word[:-1]
     return SUFFIX.sub("", noun), tail
 
 
 def _plain(noun, word):
     """상품의 이름이 아닌 말인가."""
-    return noun in PLAIN or word in PLAIN or bool(VALUE.fullmatch(noun) or DOING.fullmatch(word) or DOING.fullmatch(noun) or KIND.fullmatch(noun) or AT.fullmatch(word) or TAILS.fullmatch(word))
+    return noun in PLAIN or word in PLAIN or len(noun) == 1 and noun not in THINGS or bool(VALUE.fullmatch(noun) or DOING.fullmatch(word) or DOING.fullmatch(noun) or KIND.fullmatch(noun) or AT.fullmatch(word) or TAILS.fullmatch(word))
 
 
 def subject(text):
