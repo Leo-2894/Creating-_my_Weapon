@@ -99,7 +99,7 @@ class Qa:
         self.s, self.criteria, self.client, self.model = session, criteria, client or MockQaClient(), model
         self.max_questions, self.rows, self.lock = max_questions, [], threading.Lock()
         self.info = info or goods(session.about["product"])
-        self.items = grounding.Items(self.info["words"], self.info["others"])
+        self.items = grounding.Items(self.info["words"], self.info["others"], next((n.unit for k, _ in self.info["facts"] if "판매가" in k for n in read(k) if n.same == 1), ""))
 
     def _sources(self, lines):
         """번호 → Line. 방송의 줄에는 바로 앞줄과, 앞에서 마지막으로 말한 상품을 함께 둔다."""

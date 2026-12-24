@@ -23,6 +23,8 @@ GIFT, RETURN, LEAVE, ARRIVE, SHIPPING, KEEP = "덤", "교환", "출발", "도착
 TOPICS = [(GIFT, "샘플|증정|사은품|파우치|여행용|미니|리필|덤으로"), (RETURN, "교환|반품|환불"), (LEAVE, "출발|발송|나갑|나가요"), (ARRIVE, "도착|받아 ?보|받으실"), (SHIPPING, "배송|택배"),
           (KEEP, "기한|개봉|뜯|보관|상온|냉장")]
 EACH = re.compile(rf"(?:{'|'.join((*PACK, *PIECE, '하나', 'ml', 'g'))})\s?당(?![가-힣])")
+INNER = ("봉지", "봉", "포", "캡슐", "정", "알", "매", "장", "스틱", "개입", "입", "구")  # 한 박스 안에 든 것을 세는 단위
+MORE = re.compile(r"\d\s?\+\s?\d|플러스|(?:하나|(?:한|두|\d)\s?[가-힣]{1,2})\s?더\s?(?:드|해|얹|챙|주|줘|증|보내)")  # '1+1', '한 박스 더 드려요'
 GOODS = ("원", "ml", "g", *PACK, *PIECE)  # 어느 상품의 것인지 따지는 단위
 COMMON = (SHIP, OVER, SHIPPING, LEAVE, ARRIVE, RETURN)  # 상품 하나의 것이 아닌 수. 앞에서 말한 상품을 잇지 않는다
 
@@ -69,7 +71,7 @@ PLAIN = frozenset("""
 오늘 지금 내일 어제 모레 이번 다음 지난 지난번 이번주 다음주 아까 방금 현재 당일 평소 처음 나중 마지막 요즘 매일 하루 아침 점심 저녁 밤 낮 오전 오후 주말 평일 명절 때 동안 전 후 뒤 앞 안 밖 중 시간 날짜 기간
 나 저희 제 내 제가 우리 여러분 사람 어른 성인 아이 아기 애기 애 애들 아이들 어린이 청소년 임산부 임신부 산모 엄마 아빠 어머니 아버지 어머님 아버님 부모님 할머니 할아버지 남편 아내 와이프 신랑 아들 딸 자녀 가족 친구 학생 노인 어르신 남자 여자 남성 여성 언니 오빠 누나 형 동생 이모 고객 고객님 회원 손님 직원 사장님 선생님 호스트 호스트님 쇼호스트 진행자 시청자 본인 강아지 고양이
 얼굴 몸 피부 머리 두피 모발 머리카락 눈 눈가 손 발 목 입 입술 볼 이마 속 위 장 팔 다리 전신
-제품 상품 물건 물품 본품 정품 신상 신상품 신제품 기획 기획전 단품 낱개 개당 하나 둘 셋 넷 여러 단일 리필 미니 대용량 소용량 대형 소형 사이즈 옵션 종류 타입 버전 모델 색 색상 색깔 향 맛 모양 디자인 재질 소재 영양제 건강식품 건강기능식품 건기식 화장품 식품 간식 먹거리 음료 선물 선물용 선물세트 세트 묶음 구성 구성품 내용물 본체 통 병 팩 포 봉 봉지 박스 상자 캡슐 알 정 장 매 개 입 캔 튜브 스틱 용기 뚜껑 포장 겉포장 포장지 샘플 증정품 증정 사은품 덤 파우치 여행용
+제품 상품 물건 물품 본품 정품 신상 신상품 신제품 기획 기획전 단품 낱개 개당 하나 둘 셋 넷 여러 단일 리필 미니 대용량 소용량 대형 소형 사이즈 옵션 종류 타입 버전 모델 색 색상 색깔 향 맛 모양 디자인 재질 소재 영양제 건강식품 건강기능식품 건기식 화장품 식품 간식 먹거리 음료 선물 선물용 선물세트 세트 묶음 구성 구성품 내용물 본체 금주 매주 전주 본사 초보 시작 제작 식사 교사 의사 간호사 약사 강사 통 병 팩 포 봉 봉지 박스 상자 캡슐 알 정 장 매 개 입 캔 튜브 스틱 용기 뚜껑 포장 겉포장 포장지 샘플 증정품 증정 사은품 덤 파우치 여행용
 가격 가격대 값 금액 비용 요금 정가 정상가 원가 판매가 할인가 특가 행사가 방송가 세일가 소비자가 출시가 단가 할인 할인율 세일 행사 이벤트 혜택 쿠폰 적립 적립금 포인트 마일리지 카드 현금 할부 무이자 결제 결제액 결제금액 계산 구매 구입 주문 예약 재고 수량 개수 한정 한정수량 매진 품절 방송 라이브 채널 홈쇼핑 백화점 인터넷 온라인 오프라인 매장 마트 시중 회원가 멤버십 정기배송 정기구독 구독 최저가 최종 최종가 실구매가 차이 반품비 교환비 포장비 설치비 추가금 부가세 세금 관세 수수료
 배송 배송비 배송료 택배 택배비 무료배송 무료 유료 배달 퀵 도서산간 제주 제주도 해외 지방 서울 출발 도착 발송 교환 반품 환불 취소 보증 보증금 기한 유통기한 소비기한 사용기한 제조일 제조일자 보관 보관법 냉장 냉동 상온 실온
 성분 함량 원료 원산지 용량 중량 무게 크기 두께 길이 높이 너비 부피 양 총량 내용량 권장량 섭취량 사용량 복용량 용법 사용 사용법 복용 복용법 섭취 섭취법 먹는법 바르는법 방법 효과 효능 기능 기능성 인증 특허 부작용 주의 주의점 주의사항 칼로리 열량 영양 영양성분 물 제형 질감 농도 두께감 단계 순서 횟수 번 회 원 돈 문의 질문 정보 설명 안내 링크 장바구니 화면 사진 영상 후기 리뷰 평점 이름 브랜드 회사 업체 제조사 국산 수입 수입산 국내산 새것 중고 나머지 전체 절반 반 외 등 중에 별
@@ -88,9 +90,9 @@ class Line(NamedTuple):
 class Items:
     """상품을 부르는 말 찾기. own: 지금 파는 상품의 말, others: 시험용 상품 전체의 말. 엔진의 상품 종류 단어도 함께 쓴다."""
 
-    def __init__(self, own=(), others=(), asked=()):
-        """own의 첫 말은 상품의 전체 이름이다. asked: 질문이 말한, 목록에 없는 상품."""
-        self.args, self.asked = (own, others), tuple(asked)
+    def __init__(self, own=(), others=(), unit="", asked=()):
+        """own의 첫 말은 상품의 전체 이름이다. unit: 이 상품을 파는 단위('박스'). asked: 질문이 말한, 목록에 없는 상품."""
+        self.args, self.unit, self.asked = (own, others, unit), unit, tuple(asked)
         squeeze = lambda w: "".join(w.split())
         self.words = {squeeze(w): w for w in (*CHECK["items"], *others, *own, *asked)}
         self.own, self.full = {squeeze(w) for w in own}, squeeze(own[0]) if own else ""
@@ -135,7 +137,8 @@ class Items:
             item = next((name for a, b, name in known if a < end and start < b), "")
             noun, tail = _noun(word)
             topic = tail[:1] in tuple("은는") or tail == "도"
-            if not item and (using or not noun or _plain(noun, word) or CUT.fullmatch(word) and (not last or value is not None or re.search("[아어여해돼싸커려와워봐줘써켜나까죠지네]요$", word)) or not topic and BESIDE.fullmatch(follow)):
+            named = tail in ("은", "는") and noun[-1:] != "들" and follow.startswith("얼마") and question[end:words[i + 1][0]].isspace()  # '맥주는 얼마'의 '주는'은 동사가 아니다
+            if not item and (using or not noun or _plain(noun, noun if named else word) or CUT.fullmatch(word) and (not last or value is not None or re.search("[아어여해돼싸커려와워봐줘써켜나까죠지네]요$", word)) or not topic and BESIDE.fullmatch(follow)):
                 if open_ and not after and word not in PLAIN and AT.fullmatch(word) and not _plain(AT_TAIL.sub("", word), ""):  # '아이 간식으로 얼마예요?'
                     open_ = False
             elif WITH.fullmatch(word):
@@ -186,6 +189,7 @@ class Seen(NamedTuple):
     kind: str  # 금액의 뜻이나 다른 수의 주제. 모르면 ''
     packs: frozenset  # 함께 말한 개수('두 개에 45,000원'). 말하지 않았으면 비어 있다
     outer: frozenset  # packs 가운데 사고파는 단위
+    inside: frozenset  # packs 가운데 한 박스 안에 든 양('1박스, 30포'의 30). 한 개의 값이다. {1}은 1+1, 한 세트, 한 포처럼 한 개의 값인지 모르는 것
     each: bool  # '개당'
     item: str
 
@@ -195,11 +199,20 @@ def _last(pairs, text):
     return max(hits)[2] if hits else ""
 
 
-def _bundle(text):
+def _bundle(text, unit=""):
+    """(함께 말한 개수, 그 가운데 사고파는 단위, 그 가운데 한 개 안에 든 양). unit: 이 상품을 파는 단위."""
     nums = [n for n in read(text) if n.unit in (*PACK, *PIECE) and n.same == n.same]
     if not nums and re.search("세트|묶음|묶어", text):
-        return frozenset({"세트"}), frozenset({"세트"})
-    return frozenset(n.same for n in nums), frozenset(n.same for n in nums if n.unit in PACK)
+        return frozenset({"세트"}), frozenset({"세트"}), frozenset()
+    inner = [n for n in nums if n.unit in INNER and n.unit != unit]
+    whole = [n for n in nums if n not in inner]
+    if not whole:
+        inside = {1} & {n.same for n in inner}
+    elif len(whole) == 1 and whole[0].same == 1 and whole[0].unit in PACK and (whole[0].unit == unit or not re.search("세트|묶음|묶어", text)):
+        inside = {n.same for n in inner}
+    else:
+        inside = {1}
+    return frozenset(n.same for n in nums), frozenset(n.same for n in nums if n.unit in PACK), frozenset(inside)
 
 
 def _next_item(text, items):
@@ -228,14 +241,16 @@ def seen(text, items, before="", item=""):
         head = here
         if left is None and before:
             head = before[max((x.end for x in read(before) if money(x) or not won), default=0):] + " " + here
-        packs = outer = frozenset()
+        packs = outer = inside = frozenset()
         if won:
             kind = next((k for k, p in MONEY_AFTER if re.match(p, "".join(tail.split()))), "") or _last(MONEY_BEFORE, head)
             if m := re.match(r"인\s?(정상가|정가|원가|출시가|배송비|택배비|배송료|쿠폰|적립금?|포인트)", tail):  # '삼만 원인 정가'
                 kind = _last(MONEY_BEFORE, m[1])
-            packs, outer = _bundle(head)
+            packs, outer, inside = _bundle(head, items.unit)
             if not packs:
-                packs, outer = _bundle(tail)
+                packs, outer, inside = _bundle(tail, items.unit)
+            if MORE.search(head + text[n.start:n.end] + tail):
+                inside = frozenset({1})
         else:
             kind = _last(TOPICS, here) or _last(TOPICS, tail) or _last(TOPICS, head)
             if kind == SHIPPING:  # '배송: 2일 안에 출발'은 도착이 아니다
@@ -246,7 +261,7 @@ def seen(text, items, before="", item=""):
         if n.unit in ("", *GOODS) and kind not in COMMON:
             near_before = left is None and not items.all(before) and subject(before)
             carried = subject(here) or (items.all(tail) or [""])[-1] or near_before or (left is None and (items.all(before) or [""])[-1]) or item
-        out.append(Seen(n, kind, packs, outer, bool(won and EACH.search(head)), own[-1] if own else carried))
+        out.append(Seen(n, kind, packs, outer, inside, bool(won and EACH.search(head)), own[-1] if own else carried))
     return out
 
 
@@ -277,6 +292,7 @@ def check(answer, question, cited, items, past=""):
     asked_items = topics or set(items.all(question) or items.asked or items.all(past)[-1:])
     evidence = [s for x in cited for s in seen(x.text, items, x.before, x.item)]
     said, hit = seen(answer, items), []
+    piece = re.search("봉|낱", f"{question} {answer}") or MORE.search(question) or any(n.unit in INNER for n in read(f"{question} {answer}"))  # 한 봉지의 값을 물었을 수 있으면 든 양까지 맞아야 한다
     if unread(answer):
         return NO_NUMBER
     for s in said:
@@ -292,7 +308,7 @@ def check(answer, question, cited, items, past=""):
             return NO_NUMBER
         won = money(n)
         kind, packs = s.kind or _last(MONEY_BEFORE if won else TOPICS, question), s.packs or _bundle(question)[0]
-        same = [e for e in same if _kind_ok(kind, e.kind, won) and (not won or _packs_ok(packs, e.packs, e.outer) and s.each == e.each)]
+        same = [e for e in same if _kind_ok(kind, e.kind, won) and (not won or _packs_ok(packs, e.packs, e.outer if piece else e.outer - e.inside) and s.each == e.each)]
         if not same:
             return OTHER_MEANING
         target = {s.item} if s.item and s.item[0] != "?" else set(items.all(answer)) or asked_items
@@ -315,7 +331,7 @@ def check(answer, question, cited, items, past=""):
 
 def plain(x):
     """묶음도 정가도 아닌, 이 상품 한 개의 판매가인가."""
-    return (x.kind or SALE) == SALE and not x.packs & x.outer - {1} and not x.each
+    return (x.kind or SALE) == SALE and not x.packs & x.outer - x.inside - {1} and not x.each
 
 
 def unsure(a, b):
@@ -334,5 +350,5 @@ def unsure(a, b):
 def differ(a, b):
     """단위와 뜻이 같은데 값이 다른 수가 있는가. a, b: Seen 목록."""
     sure = lambda x, y: x.num.unit in ("원", "ml", "g") or x.kind and y.kind  # 다른 수는 무엇의 수인지 둘 다 알 때만 견준다
-    return any(x.num.unit == y.num.unit and x.num.same != y.num.same and sure(x, y) and x.packs - {1} == y.packs - {1} and x.each == y.each
+    return any(x.num.unit == y.num.unit and x.num.same != y.num.same and sure(x, y) and (x.packs - {1} == y.packs - {1} or 1 not in x.inside | y.inside and x.packs - x.inside - {1} == y.packs - y.inside - {1}) and x.each == y.each
                and (x.item or OWN) == (y.item or OWN) == OWN and _kind_ok(x.kind, y.kind, money(x.num)) for x in a for y in b)

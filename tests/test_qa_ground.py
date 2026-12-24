@@ -114,6 +114,12 @@ class Check(unittest.TestCase):  # V-10, 확인 질문: 근거에 없는 수, �
             for a, key in (("24,000원입니다", "P2"), ("45,000원입니다", "P3"), ("크림은 24,000원입니다", "P2")):
                 self.assertTrue(self.why(q, a, [key]), (q, a))
 
+    def test_names_that_end_like_verbs(self):  # R2-2: '맥주는'의 '주는'은 동사가 아니다
+        for w in ("맥주", "소파", "양파", "괄사", "행주", "카카오", "소주"):
+            self.assertEqual(self.why(f"{w}는 얼마예요?", "24,000원입니다", ["P2"]), grounding.OTHER_ITEM, w)
+        for q in ("지금 사는 가격은 얼마예요?", "지금 파는 건 얼마예요?", "판매하는 한 개 얼마예요?", "학생들은 얼마예요?", "집에서는 얼마예요?", "금주는 얼마예요?"):
+            self.assertEqual(self.why(q, "24,000원입니다", ["P2"]), "", q)
+
     def test_question_without_a_product_name(self):
         items = grounding.Items(CREAM["words"], CREAM["others"])
         for q in ("얼마예요?", "가격은 얼마예요?", "두 개는 얼마예요?", "지금 사면 얼마예요?", "엄마 선물로 사면 얼마예요?", "소리가 안 들렸어요 얼마예요?", "빨간 거 얼마예요?", "피부가 예민한데 써도 돼요? 얼마예요?", "화면에 안 나와요 얼마예요?", "군인 할인은 얼마예요?", "헉 얼마예요?", "카드가는 얼마예요?", "내년에는 얼마예요?", "기본 구성은 얼마예요?", "초등학생은 몇 개 먹어요?",
@@ -191,6 +197,33 @@ class Answers(Base):
         self.assertFalse(grounding.unsure(see("홍삼 1박스 30포에 59,000원"), see("홍삼 2박스 60포에 110,000원")))
         self.assertFalse(grounding.unsure(see("홍삼 1박스에 59,000원"), see("홍삼 2박스에 59,000원")))
         self.assertTrue(grounding.unsure(see("홍삼 1박스 30포에 59,000원"), see("홍삼 1박스 28포에 59,000원")))
+
+    def test_price_of_one_unit(self):  # R2-1: '1박스, 30포'는 한 개의 값이다
+        for product, unit, sale, other, bundle in (("보습 크림", "한 개", "24,000원", "21,000원", ("두 개", "45,000원")), ("세안제", "한 개", "12,900원", "11,000원", ("세 개", "33,000원")),
+                                                   ("홍삼 제품", "한 박스", "59,000원", "55,000원", ("두 박스", "110,000원")), ("유산균 제품", "한 통", "29,900원", "33,000원", ("세 통", "79,000원")),
+                                                   ("보리 과자", "한 상자", "9,900원", "7,900원", ("세 상자", "27,000원")), ("사과즙", "한 박스", "19,900원", "17,000원", ("두 박스", "36,000원"))):
+            mine, both = (f"{sale}입니다", "P2"), lambda v: (f"{v}입니다", 1)
+            for line in (f"{product}은 오늘 {{}}이에요.", f"{product} {unit}에 {{}}이에요."):
+                for a in (reply(mine, both(other), differs=True), reply(None, both(other)), reply(mine)):
+                    r = self.ask("얼마예요?", a, [line.format(other)], product)
+                    self.assertEqual((r["status"], r["differs"]), (qa.ANSWERED, True), (line, a))
+                    for x in ("다릅니다", sale, other):
+                        self.assertIn(x, r["answer"], (line, a))
+                for a in (reply(mine, both(sale), differs=True), reply(None, both(sale)), reply(mine)):
+                    r = self.ask("얼마예요?", a, [line.format(sale)], product)
+                    self.assertEqual((r["status"], r["differs"]), (qa.ANSWERED, False), (line, a))
+            r = self.ask("얼마예요?", reply(mine, (f"{bundle[0]}에 {bundle[1]}입니다", 1), differs=True), [f"{product} {bundle[0]}에 {bundle[1]}이에요."], product)
+            self.assertEqual((r["status"], r["differs"]), (qa.ANSWERED, False), product)
+
+    def test_not_the_price_of_one_unit(self):  # 묶음, 1+1, 한 포의 값은 한 개의 값과 견주지 않는다
+        for line in ("홍삼 1+1에 110,000원이에요.", "홍삼 한 박스에 110,000원, 한 박스 더 드려요.", "홍삼 한 박스에 한 박스 더 드려서 110,000원이에요.", "홍삼 한 세트에 110,000원이에요.", "홍삼 두 박스 육십 포에 110,000원이에요.", "홍삼 한 포에 2,000원꼴이에요."):
+            won = "2,000원" if "2,000" in line else "110,000원"
+            self.assertFalse(self.ask("얼마예요?", reply(("59,000원입니다", "P2"), (f"{won}입니다", 1)), [line], "홍삼 제품")["differs"], line)
+        for q in ("한 봉지에 얼마예요?", "봉지당 얼마예요?", "낱개로 얼마예요?", "두 봉지에 얼마예요?", "1+1은 얼마예요?", "두 상자에 얼마예요?"):
+            self.assertNotEqual(self.ask(q, reply(("9,900원입니다", "P2")), [], "보리 과자")["status"], qa.ANSWERED, q)
+        items = grounding.Items(["현미칩"], [], "봉지")  # 봉지로 파는 상품의 한 상자는 묶음이다
+        (one, _), (box, _) = ([x for x in grounding.seen(t, items) if x.num.unit == "원"] * 2 for t in ("방송 판매가(1봉지): 1,500원", "한 상자에 열 봉지, 만 이천 원"))
+        self.assertFalse(grounding.differ([one], [box]) or not grounding.plain(one) or grounding.plain(box))
 
     def test_introduced_with_other_words(self):  # R1-3: 맞는 답은 나가고 다른 값은 둘 다 보인다
         for name in ("저희 보습 크림", "프리미엄 보습 크림", "저희 크림"):
