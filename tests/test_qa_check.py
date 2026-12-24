@@ -33,8 +33,8 @@ class Grade(unittest.TestCase):
         self.saved = {}
         old = qa_check.Saved.__init__
 
-        def init(this, records, real=None):  # 저장한 것을 곧바로 되읽게 한다
-            old(this, records, real)
+        def init(this, records, real=None, again=False):  # 저장한 것을 곧바로 되읽게 한다
+            old(this, records, real, again)
             self.saved = this.records
         qa_check.Saved.__init__ = init
         self.addCleanup(setattr, qa_check.Saved, "__init__", old)
@@ -60,6 +60,15 @@ class Grade(unittest.TestCase):
         self.assertEqual((r["ok"], r["took_ms"]), (True, records["T1"]["took_ms"]))
         s["lines"] = ["바뀐 방송"]
         self.assertRaises(SystemExit, qa_check.ask_set, s, qa_check.Saved(records))  # 지시문이 달라지면 저장된 답으로 채점하지 않는다
+
+    def test_changed_prompt_is_asked_again_only_when_told(self):
+        s = {"id": "T", "product": "보습 크림", "lines": [], "questions": [{"id": "T1", "kind": "답", "q": "얼마예요?", "want": ["24,000원"], "numbers": ["24,000원"]}]}
+        records, say = {}, said(("24,000원입니다", "P2"))
+        qa_check.ask_set(s, qa_check.Saved(records, Model(say)), save=records.__setitem__)
+        qa_check.ask_set(s, qa_check.Saved(records, Model(), again=True), save=records.__setitem__)  # 글이 같으면 묻지 않는다
+        old, s["lines"] = records["T1"]["prompt_sha"], ["크림 보세요."]
+        r, = qa_check.ask_set(s, qa_check.Saved(records, Model(say), again=True), save=records.__setitem__)
+        self.assertEqual((r["ok"], records["T1"]["prompt_sha"] != old), (True, True))
 
     def test_questions_match_the_spec(self):
         sets = qa_check.read_json(qa_check.DATA / "questions.json")

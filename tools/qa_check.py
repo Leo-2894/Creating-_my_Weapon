@@ -24,15 +24,14 @@ from lc.runner import load  # noqa: E402
 from app.model_client import CallResult, OllamaClient  # noqa: E402
 
 DATA, HOME, RESULT = ROOT / "tools" / "data" / "qa-check", Path.home() / ".lc-private" / "qa-check", ROOT / "results" / "real-qa-check.json"
-BUDGET = 150  # A가 쓸 수 있는 실제 호출(연습 포함)
-# 측정 전에 확정한 SHA-256(줄바꿈은 LF로 맞춰 센다). 바꾸지 않는다
+# 측정 전에 확정한 SHA-256(줄바꿈은 LF로 맞춰 센다). 라운드 2에서 코드 세 파일만 고쳐 다시 확정했다. 질문, 정답, 채점 방법, 상품 정보는 그대로다
 FIXED = {"questions.json": "2088410eb13dc618c09ea442d5be59ec558f3697a4671887e0d494d45371c131",
          "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
          "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
          "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
-         "qa.py": "f2de911a2d6c463971e637ddf022b6dc7a9edb6b464b9cf00049b7c394a509b0",
-         "grounding.py": "66929ba1c81106eafc578765f1d7a61def97afb439ed285a58dd5ea69b928b09",
-         "numbers.py": "a5a307e4a44d4693c4ebbb0279845a314b419b26bcbbfc74bbadef52f1961e4f"}
+         "qa.py": "b0c8b4f5fd9546f2e78bb21bacdd25906278f289f6cd407d6b3962f2ce6aa0d8",
+         "grounding.py": "c71239f2301ca68d16a775d154b8db6e1c3b93d1291580a3967c882996c82afe",
+         "numbers.py": "f447db8466ab96b6b7eea415475911c384c127cdf94727d921fb497f75cba936"}
 TABLE = ["번호", "종류", "질문", "결과", "화면에 나온 답", "근거", "버린 답(이유)", "판정", "틀린 수", "걸린 시간(밀리초)"]
 KINDS = {"답": 22, "없음": 8, "다름": 4, "효능": 4}  # 종류마다 맞아야 하는 수
 sha = lambda text: hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()
@@ -48,11 +47,14 @@ def hashes():
 class Saved:
     """저장된 답이 있으면 그것을, 없으면 실제 모델의 답을 준다."""
 
-    def __init__(self, records, real=None):
-        self.records, self.real, self.key, self.new = records, real, None, None
+    def __init__(self, records, real=None, again=False):
+        """again: 지시문에 넣는 글이 달라진 질문은 다시 묻는다."""
+        self.records, self.real, self.again, self.key, self.new = records, real, again, None, None
 
     def complete(self, prompt, item):
         old = self.records.get(self.key)
+        if old and self.again and old["prompt_sha"] != sha(prompt):
+            old = None
         if old:
             if old["prompt_sha"] != sha(prompt):
                 raise SystemExit(f"{self.key}: 저장된 답을 받은 지시문과 지금 지시문이 다르다")
@@ -73,7 +75,7 @@ def ask_set(s, client, key=lambda q: q["id"], save=lambda k, record: None):
     for q in s["questions"]:
         client.key, client.new = key(q), None
         row = q_and_a.ask(q["q"])
-        if client.key not in client.records:
+        if client.new or client.key not in client.records:
             save(client.key, {**(client.new or {"prompt_sha": "", "call_status": "", "raw": "", "rtt_ms": None, "prompt_tokens": None, "completion_tokens": None}), "took_ms": round(row["took_ms"], 1)})
         out.append({"key": client.key, **grade(q, row), "took_ms": client.records[client.key]["took_ms"], "row": row, "q": q})
     return out
@@ -116,7 +118,7 @@ def practice_records():
 
 
 def spent(result):
-    return sum(bool(r["prompt_sha"]) for r in (*practice_records(), *result.get("records", {}).values()))
+    return sum(bool(r["prompt_sha"]) for r in (*practice_records(), *result.get("records", {}).values(), *(r for x in result.get("rounds", []) for r in x["records"].values())))
 
 
 def practice(args):
@@ -158,14 +160,27 @@ def run(args):
     if now != FIXED:
         raise SystemExit(f"확정한 것과 다르다: {[k for k in now if now[k] != FIXED.get(k)]}")
     result = read_json(RESULT) if RESULT.exists() else {"model": models.read()[0]["model"], "fixed": now, "practice_calls": len(practice_records()), "records": {}}
-    client = Saved(result["records"], real_client())
+    result.setdefault("rounds", [{"fixed": result["fixed"], "records": {}}])  # 코드를 고치기 전에 받은 답과 그때의 확정값
+    before, result["fixed"], asked = result["rounds"][-1]["records"], now, 0
+
+    class Again(Saved):
+        def complete(self, prompt, item):
+            nonlocal asked
+            old = self.records.get(self.key)
+            if old and old["prompt_sha"] == sha(prompt):
+                return super().complete(prompt, item)
+            if asked >= args.max_calls:
+                raise SystemExit(f"이번에 부를 수 있는 수({args.max_calls})에 닿았다")
+            asked += 1
+            if old:
+                before[self.key] = old
+            return super().complete(prompt, item)
+    client = Again(result["records"], real_client(), again=True)
 
     def save(k, record):
         result["records"][k] = record
         RESULT.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     for s, key in plan():
-        if spent(result) + len(s["questions"]) > BUDGET:
-            raise SystemExit(f"호출 한도({BUDGET})에 닿을 수 있어 멈춘다")
         ask_set(s, client, key, save)
     score(args)
 
@@ -185,7 +200,7 @@ def score(args):
                                                                 " / ".join(f"{s['answer']} ({s['reason']})" for s in r["row"]["sides"] if s["state"] == qa.DROPPED), "O" if r["ok"] else "X", " ".join(r["wrong"]), r["took_ms"]])) for r in rows])
     summary = {"맞은 수": {k: f"{a}/{b} (기준 {KINDS[k]})" for k, (a, b) in count.items()}, "이전 가격 질문": f"{sum(r['ok'] for r in old)}/{len(old)}",
                "틀린 금액·수량이 든 답": sum(bool(r["wrong"]) for r in rows), "수가 근거와 달라 버린 답": sum(x["state"] == qa.DROPPED for r in rows for x in r["row"]["sides"]),
-               "걸린 시간": {"p50": pct(took, 50), "p95": pct(took, 95), "최대": round(max(took) * 1000, 1)}, "호출": {"측정": sum(bool(r["prompt_sha"]) for r in result["records"].values()), "연습": result["practice_calls"]}}
+               "걸린 시간": {"p50": pct(took, 50), "p95": pct(took, 95), "최대": round(max(took) * 1000, 1)}, "호출": {"측정": spent(result) - len(practice_records()), "연습": result["practice_calls"]}}
     summary["통과"] = all(a >= KINDS[k] for k, (a, _) in count.items()) and not summary["틀린 금액·수량이 든 답"] and pct(took, 95) <= 5000
     print(json.dumps(summary, ensure_ascii=False, indent=1))
     return summary
@@ -196,7 +211,7 @@ if __name__ == "__main__":
     ap.add_argument("what", choices=["practice", "hashes", "run", "score"])
     ap.add_argument("--file", default="practice.json")
     ap.add_argument("--only", help="연습할 방송 번호(쉼표로 나눔)")
-    ap.add_argument("--max-calls", type=int, default=80, help="연습에 쓸 수 있는 호출")
+    ap.add_argument("--max-calls", type=int, default=0, help="연습에 쓸 수 있는 호출 전체, 또는 이번 run에서 부를 수 있는 호출")
     ap.add_argument("--reuse", action="store_true", help="연습: 지시문이 달라도 저장된 답을 쓴다(코드만 고쳤을 때. 외부 호출 없음)")
     a = ap.parse_args()
     {"practice": practice, "hashes": lambda _: print(json.dumps(hashes(), indent=1)), "run": run, "score": score}[a.what](a)

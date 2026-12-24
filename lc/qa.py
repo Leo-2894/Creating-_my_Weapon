@@ -165,8 +165,8 @@ class Qa:
         if len(sides) == 1 and clean:
             sides += [x for x in [self._other_value(clean[0], sources)] if x]
         used = list(map(self._used, clean))
-        # 둘 다 수로 답했으면 코드가 견준다. 수가 없는 답은 모델의 말을 따른다
-        two = len(sides) == 2 and (any(x["state"] == QUOTED for x in sides) or (grounding.differ(*used) if len(used) == 2 and all(used) else d.get("differs") is True))
+        # 둘 다 수로 답했으면 코드가 견준다. 수가 없거나 무엇의 수인지 모르면 모델의 말을 따른다
+        two = len(sides) == 2 and (any(x["state"] == QUOTED for x in sides) or (grounding.differ(*used) or d.get("differs") is True and grounding.unsure(*used) if len(used) == 2 and all(used) else d.get("differs") is True))
         return ANSWERED if clean else REJECTED, sides, two, " · ".join(dict.fromkeys(x["reason"] for x in sides if x["reason"]))
 
     def ask(self, question):
@@ -179,6 +179,7 @@ class Qa:
                 raise ValueError(f"한 번 재생에 질문은 {self.max_questions}개까지입니다")
             all_lines = {x["id"]: x for x in list(self.s.lines)}
             lines, dropped = pick_lines([(i, self.s.screen_text(x)) for i, x in all_lines.items()])
+            self.items = self.items.asking(question, self.rows[-1]["question"] if self.rows else "")
             sources, starts = self._sources(lines), {i: x["start"] for i, x in all_lines.items()}
             row = {"id": len(self.rows) + 1, "asked_at": self.s.received, "question": question, "dropped": dropped, "model": "", "raw": "",
                    "prompt_tokens": None, "completion_tokens": None}

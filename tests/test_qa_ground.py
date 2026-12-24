@@ -91,6 +91,42 @@ class Check(unittest.TestCase):  # V-10, 확인 질문: 근거에 없는 수, �
         self.assertEqual(self.why("네 개는 얼마예요?", "2개 묶음은 45,000원입니다", ["P3"]), grounding.NO_BUNDLE)
 
 
+    def test_other_words_after_the_price(self):  # R1-1
+        for end in ("인데요", "인데", "인 상품이에요", "인 거예요", "인가요", "인지라 부담 없어요", "인 만큼 서두르세요", "이에요", "이고요", "이거든요"):
+            for won in ("이만 사천 원", "이만사천원", "24,000원"):
+                line = f"크림은 오늘 {won}{end}"
+                self.assertIn(f"24,000원{end}", numbers.digits(line))
+                self.assertEqual([n.same for n in numbers.read(line)], [24000], line)
+            for won in ("삼만 원", "30,000원"):
+                self.assertEqual(self.why("얼마예요?", f"오늘 {won}{end}", [22]), grounding.NO_NUMBER, end)
+        self.assertEqual(numbers.read("이 원인은 건조함이고 원료는 좋아요"), [])
+        self.assertFalse(numbers.unread("이 원인은 건조함이에요"))
+
+    def test_price_before_the_name(self):  # '만 구천 원인 비타민'은 비타민의 값, '32,000원인 정가'는 정가다
+        items = grounding.Items(CREAM["words"], CREAM["others"])
+        for line, item, kind in (("크림이랑 같이 만 구천 원인 비타민도 드려요", "?비타민", ""), ("크림 옆에 이만 구천 원인 세럼도 있어요", "세럼", ""), ("만 구천 원인 이 크림", grounding.OWN, ""), ("크림은 32,000원인 정가를", grounding.OWN, grounding.LIST)):
+            (x,) = grounding.seen(line, items)
+            self.assertEqual((x.item, x.kind), (item, kind), line)
+
+    def test_question_names_another_product(self):  # R1-2
+        for q in ("수건은 얼마예요?", "수건 얼마예요?", "수건 가격이요", "수건이요?", "쇼핑백은 얼마예요?", "비타민 두 개는 얼마예요?", "라면 한 박스에 얼마예요?", "꿀 얼마예요?", "크림 말고 양말은 얼마예요?", "세럼은 얼마예요?"):
+            for a, key in (("24,000원입니다", "P2"), ("45,000원입니다", "P3"), ("크림은 24,000원입니다", "P2")):
+                self.assertTrue(self.why(q, a, [key]), (q, a))
+
+    def test_question_without_a_product_name(self):
+        items = grounding.Items(CREAM["words"], CREAM["others"])
+        for q in ("얼마예요?", "가격은 얼마예요?", "두 개는 얼마예요?", "지금 사면 얼마예요?", "엄마 선물로 사면 얼마예요?", "소리가 안 들렸어요 얼마예요?", "빨간 거 얼마예요?", "기본 구성은 얼마예요?", "초등학생은 몇 개 먹어요?",
+                  "박스당 얼마예요?", "배송비는 얼마예요?", "저도 얼마예요?", "용량이요?", "크림 얼마예요?", "보습크림 가격이요", "크림 두 개 세트는 얼마예요?", "프리미엄 보습 크림 얼마예요?"):
+            self.assertLessEqual(set(items.topics(q)), {grounding.OWN}, q)
+
+    def test_calling_this_product(self):  # R1-3
+        items = grounding.Items(CREAM["words"], CREAM["others"])
+        for text in ("저희 보습 크림", "프리미엄 보습 크림", "국내산 보습크림", "고보습 크림", "저희 크림", "우리 크림", "겨울 필수품 보습 크림"):
+            self.assertEqual(items.all(text), [grounding.OWN], text)
+        for text in ("수분 크림", "저희 수분 크림", "수분크림", "타사 보습 크림", "어린이 보습 크림", "다른 회사 보습 크림"):
+            self.assertNotIn(grounding.OWN, items.all(text), text)
+
+
 def reply(product=None, talk=None, effect=False, differs=False):
     side = lambda x: x and {"answer": x[0], "evidence": list(x[1:])}
     return {"effect": effect, "product": side(product), "broadcast": side(talk), "differs": differs}
@@ -134,6 +170,43 @@ class Answers(Base):
         self.assertFalse(r["differs"])
         r = self.ask("얼마예요?", reply(("24,000원입니다", "P2"), ("24,000원입니다", 1), differs=True), ["크림은 이만 사천 원이에요."])
         self.assertFalse(r["differs"])
+
+    def test_uncertain_counts_follow_the_model(self):  # R1-4
+        for product, q, fact, line, a, b in (("유산균 제품", "하루에 몇 개 먹어요?", "P7", "유산균은 하루 세 캡슐 드세요.", "하루 2캡슐", "하루 3캡슐"), ("보리 과자", "한 상자에 몇 봉지예요?", "P5", "과자 한 상자에 열 봉지예요.", "12봉지", "10봉지"),
+                                              ("보습 크림", "하루에 몇 번 발라요?", "P7", "크림은 하루 세 번 바르세요.", "하루 2번", "하루 3번")):
+            r = self.ask(q, reply((a, fact), (b, 1), differs=True), [line], product)
+            self.assertTrue(r["differs"], r["answer"])
+            for x in ("다릅니다", a, b):
+                self.assertIn(x, r["answer"])
+            r = self.ask(q, reply((a, fact), (a, 1), differs=True), [line.replace("세 ", "두 ").replace("열 봉지", "열두 봉지")], product)
+            self.assertEqual((r["status"], r["differs"]), (qa.ANSWERED, False))
+        r = self.ask("얼마예요?", reply(("정가는 32,000원, 방송 판매가는 24,000원입니다", "P1", "P2"), ("1개에 24,000원입니다", 1), differs=True), ["크림 한 개 이만 사천 원이에요."])
+        self.assertFalse(r["differs"])
+
+    def test_bundles_are_not_a_difference(self):  # 묶음이 달라 값과 개수가 다른 것은 모델이 다르다고 해도 알리지 않는다
+        info = qa.goods("홍삼 제품")
+        items = grounding.Items(info["words"], info["others"])
+        see = lambda text: grounding.seen(text, items)
+        self.assertFalse(grounding.unsure(see("홍삼 1박스 30포에 59,000원"), see("홍삼 2박스 60포에 110,000원")))
+        self.assertFalse(grounding.unsure(see("홍삼 1박스에 59,000원"), see("홍삼 2박스에 59,000원")))
+        self.assertTrue(grounding.unsure(see("홍삼 1박스 30포에 59,000원"), see("홍삼 1박스 28포에 59,000원")))
+
+    def test_introduced_with_other_words(self):  # R1-3: 맞는 답은 나가고 다른 값은 둘 다 보인다
+        for name in ("저희 보습 크림", "프리미엄 보습 크림", "저희 크림"):
+            r = self.ask("얼마예요?", reply(None, ("24,000원입니다", 2)), [f"오늘은 {name} 보여 드릴게요.", "이만 사천 원이에요."])
+            self.assertEqual((r["status"], r["differs"]), (qa.ANSWERED, False), name)
+            r = self.ask("얼마예요?", reply(("24,000원입니다", "P2")), [f"오늘은 {name} 보여 드릴게요.", "이만 이천 원이에요."])
+            self.assertTrue(r["differs"], name)
+            self.assertIn("이만 이천 원이에요", r["answer"])
+
+    def test_another_product_said_on_air(self):  # R1-2: 방송에서 말한 그 상품의 값은 나간다
+        lines = ["크림 보셨죠.", "이번엔 수건도 볼게요.", "인기가 많아요.", "팔천 원에 드려요.", "보습 크림은 이만 사천 원이에요."]
+        self.assertEqual(self.ask("수건은 얼마예요?", reply(None, ("8,000원입니다", 4)), lines)["status"], qa.ANSWERED)
+        self.assertEqual(self.ask("수건 얼마예요?", reply(None, ("24,000원입니다", 5)), lines)["status"], qa.REJECTED)
+        r = self.ask("수건 얼마예요?", reply(("24,000원입니다", "P2")), lines)
+        self.assertEqual((r["status"], r["plain"]), (qa.REJECTED, ""))
+        self.s.qa.client = Say(reply(("24,000원입니다", "P2")))
+        self.assertEqual(self.s.qa.ask("그건 얼마예요?")["status"], qa.REJECTED)
 
     def test_wrong_number_is_replaced_by_the_source(self):
         r = self.ask("얼마예요?", reply(None, ("12,000원입니다", 1)), ["크림은 이만 사천 원이에요."])

@@ -26,7 +26,7 @@ MEASURE = ("원", "ml", "g", "cm", "%")
 either = lambda words: "|".join(sorted(map(re.escape, words), key=len, reverse=True))
 JOSA = "[은는이가을를의에도만로으와과씩들까부정짜입예여안뒤후전마당밖뿐보면라나다고인요한용간쯤내동있없걸더분]"
 TAIL = rf"(?![A-Za-z가-힣])|(?={JOSA})"
-WON = r"원(?!래|료|액|장|단|조|피스|인)"  # 엔진의 product_check와 같이 원료, 원액은 돈이 아니다
+WON = r"(?:(?<!이\s)|(?<=[가-힣0-9]이\s)|(?!원인))원(?!래|료|액|장|단|조|피스)"  # 엔진의 product_check와 같이 원료, 원액은 돈이 아니다. '이 원인'은 까닭이고 '삼만 원인 상품'은 돈이다
 UNIT = rf"(?P<unit>{WON}|(?:{either([u for u in UNITS if u != '원'])})(?:{TAIL}))"
 SINO, BIG = "일이삼사오육칠팔구", "십백천만"
 BY_DIGIT = rf"{NUMBER}(?:\s?[{BIG}](?:\s?(?:{NUMBER}|[{SINO}])(?=\s?[{BIG}원]))?)*"
