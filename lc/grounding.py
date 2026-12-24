@@ -24,7 +24,10 @@ TOPICS = [(GIFT, "샘플|증정|사은품|파우치|여행용|미니|리필|덤�
           (KEEP, "기한|개봉|뜯|보관|상온|냉장")]
 EACH = re.compile(rf"(?:{'|'.join((*PACK, *PIECE, '하나', 'ml', 'g'))})\s?당(?![가-힣])")
 INNER = ("봉지", "봉", "포", "캡슐", "정", "알", "매", "장", "스틱", "개입", "입", "구")  # 한 박스 안에 든 것을 세는 단위
-MORE = re.compile(r"\d\s?\+\s?\d|플러스|(?:하나|(?:한|두|\d)\s?[가-힣]{1,2})\s?더\s?(?:드|해|얹|챙|주|줘|증|보내)")  # '1+1', '한 박스 더 드려요'
+PACKS = "|".join(PACK[1:])  # '개'는 뺀다: '쇼핑백 한 개 더'
+MORE = re.compile(rf"\d\s?\+\s?\d|[원투]\s?플러스\s?원|[사시하]면,?\s?(?:하나|(?:한|두|\d)\s?(?:개|{PACKS}))\s?더"
+                  rf"|(?:(?:(?:하나|가격|{'|'.join((*PACK, *PIECE))})에|같은\s?거)\s?(?:하나|한\s?개)|(?<!샘플 )(?<!은품 )(?<!증정품 )(?<!우치 )(?:한|두|\d)\s?(?:{PACKS}))\s?더\s?(?:드(?!시)|해|얹|챙|주(?!문)|줘|증|보내)")
+# MORE는 이 상품이 하나 더 오는 말이다: '1+1', '하나 사시면 하나 더', '한 박스 더 드려요'. '사은품 하나 더', '한 번 더 주문', '플러스 친구'는 아니다
 GOODS = ("원", "ml", "g", *PACK, *PIECE)  # 어느 상품의 것인지 따지는 단위
 COMMON = (SHIP, OVER, SHIPPING, LEAVE, ARRIVE, RETURN)  # 상품 하나의 것이 아닌 수. 앞에서 말한 상품을 잇지 않는다
 
@@ -208,7 +211,7 @@ def _bundle(text, unit=""):
     whole = [n for n in nums if n not in inner]
     if not whole:
         inside = {1} & {n.same for n in inner}
-    elif len(whole) == 1 and whole[0].same == 1 and whole[0].unit in PACK and (whole[0].unit == unit or not re.search("세트|묶음|묶어", text)):
+    elif {n.same for n in whole} == {1} and whole[-1].unit in PACK and (whole[-1].unit == unit or not re.search("세트|묶음|묶어", text)):
         inside = {n.same for n in inner}
     else:
         inside = {1}

@@ -212,11 +212,19 @@ class Answers(Base):
                 for a in (reply(mine, both(sale), differs=True), reply(None, both(sale)), reply(mine)):
                     r = self.ask("얼마예요?", a, [line.format(sale)], product)
                     self.assertEqual((r["status"], r["differs"]), (qa.ANSWERED, False), (line, a))
+            for before in ("사은품 하나 더 챙겨 드릴게요.", "샘플 하나 더 드리고", "쇼핑백 한 개 더 드려요.", "사시면 사은품 하나 더 드려요.", "샘플 한 통 더 드려요.", "한 번 더 주문하시는 분들 많아요.", "한 박스 더 주문하시는 분들 많아요.",
+                           "하루 한 통 더 드시는 분도 계세요.", "플러스 친구 추가하시면"):  # R3-1: 덤, 횟수, '플러스'는 이 상품이 하나 더 오는 말이 아니다
+                for line in (f"{product} 오늘 {other}이에요.", f"{product} {unit}에 {other}이에요."):
+                    for a in (reply(mine, (f"{other}입니다", 2), differs=True), reply(None, (f"{other}입니다", 2))):
+                        r = self.ask("얼마예요?", a, [before, line], product)
+                        for x in ("다릅니다", sale, other):
+                            self.assertIn(x, r["answer"], (before, line, a))
             r = self.ask("얼마예요?", reply(mine, (f"{bundle[0]}에 {bundle[1]}입니다", 1), differs=True), [f"{product} {bundle[0]}에 {bundle[1]}이에요."], product)
             self.assertEqual((r["status"], r["differs"]), (qa.ANSWERED, False), product)
 
     def test_not_the_price_of_one_unit(self):  # 묶음, 1+1, 한 포의 값은 한 개의 값과 견주지 않는다
-        for line in ("홍삼 1+1에 110,000원이에요.", "홍삼 한 박스에 110,000원, 한 박스 더 드려요.", "홍삼 한 박스에 한 박스 더 드려서 110,000원이에요.", "홍삼 한 세트에 110,000원이에요.", "홍삼 두 박스 육십 포에 110,000원이에요.", "홍삼 한 포에 2,000원꼴이에요."):
+        for line in ("홍삼 1+1에 110,000원이에요.", "홍삼 한 박스에 110,000원, 한 박스 더 드려요.", "홍삼 한 박스에 한 박스 더 드려서 110,000원이에요.", "홍삼 원 플러스 원으로 110,000원이에요.", "홍삼 하나 사시면 하나 더 드려요. 110,000원이에요.", "홍삼 하나 사시면 하나 더, 110,000원이에요.",
+                     "홍삼 한 박스에 하나 더 드려서 110,000원이에요.", "홍삼 똑같은 거 하나 더 드려서 110,000원이에요.", "홍삼 한 세트에 110,000원이에요.", "홍삼 두 박스 육십 포에 110,000원이에요.", "홍삼 한 포에 2,000원꼴이에요."):
             won = "2,000원" if "2,000" in line else "110,000원"
             self.assertFalse(self.ask("얼마예요?", reply(("59,000원입니다", "P2"), (f"{won}입니다", 1)), [line], "홍삼 제품")["differs"], line)
         for q in ("한 봉지에 얼마예요?", "봉지당 얼마예요?", "낱개로 얼마예요?", "두 봉지에 얼마예요?", "1+1은 얼마예요?", "두 상자에 얼마예요?"):
