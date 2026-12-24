@@ -16,6 +16,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from .broadcast import Broadcast, Hello
+from .events import why
 from .hub import Hub, Refused, Settings
 from .transcribe import PIECE
 
@@ -74,7 +75,7 @@ async def _hello(ws: WebSocket) -> Broadcast | None:
         first = await asyncio.wait_for(ws.receive_text(), HELLO_S)
         hello = Hello.model_validate_json(first)
     except (TimeoutError, KeyError, ValidationError) as e:
-        log.warning("음성 연결 거절: 첫 메시지 %s", type(e).__name__)
+        log.warning("음성 연결 거절: 첫 메시지 %s", why(e))
         return None
     try:
         return await asyncio.to_thread(hub.admit, hello)  # Redis를 기다리는 동안 서버를 막지 않는다

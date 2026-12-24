@@ -21,7 +21,8 @@
     "reason": {
       "enum": [
         "AUDIO_LOST",
-        "STT_DISCONNECTED"
+        "STT_DISCONNECTED",
+        "RESULT_DROPPED"
       ],
       "title": "reason",
       "type": "string"

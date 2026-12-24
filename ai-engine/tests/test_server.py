@@ -41,7 +41,8 @@ from app.model_client import ERROR, OK, TIMEOUT, CallResult
 from app.transcribe import DENIED, LOGIN, NETWORK, PIECE, STALLED, MockService
 from devtools.read_events import Reader
 
-FIRST = dt.datetime(2027, 1, 5, 11, 0, tzinfo=dt.UTC)
+# 상품을 바꾼 때보다 늘 뒤가 되게 조금 미래로 둔다. 24시간 넘게 미래면 연결이 거절된다
+FIRST = dt.datetime.now(dt.UTC).replace(microsecond=0) + dt.timedelta(hours=12)
 PCM = bytes(PIECE)
 TICKET = "비밀티켓-1"
 Event = dict[str, Any]
@@ -228,10 +229,20 @@ def product(number: int, sec: float, status: str = "UNKNOWN", codes: object = CO
     )
 
 
-def gaps(count: int, broadcast: str = "b") -> list[events.Event]:
-    text = (events.SCHEMAS / "examples/analysis-gap-audio-lost.json").read_text("utf-8")
-    ids = [events.event_id(broadcast, str(n)) for n in range(count)]
-    return [events.Event(i, "ANALYSIS_GAP", broadcast, text) for i in ids]
+def gaps(count: int, name: str = "1", first: int = 0) -> list[events.Event]:
+    """방송 b{name}, 세션 s{name}의 1초짜리 구간들. first초부터 시작한다."""
+    return [
+        events.gap_event(
+            f"b{name}",
+            events.AnalysisGap(
+                broadcastSessionId=f"s{name}",
+                gapStartedAt=at(n),
+                gapEndedAt=at(n + 1),
+                reason=AUDIO_LOST,
+            ),
+        )
+        for n in range(first, first + count)
+    ]
 
 
 def rules(text: str, final_s: float = 0.4) -> Callable[[str], MockService]:
@@ -1522,7 +1533,9 @@ class Failures(Base):
             self.redis.down = False
             wait(lambda: not box.q)
             box.close()
-        self.assertEqual([i["eventId"] for _, i in self.redis.items], [e.id for e in sent[7:]])
+        *others, last = [i["eventId"] for _, i in self.redis.items]
+        self.assertEqual(others, [e.id for e in sent[7:]])
+        self.assertEqual(last, events.dropped_event("b1", "s1", at(0), at(7)).id)
 
     def test_a_broken_event_does_not_hold_back_the_others(self) -> None:
         """G-6: 형식이 틀린 이벤트만 버리고, Redis가 멈춰 모아 둔 것은 순서대로 보낸다."""
@@ -1583,8 +1596,10 @@ class Failures(Base):
             self.redis.down = False
             wait(lambda: not box.q)
             box.close()
+        notice = events.dropped_event("b1", "s1", at(0), at(7))
         self.assertEqual(
-            [i["eventId"] for _, i in self.redis.items], [sent[n].id for n in (5, 7, 8)]
+            [i["eventId"] for _, i in self.redis.items],
+            [*(sent[n].id for n in (5, 7, 8)), notice.id],
         )
         self.assertEqual(box.dropped, 6)
         self.assertIn("5개(모두 5개)", "".join(logs.output))
@@ -1634,6 +1649,233 @@ class Failures(Base):
                 if case != "끝":
                     want.append((at(1.8), at(3), AUDIO_LOST))
                 self.assertEqual(sorted(self.gaps()), want, (why, case))
+
+
+class Dropped(Base):
+    """LC-64: 버린 구간을 방송마다 하나로 묶어 알리고, 보낸 것과 버린 것을 한 번씩만 센다."""
+
+    def box(self, hold: int, retry: float = 0.02) -> outbox.Outbox:
+        patch = mock.patch.multiple(outbox, RETRY_S=retry, HOLD=hold)
+        patch.start()
+        self.addCleanup(patch.stop)
+        made = outbox.Outbox(self.redis, "x")
+        self.addCleanup(made.close)
+        return made
+
+    def settle(self, box: outbox.Outbox) -> None:
+        wait(lambda: not (box.q or box.lost or box.notice))
+
+    def sent(self) -> list[str]:
+        return [i["eventId"] for _, i in self.redis.items]
+
+    def dropped(self, session: str = "s1") -> list[tuple[str, str]]:
+        return [(a, b) for a, b, why in self.gaps(session) if why == "RESULT_DROPPED"]
+
+    def test_one_notice_for_each_broadcast_that_lost_something(self) -> None:
+        """N-1: 알림은 모아 둔 것 뒤에 나가고, 버린 것이 없는 방송에는 없다. 세션마다 따로다."""
+        box = self.box(1000)
+        self.redis.down = True
+        one, two, three = gaps(600), gaps(600, "2", 5000), gaps(10, "3")
+        two = [dataclasses.replace(e, broadcast="b1") for e in two]  # 같은 방송의 다른 세션
+        mixed = [e for pair in zip(one, two, strict=True) for e in pair] + three
+        for e in mixed:
+            box.put(e)
+        wait(lambda: box.dropped == 210)
+        self.assertEqual((len(box.q), len(box.lost), box.notice), (1000, 2, None))
+        self.redis.down = False
+        self.settle(box)
+        self.assertEqual(self.sent()[:-2], [e.id for e in mixed[210:]])
+        self.assertEqual(self.dropped("s1"), [(at(0), at(105))])
+        self.assertEqual(self.dropped("s2"), [(at(5000), at(5105))])
+        self.assertEqual(self.dropped("s3"), [])
+
+    def test_notice_goes_first_when_the_server_is_closing(self) -> None:
+        """끄는 동안에는 모아 둔 것을 다 보낼 시간이 없을 수 있다."""
+        box, made = self.box(3), gaps(5)
+        self.redis.down = True
+        for e in made:
+            box.put(e)
+        wait(lambda: box.dropped == 2 and not box.ok)
+        with box.wake:
+            self.redis.down, box.closing = False, True
+        self.settle(box)
+        first, notice, *rest = self.sent()
+        self.assertEqual([first, *rest], [e.id for e in made[2:]])
+        self.assertEqual(notice, events.dropped_event("b1", "s1", at(0), at(2)).id)
+
+    def test_result_knows_when_the_words_began(self) -> None:
+        """판정 결과의 구간은 이벤트에 적힌 글의 시작과 끝이다."""
+        self.no_poll()
+        self.redis.down, self.llm.bad = True, "아토피"
+        h = self.hub(rules("아토피 이만 구천 원이에요."))
+        b = self.open(h)
+        b.see_product(product(1, 0).encode())
+        self.feed(b, range(16))
+        self.finish(b)
+        got = {
+            json.loads(e.payload)["utteranceText"]: (e.session, e.start, e.end) for e in h.outbox.q
+        }
+        want = {
+            "아토피": ("s1", at(0), at(0.36)),
+            "이만 구천 원이에요.": ("s1", at(0.4), at(1.56)),
+            "아토피 이만 구천 원이에요.": ("s1", at(0), at(1.56)),
+        }
+        self.assertEqual(got, want)
+
+    def test_span_that_is_not_known_is_only_logged(self) -> None:
+        """N-2: 방송 ID나 시각이 틀린 것이 섞여도 다른 구간의 알림과 결과는 모두 나간다."""
+        box, good = self.box(1000), gaps(4)
+        (wrong,) = [dataclasses.replace(e, type="틀린 종류") for e in gaps(1, first=2)]
+        bad = [
+            dataclasses.replace(wrong, **change)
+            for change in (
+                {"broadcast": ""},
+                {"session": ""},
+                {"start": "비밀 시각"},
+                {"start": at(9)},  # 끝보다 늦다
+                {"end": None},
+            )
+        ]
+        logging.disable(logging.NOTSET)
+        with self.assertLogs("app.outbox", "ERROR") as logs:
+            with box.wake:  # 모두 쌓인 뒤에 보내기 시작한다
+                for e in (*bad[:2], good[0], wrong, *bad[2:], *good[1:]):
+                    box.put(e)
+            self.settle(box)
+        self.assertEqual(self.sent()[:-1], [e.id for e in good])
+        self.assertEqual((box.dropped, self.dropped()), (6, [(at(2), at(3))]))
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("버린 구간을 알릴 수 없다"), 5)
+        self.assertNotIn("비밀", text)
+
+    def test_failure_while_making_a_notice_does_not_stop_sending(self) -> None:
+        """N-2."""
+        box, made = self.box(2), gaps(6)
+        self.redis.down = True
+        with mock.patch.object(outbox, "dropped_event", side_effect=RuntimeError):
+            for e in made:
+                box.put(e)
+            wait(lambda: box.dropped == 4)
+        self.redis.down = False
+        self.settle(box)
+        self.assertEqual(self.sent(), [e.id for e in made[4:]])
+
+    def test_notice_does_not_change_after_the_first_try(self) -> None:
+        """N-3: 실패한 알림은 그대로 다시 보내고, 그 뒤에 버린 구간은 새 알림이 된다."""
+        tried, real = [], self.redis.xadd
+
+        def xadd(stream: str, item: dict[str, str], **k: object) -> None:
+            tried.append((item["eventId"], item["payload"]))
+            real(stream, item, **k)
+
+        box, made = self.box(2), gaps(5)
+        self.redis.down = True
+        with mock.patch.object(self.redis, "xadd", xadd):
+            box.put(dataclasses.replace(made[0], type="틀린 종류"))
+            wait(lambda: len(tried) >= 3)
+            for e in made:  # 앞 알림과 시작이 같다
+                box.put(e)
+            wait(lambda: box.dropped == 4)
+            self.redis.down = False
+            self.settle(box)
+        self.assertEqual(len(set(tried[:3])), 1)
+        got = [(i["eventId"], i["payload"]) for _, i in self.redis.items]
+        self.assertEqual([i for i, _ in got[:2]], [e.id for e in made[3:]])
+        self.assertEqual(got[2], tried[0])
+        self.assertEqual(self.dropped(), [(at(0), at(1)), (at(0), at(3))])
+
+    def slow(
+        self, real: Callable[..., Any], fails: bool
+    ) -> tuple[threading.Event, threading.Event, Callable[..., Any]]:
+        """처음 부른 것만 go가 켜질 때까지 멈춘다. there는 멈춘 때에 켜진다."""
+        there, go = threading.Event(), threading.Event()
+
+        def call(*a: object, **k: object) -> object:
+            if there.is_set():
+                return real(*a, **k)
+            there.set()
+            go.wait(5)
+            if fails:
+                raise RedisDown("꺼짐")
+            return real(*a, **k)
+
+        return there, go, call
+
+    def test_pushed_out_at_the_moment_of_sending(self) -> None:
+        """N-4: 보내는 중에 밀려난 것은 나갔으면 보낸 것, 못 나갔으면 버린 것이다."""
+        for where, name, fails, sent, span in (
+            (self.redis, "xadd", False, (0, 2, 3), (at(1), at(2))),
+            (self.redis, "xadd", True, (2, 3), (at(0), at(2))),
+            (outbox, "entry", False, (2, 3), (at(0), at(2))),  # 보내기 직전에 밀려났다
+        ):
+            self.redis.items.clear()
+            box, made = self.box(2), gaps(4)
+            there, go, call = self.slow(getattr(where, name), fails)
+            with self.subTest(name, fails=fails), mock.patch.object(where, name, call):
+                box.put(made[0])
+                there.wait(5)
+                for e in made[1:]:
+                    box.put(e)
+                go.set()
+                self.settle(box)
+                self.assertEqual(self.sent()[:-1], [made[n].id for n in sent])
+                self.assertEqual((box.dropped, self.dropped()), (4 - len(sent), [span]))
+
+    def test_no_result_is_counted_twice_or_missed(self) -> None:
+        """N-4: 버리기, 성공, 실패, 알림, 끄기가 어떤 순서로 겹쳐도 한쪽으로만 센다."""
+        sent = dropped = 0
+        for seed in range(40):
+            with self.subTest(seed):
+                self.redis.items.clear()
+                a, b = self.shuffle(random.Random(seed))
+                sent, dropped = sent + a, dropped + b
+        self.assertGreater(min(sent, dropped), 500)  # 둘 다 많이 일어났다
+
+    def shuffle(self, rng: random.Random) -> tuple[int, int]:
+        """세 방송이 함께 보내는 동안 Redis가 켜졌다 꺼졌다 한다. 반환: (보낸 수, 버린 수)."""
+        tried: dict[str, set[str]] = {}
+        real, fails = self.redis.xadd, [0.6]
+
+        def xadd(stream: str, item: dict[str, str], **k: object) -> None:
+            tried.setdefault(item["eventId"], set()).add(item["payload"])
+            time.sleep(rng.choice((0, 0, 0.001)))
+            if rng.random() < fails[0]:
+                raise RedisDown("꺼짐")
+            real(stream, item, **k)
+
+        made = {name: gaps(50, name) for name in ("1", "2", "3")}
+        broken = {e.id for es in made.values() for e in es if rng.random() < 0.1}
+
+        def produce(name: str) -> None:
+            for e in made[name]:
+                box.put(dataclasses.replace(e, type="틀린 종류") if e.id in broken else e)
+                time.sleep(rng.choice((0, 0, 0, 0.001)))
+
+        box = self.box(5, 0.0005)
+        with mock.patch.object(self.redis, "xadd", xadd):
+            threads = [threading.Thread(target=produce, args=(name,)) for name in made]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            fails[0] = rng.choice((0, 0.3))
+            box.close(10)  # 남은 것과 알림을 모두 보내고 끝난다
+        self.assertFalse(box.thread.is_alive())
+        sent = self.sent()
+        self.assertEqual({len(p) for p in tried.values()}, {1})  # 다시 보내도 내용이 같다
+        self.assertEqual(len(sent), len(set(sent)))
+        self.assertFalse(broken & set(sent))
+        missing = 0
+        for name, es in made.items():
+            lost, told = [e for e in es if e.id not in sent], self.dropped(f"s{name}")
+            missing += len(lost)
+            for e in lost:
+                self.assertTrue(any(a <= e.start and e.end <= b for a, b in told))
+            for a, b in told:  # 보낸 것까지 넓히지 않는다
+                self.assertIn(a, [e.start for e in lost])
+                self.assertIn(b, [e.end for e in lost])
+        self.assertEqual(box.dropped, missing)
+        return 150 - missing, missing
 
 
 class RulesOnly(Base):
@@ -1746,6 +1988,38 @@ class Server(Base):
         self.assertIn("Redis에서 티켓을 읽지 못했다(ConnectionError)", "".join(logs.output))
         self.assertEqual((h.broadcasts, self.redis.items), ({}, []))
         stt.assert_not_called()
+
+    def test_connections_that_cannot_make_results_are_refused(self) -> None:
+        """N-5: 받은 값은 로그에 적지 않고, 거절해도 티켓은 쓰지 않는다."""
+        now = dt.datetime.now(dt.UTC)
+        h = self.hub(llm=None)
+        address = self.serve(h)
+        self.redis.issue()
+        ahead = events.utc(now + dt.timedelta(hours=24, minutes=1))
+        logging.disable(logging.NOTSET)
+        with self.assertLogs("app", "INFO") as logs:
+            for bad in ("\n", "\r", "\t", "\0", "\x7f", "\x85", "\u2028"):
+                self.refused(address, json.dumps(self.GOOD | {"broadcastId": f"비밀{bad}1"}))
+            self.assertEqual(sum("broadcastId" in x for x in logs.output), 7)
+            for far in (ahead, "9999-12-31T23:59:59.999Z"):
+                self.refused(address, json.dumps(self.GOOD | {"capturedAt": far}))
+            self.assertEqual(sum("capturedAt" in x for x in logs.output), 2)
+        self.assertNotRegex("".join(logs.output), f"비밀|{ahead}|9999")
+        self.assertEqual((len(self.redis.keys), h.broadcasts), (1, {}))
+
+    def test_clock_that_is_a_little_fast_and_old_broadcasts_are_taken(self) -> None:
+        """N-5: 다시 이을 때는 처음의 capturedAt을 그대로 보내므로 지난 시각은 거절하지 않는다."""
+        h = self.hub(llm=None)
+        address = self.serve(h)
+        now = dt.datetime.now(dt.UTC)
+        for name, ago in (("1", {"minutes": -5}), ("2", {"days": 3}), ("2", {"days": 3})):
+            self.redis.issue(TICKET, f"b{name}", f"s{name}")
+            hello = self.hello(name, now - dt.timedelta(**ago)).model_dump()
+            with connect(f"ws://{address}/stt-ws", proxy=None) as ws:
+                ws.send(json.dumps(hello))
+                ws.send((0).to_bytes(4, "big") + PCM)
+                wait(lambda name=name: f"s{name}" in h.broadcasts and not self.redis.keys)
+        self.assertEqual(set(h.broadcasts), {"s1", "s2"})
 
     def test_ticket_works_once_and_reconnecting_needs_a_new_one(self) -> None:
         """W-6."""

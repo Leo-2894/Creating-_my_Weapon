@@ -210,7 +210,8 @@ class Contract(unittest.TestCase):
         e = self.examples["envelope"]
         result = events.Judgment.model_validate_json(e["payload"])
         self.assertEqual(result.model_dump(), self.examples["stt-judgment-result-rule"])
-        self.assertEqual(events.judgment_event(e["broadcastId"], result).id, e["eventId"])
+        made = events.judgment_event(e["broadcastId"], result, start=result.spokenAt)
+        self.assertEqual(made.id, e["eventId"])
 
     def test_wrong_payloads_are_rejected_by_engine_and_schema(self) -> None:
         rule, gap = "stt-judgment-result-rule", "analysis-gap-audio-lost"
@@ -383,19 +384,36 @@ class Build(unittest.TestCase):
 
     def test_event_ids(self) -> None:
         """같은 방송, 세션, 발언, 단계면 같고 하나라도 다르면 다르다."""
+
+        def made(broadcast: str, p: events.Judgment) -> str:
+            return events.judgment_event(broadcast, p, start=p.spokenAt).id
+
         base = events.Judgment(**TEAM_RESULT)
-        seen = [events.judgment_event("42", base).id, events.judgment_event("43", base).id]
+        seen = [made("42", base), made("43", base)]
         for change in (
             {"broadcastSessionId": "x"},
             {"utteranceId": "utt-42-1"},
             {"stage": "LLM_RAG"},
         ):
-            seen.append(events.judgment_event("42", base.model_copy(update=change)).id)
+            seen.append(made("42", base.model_copy(update=change)))
         self.assertEqual(len(set(seen)), 5)
         later = base.model_copy(update={"judgedAt": "2026-12-22T04:31:05.520Z"})
-        self.assertEqual(events.judgment_event("42", later).id, seen[0])
+        self.assertEqual(made("42", later), seen[0])
         # 값이 바뀌면 이미 나간 이벤트와 같은 것인지 알 수 없게 된다
         self.assertEqual(seen[0], "32a0915d-90ff-5540-b769-88468bec5f7a")
+
+    def test_gap_event_ids(self) -> None:
+        """LC-64: 버린 구간은 시작이 같아도 끝이 다르면 다른 알림이다. 다른 구간의 ID는 그대로다."""
+        gap = events.gap_event("42", events.AnalysisGap(**TEAM_GAP))
+        self.assertEqual(gap.id, "7ef8cf24-ead6-51aa-94e8-38c76c4ef9ff")
+        times = [f"2026-12-22T04:30:0{n}.000Z" for n in (1, 2, 3)]
+        ids = [events.dropped_event("42", "s", times[0], end).id for end in times[1:] * 2]
+        self.assertEqual((ids[:2], len(set(ids))), (ids[2:], 2))
+        short = events.dropped_event("42", "s", times[0], times[0])  # 1ms보다 짧은 발언
+        self.assertEqual((short.start, short.end), (times[0], "2026-12-22T04:30:01.001Z"))
+        for wrong in (("", "s", *times[:2]), ("42", "", *times[:2]), ("42", "s", "", times[1])):
+            with self.assertRaises(ValidationError):
+                events.dropped_event(*wrong)
 
     def test_stream_entry_keeps_the_id_and_the_payload(self) -> None:
         event = events.gap_event("42", events.AnalysisGap(**TEAM_GAP))

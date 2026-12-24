@@ -13,7 +13,7 @@ AI 엔진이 팀의 앱 간 연동 계약 v0([팀 PR #83](https://github.com/pin
 백엔드 테스트에 쓸 파일:
 
 - 스키마(JSON Schema 2020-12): [envelope.schema.json](ai-engine-v0/envelope.schema.json), [stt-judgment-result.schema.json](ai-engine-v0/stt-judgment-result.schema.json), [analysis-gap.schema.json](ai-engine-v0/analysis-gap.schema.json)
-- 예시(모두 지어낸 문장): [스트림 항목 하나](ai-engine-v0/examples/envelope.json), [규칙에 걸림](ai-engine-v0/examples/stt-judgment-result-rule.json), [운영자에게만 보낼 경고](ai-engine-v0/examples/stt-judgment-result-review-required.json), [LLM이 찾음](ai-engine-v0/examples/stt-judgment-result-llm.json), [소리가 오지 않음](ai-engine-v0/examples/analysis-gap-audio-lost.json), [받아쓰기가 끊김](ai-engine-v0/examples/analysis-gap-stt-disconnected.json)
+- 예시(모두 지어낸 문장): [스트림 항목 하나](ai-engine-v0/examples/envelope.json), [규칙에 걸림](ai-engine-v0/examples/stt-judgment-result-rule.json), [운영자에게만 보낼 경고](ai-engine-v0/examples/stt-judgment-result-review-required.json), [LLM이 찾음](ai-engine-v0/examples/stt-judgment-result-llm.json), [소리가 오지 않음](ai-engine-v0/examples/analysis-gap-audio-lost.json), [받아쓰기가 끊김](ai-engine-v0/examples/analysis-gap-stt-disconnected.json), [결과를 버림](ai-engine-v0/examples/analysis-gap-result-dropped.json)
 
 ## 엔진 → 백엔드: 받는 방법
 
@@ -31,7 +31,7 @@ AI 엔진이 팀의 앱 간 연동 계약 v0([팀 PR #83](https://github.com/pin
 
 **같은 항목이 두 번 올 수 있다.** Redis가 받았는데 엔진이 답을 못 받으면 다시 보낸다. `eventId`와 `payload`는 같고 `timestamp`만 다르다.
 
-**형식이 틀려 늘 실패할 이벤트는 다시 보내지 않고 버린다.** 다른 방송의 결과까지 막히지 않게 하기 위해서다. 버린 수는 `/stt-health`의 `dropped`에, 방송 ID와 틀린 필드는 로그에 남는다. Redis가 멈춰 못 보낸 것은 버리지 않고 모아 두었다가 순서대로 다시 보낸다([1,000개까지](#analysis_gap-검사하지-못한-구간)).
+**형식이 틀려 늘 실패할 이벤트는 다시 보내지 않고 버린다.** 다른 방송의 결과까지 막히지 않게 하기 위해서다. 버린 수는 `/stt-health`의 `dropped`에, 방송 ID와 틀린 필드는 로그에 남고, 버린 구간은 [`RESULT_DROPPED`로 알린다](#result_dropped-버린-결과의-구간). Redis가 멈춰 못 보낸 것은 버리지 않고 모아 두었다가 순서대로 다시 보낸다([1,000개까지](#analysis_gap-검사하지-못한-구간)).
 
 **위반 후보와 검사하지 못한 구간만 보낸다.** "문제없음", "판정 못 함", 엔진 상태는 계약에 값이 없어 보내지 않는다. 엔진 상태는 `/stt-health`와 로그에만 있다. 그래서 이벤트가 없다는 것만으로 "문제없음"인지 "엔진이 꺼짐"인지 알 수 없다.
 
@@ -140,7 +140,9 @@ AI 엔진이 팀의 앱 간 연동 계약 v0([팀 PR #83](https://github.com/pin
 | `broadcastSessionId` | 문자열 | 음성 연결의 `sessionId` |
 | `gapStartedAt` | 시각 | 구간의 시작 |
 | `gapEndedAt` | 시각 | 구간의 끝 |
-| `reason` | `AUDIO_LOST` / `STT_DISCONNECTED` | 소리가 오지 않음 / 받아쓰기가 끊김 |
+| `reason` | `AUDIO_LOST` / `STT_DISCONNECTED` / `RESULT_DROPPED` | 소리가 오지 않음 / 받아쓰기가 끊김 / 결과를 만들었지만 [버림](#result_dropped-버린-결과의-구간) |
+
+아래는 `AUDIO_LOST`와 `STT_DISCONNECTED`의 규칙이다.
 
 - 구간이 **끝났을 때 한 번** 보낸다. 끊긴 동안에는 알리지 않는다. 방송이 끝나거나 서버를 정상으로 끌 때까지 돌아오지 않으면 그 시각으로 닫는다.
 - 받아쓰기는 다시 연결한 뒤 **말을 하나라도 받아 적어야** 돌아온 것으로 친다. 연결됐다가 결과 없이 끊기는 일이 이어지면 쉬었다가 다시 연결하고, 그동안을 구간 하나로 알린다. 그래서 다시 이은 뒤 아무도 말하지 않으면 그만큼 늦게 알린다. 구간의 시각은 그대로다.
@@ -149,7 +151,17 @@ AI 엔진이 팀의 앱 간 연동 계약 v0([팀 PR #83](https://github.com/pin
 - 소리가 빠진 때와 받아쓰기가 끊긴 때가 이어지면 이유별로 나눠 두 번 보낸다. 두 구간은 겹치지 않는다.
 - 순번을 건너뛰지 않고 소리가 늦게만 오면 빠진 것이 없으므로 보내지 않는다.
 
-**이 이벤트로도 알 수 없는 것:** 서버가 갑자기 꺼지면 그때 처리하던 말과 아직 못 보낸 이벤트가 사라지고, 새 서버는 앞의 것이 어디까지 처리됐는지 몰라 알리지 못한다. Redis가 멈춘 동안 이벤트가 1,000개를 넘으면 오래된 것부터 버리고, 그때 서버를 끄면 못 보낸 이벤트가 사라진다. 서버를 정상으로 꺼도 3초 안에 처리하지 못한 소리는 사라진다. 소리가 5분 멈춰 엔진이 연결을 닫는 바로 그 순간(0.2초 안팎)에 온 소리는 버려지는데, 브라우저가 다시 이으면 구간으로 알리고 다시 잇지 않으면 알리지 못한다. Transcribe가 빠뜨린 말도 모른다.
+### RESULT_DROPPED: 버린 결과의 구간
+
+엔진이 결과를 만들었지만 보내지 못하고 버렸다는 뜻이다. Redis가 오래 멈춰 모아 둔 것이 1,000개를 넘거나, 결과의 형식이 틀렸을 때다. **이 구간도 "문제없음"이 아니다.**
+
+- 구간은 버린 것 가운데 가장 이른 시작부터 가장 늦은 끝까지다. 판정 결과는 발언의 시작과 끝, 검사하지 못한 구간은 그 구간을 쓴다.
+- 버릴 때마다 보내지 않고 방송 세션마다 하나로 묶어, Redis가 돌아와 모아 둔 결과를 다 보낸 뒤에 보낸다. 서버를 끌 때는 모아 둔 결과보다 먼저 보낸다. 1,000개에 넣지 않고, 넘쳐도 버리지 않는다.
+- 한 번 보내려 한 알림은 다시 보내도 `eventId`와 `payload`가 같다. 그 뒤에 또 버리면 새 알림으로 보낸다. 구간이 앞 알림과 겹칠 수 있고, 시작과 끝이 모두 같을 때만 `eventId`가 같다.
+- **구간 안의 결과가 모두 빠진 것은 아니다.** 일부는 이미 전해졌을 수 있다. Redis가 받았는데 엔진이 답을 못 받은 결과를 나중에 버리면, 백엔드가 받은 결과인데도 빠졌다고 알릴 수 있다. 버린 결과의 내용은 되살리지 못한다.
+- 버린 것의 시각이나 방송 ID가 틀려 구간을 알 수 없으면 로그에만 남는다.
+
+**`ANALYSIS_GAP`으로도 알 수 없는 것:** 서버가 갑자기 꺼지면 그때 처리하던 말과 아직 못 보낸 이벤트가 사라지고, 새 서버는 앞의 것이 어디까지 처리됐는지 몰라 알리지 못한다. Redis가 멈춘 동안 서버를 끄면 못 보낸 이벤트와 `RESULT_DROPPED` 알림이 사라진다. 서버를 정상으로 꺼도 3초 안에 처리하지 못한 소리는 사라진다. 소리가 5분 멈춰 엔진이 연결을 닫는 바로 그 순간(0.2초 안팎)에 온 소리는 버려지는데, 브라우저가 다시 이으면 구간으로 알리고 다시 잇지 않으면 알리지 못한다. Transcribe가 빠뜨린 말도 모른다.
 
 ## 기준마다의 유형, 근거 조항, 대신 쓸 표현
 
@@ -210,7 +222,14 @@ WebSocket `/stt-ws`. 소리는 16kHz, 16비트(리틀 엔디언), 단일 채널�
 2. 그 뒤로 100ms마다 이진 메시지 하나를 보낸다: 순번 4바이트(부호 없는 정수, 빅 엔디언, 0부터) + 소리 3,200바이트.
 3. 끝나면 `{"type": "end"}`를 보낸다. 보내지 않고 끊거나 소리를 보내지 않으면 엔진은 5분 뒤에 끝난 것으로 본다. 이때 연결이 열려 있으면 엔진이 코드 **1001**로 닫는다. 서버를 끌 때도 1001이거나 그냥 끊긴다. 소리를 다시 보내려면 [다시 연결](#다시-연결할-때)한다.
 
-형식이 틀리거나 티켓을 확인하지 못하면 엔진이 코드 1008로 연결을 닫는다. 까닭은 로그에만 적는다.
+형식이 틀리거나 티켓을 확인하지 못하면 엔진이 코드 1008로 연결을 닫는다. 까닭은 로그에만 적고, 받은 값은 적지 않는다.
+
+형식이 맞아도 그 방송의 결과를 하나도 만들 수 없는 값이면 처음에 거절한다(1008, 티켓은 쓰지 않는다).
+
+| 값 | 거절하는 때 |
+|---|---|
+| `broadcastId` | 줄바꿈 같은 제어 문자가 들어 있다 |
+| `capturedAt` | 서버 시각보다 24시간 넘게 미래다. 지난 시각은 얼마나 지났든 받는다 |
 
 소리의 위치는 받은 양이 아니라 **순번 × 0.1초**로 센다. 발언 시각은 `capturedAt`에 이 위치를 더한 값이다.
 
@@ -245,10 +264,11 @@ WebSocket `/stt-ws`. 소리는 16kHz, 16비트(리틀 엔디언), 단일 채널�
 
 ## 팀에 아직 확인하지 않은 것
 
-아래는 우리 제안대로 만들었고 답이 다르면 고친다. 브라우저 송출 담당의 답을 기다린다.
+아래는 우리 제안대로 만들었고 답이 다르면 고친다. 1과 2는 브라우저 송출 담당의 답을 기다린다.
 
 1. 음성의 첫 메시지와 순번 형식, 닫는 코드
 2. 캡처 시각을 조각마다 넣지 않고 `capturedAt`과 순번으로 계산하는 것
+3. `ANALYSIS_GAP`의 `reason`에 `RESULT_DROPPED`를 더하는 것. 계약에는 아직 `AUDIO_LOST`와 `STT_DISCONNECTED`만 있다(백엔드 담당에게 묻는다)
 
 백엔드 담당은 [2026-12-23에 동의했다](https://github.com/pinn99k/final_jungle/pull/83#issuecomment-7976996125): 티켓(키, 값, 60초, 한 번 쓰면 삭제, 다시 연결할 때 새 티켓), `productId`를 모를 때 `null`, `utteranceId`의 형식. "문제없음", "판정 못 함", 엔진 상태를 알릴 값은 MVP 뒤에 계약에 더한다.
 

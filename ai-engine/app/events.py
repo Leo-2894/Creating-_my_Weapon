@@ -16,7 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 
 STREAM, MAXLEN = "stream:analysis:results", 10_000
 SCHEMAS = Path(__file__).resolve().parents[2] / "docs/api/ai-engine-v0"
@@ -51,7 +58,7 @@ ViolationType = Literal[
     "PROFANITY_SLANDER",
     "CONDITION_OMITTED",
 ]
-GapReason = Literal["AUDIO_LOST", "STT_DISCONNECTED"]
+GapReason = Literal["AUDIO_LOST", "STT_DISCONNECTED", "RESULT_DROPPED"]
 
 
 class Model(BaseModel):
@@ -115,6 +122,10 @@ class Event:
     type: str
     broadcast: str
     payload: str
+    # 보내지 못하고 버리면 백엔드에 알릴 구간. 이벤트에는 적지 않는다
+    session: str = ""
+    start: str = ""
+    end: str = ""
 
 
 def event_id(*parts: str) -> str:
@@ -122,15 +133,33 @@ def event_id(*parts: str) -> str:
     return str(uuid.uuid5(NAMESPACE, json.dumps(parts)))
 
 
-def judgment_event(broadcast: str, p: Judgment, *kind: str) -> Event:
-    """kind: 같은 발언, 같은 단계에서 따로 보내는 결과를 구분한다."""
+def judgment_event(broadcast: str, p: Judgment, *kind: str, start: str) -> Event:
+    """kind: 같은 발언, 같은 단계에서 따로 보내는 결과를 구분한다. start: 발언이 시작한 시각."""
     made = event_id(broadcast, p.broadcastSessionId, p.utteranceId, p.stage, *kind)
-    return Event(made, "STT_JUDGMENT_RESULT", broadcast, p.model_dump_json())
+    span = p.broadcastSessionId, start, p.spokenAt
+    return Event(made, "STT_JUDGMENT_RESULT", broadcast, p.model_dump_json(), *span)
 
 
 def gap_event(broadcast: str, p: AnalysisGap) -> Event:
-    made = event_id(broadcast, p.broadcastSessionId, "ANALYSIS_GAP", p.gapStartedAt, p.reason)
-    return Event(made, "ANALYSIS_GAP", broadcast, p.model_dump_json())
+    parts = [broadcast, p.broadcastSessionId, "ANALYSIS_GAP", p.gapStartedAt, p.reason]
+    if p.reason == "RESULT_DROPPED":  # 시작이 같고 끝이 다른 구간을 뒤에 또 알릴 수 있다
+        parts.append(p.gapEndedAt)
+    span = p.broadcastSessionId, p.gapStartedAt, p.gapEndedAt
+    return Event(event_id(*parts), "ANALYSIS_GAP", broadcast, p.model_dump_json(), *span)
+
+
+def dropped_event(broadcast: str, session: str, start: str, end: str) -> Event:
+    """버린 결과의 구간을 알리는 이벤트. 구간이나 방송 ID가 틀리면 오류를 낸다."""
+    if start == end:  # 1ms보다 짧은 발언. 계약의 구간은 끝이 시작보다 늦어야 한다
+        end = utc(dt.datetime.fromisoformat(end) + dt.timedelta(milliseconds=1))
+    made = gap_event(
+        broadcast,
+        AnalysisGap(
+            broadcastSessionId=session, gapStartedAt=start, gapEndedAt=end, reason="RESULT_DROPPED"
+        ),
+    )
+    entry(made)
+    return made
 
 
 def entry(event: Event) -> dict[str, str]:
@@ -142,6 +171,13 @@ def entry(event: Event) -> dict[str, str]:
         timestamp=utc(dt.datetime.now(dt.UTC)),
         payload=event.payload,
     ).model_dump()
+
+
+def why(e: Exception) -> object:
+    """로그에 적을 오류의 까닭. 오류 글에는 받은 값이 들어 있어 틀린 필드와 종류만 적는다."""
+    if isinstance(e, ValidationError):
+        return [(d["loc"], d["type"]) for d in e.errors()]
+    return type(e).__name__
 
 
 def position_ms(start_s: float, last: int | None) -> int:
