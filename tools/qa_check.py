@@ -5,7 +5,7 @@
     .venv/Scripts/python tools/qa_check.py run         # 확정한 질문 40개와 이전 가격 질문 15번을 묻는다
     .venv/Scripts/python tools/qa_check.py score       # 저장된 모델의 답으로 다시 채점한다(외부 호출 없음)
 
-모델의 답은 results/real-qa-check.json에 그대로 남긴다. 이미 물은 것은 다시 묻지 않고, 재시도하지 않는다. 확정한 것(FIXED)과 다르면 부르지 않는다.
+모델의 답은 results/real-qa-check.json에, 질문마다의 답과 판정은 real-qa-check.csv에 남긴다. 이미 물은 것은 다시 묻지 않고, 재시도하지 않는다. 확정한 것(FIXED)과 다르면 부르지 않는다.
 """
 import argparse
 import hashlib
@@ -18,14 +18,22 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from lc import display, models, packs, qa  # noqa: E402
-from lc.bench import pct  # noqa: E402
+from lc.bench import pct, write_csv  # noqa: E402
 from lc.numbers import digits, equal, read  # noqa: E402
 from lc.runner import load  # noqa: E402
 from app.model_client import CallResult, OllamaClient  # noqa: E402
 
 DATA, HOME, RESULT = ROOT / "tools" / "data" / "qa-check", Path.home() / ".lc-private" / "qa-check", ROOT / "results" / "real-qa-check.json"
 BUDGET = 150  # A가 쓸 수 있는 실제 호출(연습 포함)
-FIXED = {}
+# 측정 전에 확정한 SHA-256(줄바꿈은 LF로 맞춰 센다). 바꾸지 않는다
+FIXED = {"questions.json": "2088410eb13dc618c09ea442d5be59ec558f3697a4671887e0d494d45371c131",
+         "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
+         "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
+         "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
+         "qa.py": "f2de911a2d6c463971e637ddf022b6dc7a9edb6b464b9cf00049b7c394a509b0",
+         "grounding.py": "66929ba1c81106eafc578765f1d7a61def97afb439ed285a58dd5ea69b928b09",
+         "numbers.py": "a5a307e4a44d4693c4ebbb0279845a314b419b26bcbbfc74bbadef52f1961e4f"}
+TABLE = ["번호", "종류", "질문", "결과", "화면에 나온 답", "근거", "버린 답(이유)", "판정", "틀린 수", "걸린 시간(밀리초)"]
 KINDS = {"답": 22, "없음": 8, "다름": 4, "효능": 4}  # 종류마다 맞아야 하는 수
 sha = lambda text: hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()
 read_json = lambda path: json.loads(path.read_text(encoding="utf-8"))
@@ -172,7 +180,9 @@ def score(args):
     old_ids = {q["id"] for q in plan()[-1][0]["questions"]}
     new, old = [r for r in rows if r["q"]["id"] not in old_ids], [r for r in rows if r["q"]["id"] in old_ids]
     count = {k: [sum(r["ok"] for r in new if r["q"]["kind"] == k), sum(r["q"]["kind"] == k for r in new)] for k in KINDS}
-    took = [r["took_ms"] / 1000 for r in rows]
+    took = [r["took_ms"] / 1000 for r in rows if result["records"][r["key"]]["prompt_sha"]]  # 모델을 부르지 않은 질문은 뺀다
+    write_csv(RESULT.with_suffix(".csv"), TABLE, [dict(zip(TABLE, [r["key"], r["q"]["kind"], r["q"]["q"], r["row"]["status"], display.qa_view(r["row"])["answer"], " / ".join(f"{x.key}: {x.text}" for s in r["row"]["sides"] for x in s["lines"]),
+                                                                " / ".join(f"{s['answer']} ({s['reason']})" for s in r["row"]["sides"] if s["state"] == qa.DROPPED), "O" if r["ok"] else "X", " ".join(r["wrong"]), r["took_ms"]])) for r in rows])
     summary = {"맞은 수": {k: f"{a}/{b} (기준 {KINDS[k]})" for k, (a, b) in count.items()}, "이전 가격 질문": f"{sum(r['ok'] for r in old)}/{len(old)}",
                "틀린 금액·수량이 든 답": sum(bool(r["wrong"]) for r in rows), "수가 근거와 달라 버린 답": sum(x["state"] == qa.DROPPED for r in rows for x in r["row"]["sides"]),
                "걸린 시간": {"p50": pct(took, 50), "p95": pct(took, 95), "최대": round(max(took) * 1000, 1)}, "호출": {"측정": sum(bool(r["prompt_sha"]) for r in result["records"].values()), "연습": result["practice_calls"]}}
