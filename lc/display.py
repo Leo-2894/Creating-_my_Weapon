@@ -220,17 +220,19 @@ def fix_text(f):
 
 def qa_view(r):
     """Qa.ask()의 한 줄 → {"answer": 답, "notes": [덧붙일 말]}."""
-    if r["status"] == "버림":
-        answer = "답을 버렸습니다: " + ("없는 자막을 근거로 들었습니다" if "없는 자막" in r["reason"] else "답 형식이 맞지 않습니다")
+    if r["status"] == "버림" and not r["answer"]:
+        answer = "답을 버렸습니다: 답 형식이 맞지 않습니다"
     elif r["status"] == "실패":
         answer = f"답을 받지 못했습니다: {gap_reason(r['reason'])}"
     else:
         answer = r["answer"]
     notes = []
-    if r["evidence"]:
-        notes.append("근거: " + ", ".join(f"{i}번 자막({duration(t)})" for i, t in r["evidence"]))
+    starts = dict(r["evidence"])
+    for side in r["sides"]:
+        if side["state"] == "답":
+            notes.append(f"근거({side['source']}): " + ", ".join(f"{i}번 자막 {clock(starts[i])} \"{x.text}\"" if (i := x.key) in starts else x.text for x in side["lines"]))
     if r["words"]:
-        notes.append("답에 규칙 단어가 있습니다: " + ", ".join(r["words"]))
+        notes.append("답에 규칙 단어나 효능을 말하는 표현이 있습니다: " + ", ".join(r["words"]))
     if r["dropped"]:
         notes.append(f"자막이 길어 앞의 {r['dropped']}줄은 빼고 답했습니다")
     return {"answer": answer, "notes": notes + [f"걸린 시간 {secs(r['took_ms'])}"]}

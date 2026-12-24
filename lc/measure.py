@@ -184,6 +184,7 @@ def qa_main(args):
     m = models.pick(models.read(), args.model) if args.model else models.read()[0]
     client = OllamaClient(m["model"], timeout=60.0, think=m.get("think")) if real else qa.MockQaClient()
     s = live.Session(live.MockLiveEngine(), context.MockContextClient(), work / "out", work / "raw", ctx_out=io.StringIO(), qa_client=client)
+    s.qa = qa.Qa(s, load("criteria.json")["criteria"], client, m["model"], info=qa.goods(""))  # 이 대본의 상품은 시험용 상품 정보에 없다. 방송의 말만 본다
     for i, text in enumerate(load("qa_script.json")["lines"]):
         s.lines.append({"id": i + 1, "start": i * 4.0, "end": i * 4.0 + 3.5, "text": text, "confirmed_at": i * 4.0 + 4})
     rows = []

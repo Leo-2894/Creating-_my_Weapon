@@ -36,7 +36,7 @@
   #board { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
   @media (max-width: 700px) { #board { grid-template-columns: minmax(0, 1fr); } }
   #warns { max-height: 45vh; overflow-y: auto; } #subs { max-height: 50vh; overflow-y: auto; }
-  #qa_list { max-height: 35vh; overflow-y: auto; } #qa_list > div { border-top: 1px solid #ccc; padding: 4px 0; } #question { width: 100%; box-sizing: border-box; }
+  #qa_list { max-height: 35vh; overflow-y: auto; } #qa_list > div { border-top: 1px solid #ccc; padding: 4px 0; white-space: pre-line; overflow-wrap: anywhere; } #goods { margin: 4px 0; padding-left: 18px; } #question { width: 100%; box-sizing: border-box; }
   [hidden] { display: none !important; }
   #tabs { border-bottom: 2px solid #06c; margin: 8px 0; } #tabs button { margin: 0 4px 0 0; padding: 6px 16px; border: 1px solid #999; border-bottom: 0; background: #eee; color: #222; }
   #tabs button[aria-pressed=true] { background: #06c; color: #fff; font-weight: bold; }
@@ -113,11 +113,16 @@
   <section>
     <h2>질문하기</h2>
     <form id="ask">
-      <label>방송 내용 질문 <input id="question" maxlength="500" autocomplete="off" placeholder="예: 지금 소개하는 상품은 얼마야?"></label>
+      <label>상품과 방송 내용 질문 <input id="question" maxlength="500" autocomplete="off" placeholder="예: 지금 소개하는 상품은 얼마야?"></label>
       <button id="ask_go">묻기</button>
       <button id="export_qa" type="button">질문·답 추출</button>
       <div id="qa_msg" aria-live="polite"></div>
     </form>
+    <details id="d_goods">
+      <summary>시험용 상품 정보: <span id="goods_name"></span></summary>
+      <div class="help">지어낸 값입니다. 실제 상품 DB와 연결되어 있지 않습니다.</div>
+      <ul id="goods"></ul>
+    </details>
     <div id="qa_list" aria-live="polite"></div>
   </section>
 </div>
@@ -145,7 +150,7 @@
   <h2>질문에 답하는 모델</h2>
   <label>모델 <select id="m_qa"></select></label>
   <div class="help" id="n_qa"></div>
-  <div class="help">물을 때만 지금까지의 자막과 질문을 이 모델에 보냅니다. 답은 틀릴 수 있으니 근거 자막을 확인하세요.</div>
+  <div class="help">물을 때만 시험용 상품 정보, 지금까지의 자막, 질문을 이 모델에 보냅니다. 답의 금액과 수량이 근거와 다르면 답을 버리고 근거를 보여 줍니다. 그래도 답은 틀릴 수 있으니 근거를 확인하세요.</div>
   <details id="d_rare">
   <summary>덜 쓰는 설정</summary>
   <fieldset id="edit">
@@ -417,7 +422,7 @@ function showNotes() {
 }
 
 // 상품군과 상품(LC-57). 재생을 시작할 때의 선택으로 판정하고, 재생 중에 바꾼 것은 다음 재생부터 쓴다
-let packs = [], packUsed = null;  // packUsed: {text: 서버가 받은 판정 기준, picked: 그때의 선택}
+let packs = [], goodsInfo = {}, packUsed = null;  // packUsed: {text: 서버가 받은 판정 기준, picked: 그때의 선택}
 const packOf = () => packs.find(p => p.category === $("category").value);
 function packPicked() {
   const p = packOf();
@@ -429,6 +434,8 @@ function drawPack() {
   const same = packUsed && JSON.stringify(now) === packUsed.picked;
   $("pack_now").textContent = !packUsed ? `판정 기준: ${text}` : `${sid ? "지금 판정" : "지난 재생의 판정"}: ${packUsed.text}` + (same ? "" : ` → 다음 재생부터: ${text}`);
   $("approved_box").hidden = !p.needs_approved;
+  const goods = packUsed ? JSON.parse(packUsed.picked).product : now.product;  // 정지 뒤에도 다음 재생 전까지 질문은 지난 재생의 상품으로 답한다
+  $("goods_name").textContent = goods; drawLines($("goods"), "li", goodsInfo[goods] || []);
   $("pack_note").replaceChildren(...[p.needs_approved && !now.approved ? p.no_approved : "", p.notice].filter(Boolean).map(t => {
     const d = document.createElement("div"); d.textContent = t; return d;
   }));
@@ -604,7 +611,7 @@ $("play").onclick = async () => {
 
 (async () => {  // 모델 목록과 편집 범위는 서버가 정한다
   const c = await (await fetch("/api/config")).json();
-  packs = c.packs; $("category").replaceChildren(...packs.map(p => new Option(p.category, p.category))); pickCategory();
+  packs = c.packs; goodsInfo = c.goods; $("category").replaceChildren(...packs.map(p => new Option(p.category, p.category))); pickCategory();
   models = c.models; fixModels = c.fix_models;
   for (const use of USES) {
     const sel = $("m_" + use);

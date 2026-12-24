@@ -922,6 +922,7 @@ def make_handler(app, port_check=True):
                 words = {**models.WORDS_ONLY, "text": "단어 목록만", "notice": "이 PC 안에서 단어 목록만으로 고칩니다. 자막이 밖으로 나가지 않습니다"}
                 return self._send(200, {"models": shown, "default": app.default_model, "fix_models": [words, *shown],
                                         "default_fix": app.default_fix, "limits": edit.LIMITS, "packs": packs_view,
+                                        "goods": {x["name"]: [f"{k}: {v}" for k, v in qa.goods(x["name"])["facts"]] for p in packs.read().values() for x in p["products"]},
                                         "stt": app.stt_view(), "classifier": app.classifier_view()})
             if u.path == "/api/classifier":
                 return self._send(200, app.classifier_view())

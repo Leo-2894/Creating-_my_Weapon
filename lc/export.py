@@ -13,7 +13,7 @@ FIELDS = ["줄 번호", "시작", "끝", "대사", "자막 걸린 시간(초)", 
           "카드 번호", "카드 마지막 상태", "카드 상태가 바뀐 시각",
           "상품군", "상품",
           "분류기", "분류기 유형과 점수", "의견이 다른가", "분류기 이름"]  # 새 열은 뒤에만 더한다
-QA_FIELDS = ["번호", "물은 위치", "질문", "결과", "답", "근거 자막 번호", "근거 시각", "걸린 시간(초)", "걸린 단어", "길어서 뺀 자막 줄 수", "답한 모델", "버리거나 실패한 이유"]
+QA_FIELDS = ["번호", "물은 위치", "질문", "결과", "답", "근거 자막 번호", "근거 시각", "걸린 시간(초)", "걸린 단어", "길어서 뺀 자막 줄 수", "답한 모델", "버리거나 실패한 이유", "상품 정보 근거", "둘이 다른가", "버린 답"]  # 새 열은 뒤에만 더한다
 AI_RESULTS = {"AI": "경고", "AI 통과": "통과", "AI 공백": "답 없음", "상한 초과": "호출 한도 도달", "정지 취소": "정지해서 판정 안 함"}
 ASKED = ("경고", "통과", "답 없음", "확인 대기")  # AI에 물은 줄(대기 포함)
 
@@ -80,7 +80,8 @@ def fixed(line, tries):
 def qa_rows(asked):
     return [[r["id"], clock(r["asked_at"]), safe(r["question"]), r["status"], safe(r["answer"]), ", ".join(str(i) for i, _ in r["evidence"]),
              ", ".join(clock(t) for _, t in r["evidence"]), f"{r['took_ms'] / 1000:.1f}", safe(", ".join(r["words"])), r["dropped"],
-             safe(r["model"]), r["reason"]] for r in asked]
+             safe(r["model"]), r["reason"], ", ".join(x.text for s in r["sides"] for x in s["lines"] if x.key not in dict(r["evidence"])), "다름" if r["differs"] else "",
+             safe(" / ".join(s["answer"] for s in r["sides"] if s["state"] == "버린 답"))] for r in asked]
 
 
 def save(folder, run_id, table, name="대사", fields=FIELDS):
