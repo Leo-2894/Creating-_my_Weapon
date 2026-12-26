@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<!-- tasks-vision 라이브러리는 사용 지표를 구글로 보내고 끄는 옵션이 없다. 이 정책이 외부 연결을 모두 막는다. -->
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>손동작 시험</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light; --line: #c9ced6; --accent: #0b5cad; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 20px; font: 16px/1.5 system-ui, "Malgun Gothic", sans-serif; color: #1b1f24; background: #f4f6f8; }
+  main { max-width: 1160px; margin: 0 auto; display: grid; gap: 16px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  p { margin: 0; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  button { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; }
+  button.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible { outline: 3px solid #f0a500; outline-offset: 2px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .cols { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .fake { color: #5a6472; font-size: 14px; }
+  #error { border: 2px solid #b3261e; color: #8c1d18; background: #fdecea; white-space: pre-line; }
+  #guide { font-size: 34px; font-weight: 700; text-align: center; background: #10243b; color: #fff; }
+  #guide small { display: block; font-size: 16px; font-weight: 400; }
+  video { width: 100%; aspect-ratio: 4 / 3; background: #1b1f24; border-radius: 8px; transform: scaleX(-1); display: block; }
+  progress { width: 100%; height: 22px; accent-color: var(--accent); }
+  #did { font-size: 19px; font-weight: 700; min-height: 1.5em; }
+  #product { font-size: 26px; font-weight: 700; }
+  #chat ul { margin: 0; padding-left: 20px; }
+  table { border-collapse: collapse; margin: 4px 0 16px; }
+  th, td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
+</style>
+</head>
+<body>
+<main>
+  <h1>손동작으로 상품 넘기기와 채팅 접기: 웹캠 시험</h1>
+  <p>브이는 <b>다음 상품</b>, 주먹은 <b>채팅 접기·펴기</b>입니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다.</p>
+
+  <section id="error" role="alert" hidden></section>
+  <section id="guide" hidden><span id="guideBig" aria-live="assertive"></span><small id="guideSmall"></small></section>
+
+  <div class="cols">
+    <section>
+      <h2>카메라</h2>
+      <video id="video" muted playsinline aria-label="내 카메라 영상"></video>
+      <p id="seen">카메라가 꺼져 있습니다.</p>
+      <progress id="hold" max="1" value="0" aria-label="손 모양 유지"></progress>
+      <p id="did" role="status"></p>
+      <div class="buttons">
+        <button id="camera" class="main">카메라 켜기</button>
+        <button id="exam" disabled>시험 시작</button>
+        <button id="ready" class="main" hidden>준비됐어요</button>
+      </div>
+    </section>
+
+    <div class="cols">
+      <section>
+        <h2>소개 상품 <span class="fake">(지어낸 값)</span></h2>
+        <p id="product"></p>
+        <p id="detail"></p>
+        <div class="buttons">
+          <button id="prev">이전 상품</button>
+          <button id="next">다음 상품</button>
+        </div>
+      </section>
+      <section>
+        <h2>채팅 <span class="fake">(지어낸 값)</span></h2>
+        <div id="chat">
+          <ul>
+            <li>시청자1: 색상은 몇 가지예요?</li>
+            <li>시청자2: 배송은 언제 오나요?</li>
+            <li>시청자3: 방금 들어왔어요!</li>
+          </ul>
+        </div>
+        <div class="buttons"><button id="fold" aria-expanded="true" aria-controls="chat">채팅 접기</button></div>
+      </section>
+    </div>
+  </div>
+
+  <section id="result" hidden>
+    <h2>결과 표</h2>
+    <div id="tables"></div>
+    <div class="buttons"><button id="copy" class="main">결과를 글로 복사</button> <span id="copied" role="status"></span></div>
+  </section>
+</main>
+<script type="module" src="page.mjs"></script>
+</body>
+</html>

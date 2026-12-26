@@ -21,6 +21,7 @@ jobs:
           ruff check --select ANN .
           python -m unittest discover -s tests
       - run: node tools/check-links.js
+      - run: node --test gesture/gesture.test.mjs
       - name: Docker 이미지를 만들고 Redis와 함께 띄워 모의로 끝까지 보내기
         env:
           ENGINE_MODE: mock  # 외부 AI와 AWS를 부르지 않는다
