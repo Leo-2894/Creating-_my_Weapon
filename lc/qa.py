@@ -22,6 +22,7 @@ NO_CLAIM_TEXT = "이 상품이 증상이나 몸에 효과가 있다고 답할 �
 PRODUCT, TALK = "시험용 상품 정보", "방송"
 CLEAN, DROPPED, QUOTED = "답", "버린 답", "다른 값"
 NO_SOURCE = "없는 근거를 듦"
+THAT = re.compile(r"그건|그거|그것|그게|그걸|(?<![가-힣])그\s")  # 앞선 질문의 상품을 가리키는 말
 # 효과가 있는지 묻는 말. 걸리면 모델에 묻지 않는다. 못 잡은 것은 모델이 effect로 알린다
 EFFECT = re.compile(r"효과|효능|효험|도움\s?(?:이\s?)?(?:되|돼|될|된|줄|주)|치료|완치|예방|완화|개선|낫(?:나|는|게|는다|지|아|습|고)|나아(?:요|져|지|질|진)|나을|없어(?:지|져|진|질)|사라(?:지|져|진|질)"
                     r"|좋아(?:지|져|진|질)|에\s?(?:도\s?)?(?:좋(?:아|나|은가|을까|습|다|대|죠)|직빵|특효)|(?:살|체중|머리)\S?\s?(?:이\s?)?빠")
@@ -32,6 +33,11 @@ def goods(name):
     """시험용 상품 정보. 없는 상품이면 빈 정보. others: 시험용 상품 전체를 부르는 말."""
     products = load("products.json")["products"]
     return {"words": [], "facts": [], **products.get(name, {}), "others": [w for p in products.values() for w in p["words"]]}
+
+
+def josa(word, closed, open_):
+    """word 뒤에 붙일 조사. 받침이 있으면 closed."""
+    return closed if (ord(word[-1]) - 0xAC00) % 28 else open_
 
 
 def pick_lines(lines):
@@ -104,11 +110,25 @@ class Qa:
     def _sources(self, lines):
         """번호 → Line. 방송의 줄에는 바로 앞줄과, 앞에서 마지막으로 말한 상품을 함께 둔다."""
         out = {f"P{i}": Line(f"P{i}", f"{label}: {value}", item=grounding.OWN) for i, (label, value) in enumerate(self.info["facts"], 1)}
-        before = item = ""
+        before, item, kind = "", "", ()
         for i, text in lines:
-            out[str(i)] = Line(i, text, before, item)
-            before, item = text, (self.items.all(text) or [item])[-1]
+            here, last = (i, text) if self.items.other_kind(text) else (), (self.items.all(text) or [""])[-1]
+            if self.items.renamed(text):
+                kind = here if last == grounding.OWN else ()
+            out[str(i)] = Line(i, text, before, item, here or kind)
+            before, item = text, last or item
         return out
+
+    def _asked_kind(self, question):
+        """질문이 부른 '치즈 보리 과자' 같은 이름들. '그건 얼마예요?'면 앞선 질문에서 마지막으로 말한 상품을 본다."""
+        named = lambda q: self.items.renamed(q) or any(x != grounding.OWN for x in self.items.topics(q))
+        if THAT.search(question) and not named(question):
+            question = next((r["question"] for r in reversed(self.rows) if named(r["question"])), "")
+        return self.items.other_kind(question)
+
+    def _kind_note(self, what):
+        name = self.info["words"][0]
+        return f"{what} 지금 파는 {name}{josa(name, '과', '와')} 다른 종류일 수 있습니다."
 
     def _side(self, name, said, question, sources, past):
         """한쪽의 답을 근거와 견준다. 근거와 다르면 답을 버리고 근거를 남긴다."""
@@ -141,6 +161,12 @@ class Qa:
         return {"source": PRODUCT if side["source"] == TALK else TALK, "state": QUOTED, "answer": "", "reason": "", "lines": found} if found else None
 
     def _text(self, side, starts):
+        """한쪽의 답. 방송에서 '초코 보리 과자'라고 말한 줄이 근거이거나 그 뒤의 줄이면 바로 아래에 알린다(LC-66)."""
+        said = {k: t for x in side["lines"] if x.kind for k, t in (x.kind, (x.key, x.text))}
+        note = self._kind_note("방송에서 한 말: " + ", ".join(f'{clock(starts[k])} "{said[k]}"' for k in sorted(said)) + ".") if said else ""
+        return "\n".join([self._side_text(side, starts)] + [note] * bool(note))
+
+    def _side_text(self, side, starts):
         at = lambda x: clock(starts[x.key])
         name = side["source"]
         # 뜻이 앞줄에 있을 수 있어("두 개 세트예요." 다음 줄의 값) 답을 버리고 보여 줄 때는 앞줄도 함께 보인다
@@ -202,7 +228,9 @@ class Qa:
             plain = " ".join(x["answer"] for x in sides if x["state"] == CLEAN)
             approved = self.s.about["approved"]
             fixed = {NOT_FOUND: NOT_FOUND_TEXT, NO_CLAIM: NO_CLAIM_TEXT + (f". 인정받은 기능성으로 적힌 문구: {approved}" if approved else "")}
-            text = fixed.get(status) or "\n".join(["상품 정보와 방송의 말이 다릅니다. 둘 다 확인해 주세요."] * two + [self._text(x, starts) for x in sides])
+            asked = self._asked_kind(question) if sides else []
+            note = [self._kind_note("물어보신 " + ", ".join(f'"{x}"' for x in asked) + josa(asked[-1], "은", "는"))] if asked else []
+            text = fixed.get(status) or "\n".join(note + ["상품 정보와 방송의 말이 다릅니다. 둘 다 확인해 주세요."] * two + [self._text(x, starts) for x in sides])
             row.update(status=status, answer=text, plain=plain or fixed.get(status, ""), reason=reason, differs=two, sides=sides,
                        evidence=[(x.key, starts[x.key]) for side in sides if side["source"] == TALK for x in side["lines"]],
                        words=sorted({w for _, w in judge.rule_hits(plain, self.criteria)} | set(EFFECT.findall(plain))), took_ms=(time.perf_counter() - t0) * 1000)

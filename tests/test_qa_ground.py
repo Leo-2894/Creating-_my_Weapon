@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import unittest
+from types import SimpleNamespace
 
 from lc import display, grounding, numbers, packs, qa
 from test_correct_qa import CRITERIA, Say
@@ -240,6 +241,80 @@ class Answers(Base):
             r = self.ask("얼마예요?", reply(("24,000원입니다", "P2")), [f"오늘은 {name} 보여 드릴게요.", "이만 이천 원이에요."])
             self.assertTrue(r["differs"], name)
             self.assertIn("이만 이천 원이에요", r["answer"])
+
+    KINDS = ("초코", "치즈", "비건", "유기농", "도라지", "매운", "명품", "프리미엄")
+    PLAIN_FRONT = ("", "이 ", "그 ", "저 ", "이번 ", "저희 ", "우리 ", "오늘 ", "지금 ", "방금 ", "제품은 ", "상품은 ", "오늘은 ", "저희의 ", "이번은 ")
+    PRODUCTS = {"보습 크림": "과", "세안제": "와", "홍삼 제품": "과", "유산균 제품": "과", "보리 과자": "와", "사과즙": "과"}
+
+    def quick(self, question, answer, lines, product):
+        """재생을 띄우지 않고 묻는다."""
+        about = packs.pick(next(c for c, p in packs.read().items() if any(x["name"] == product for x in p["products"])), product)
+        s = SimpleNamespace(lines=[{"id": i, "start": i * 4.0, "text": t} for i, t in enumerate(lines, 1)], received=0.0, about=about, screen_text=lambda x: x["text"])
+        self.qa = qa.Qa(s, CRITERIA, Say(answer))
+        return self.qa.ask(question)
+
+    def test_other_kind_said_on_air(self):  # W-1: 방송에서 '초코 보리 과자'라고 말함
+        for product, josa in self.PRODUCTS.items():
+            for kind in self.KINDS:
+                name = f"{kind} {product}"
+                for lines in ([f"{name} 만 천 원이에요."], [f"{name} 볼게요.", "만 천 원이에요."], [f"{name} 볼게요.", "인기가 많아요.", "만 천 원이에요."]):
+                    n = len(lines)
+                    quote = ", ".join(f'00:{i * 4:02} "{lines[i - 1]}"' for i in sorted({1, n}))
+                    note = f"방송에서 한 말: {quote}. 지금 파는 {product}{josa} 다른 종류일 수 있습니다."
+                    # 답, 버린 답, 모델이 빠뜨린 다른 값
+                    for a, state in ((reply(None, ("11,000원입니다", n)), "방송 "), (reply(None, ("7,777원입니다", n)), "방송: 답을 버렸습니다"), (reply((qa.goods(product)["facts"][1][1] + "입니다", "P2")), "방송: 다른 값이 있어")):
+                        out = self.quick("얼마예요?", a, lines, product)["answer"].split("\n")
+                        self.assertEqual(out.count(note), 1, (out, note))
+                        self.assertTrue(out[out.index(note) - 1].startswith(state), out)
+                        self.assertFalse(any(x.startswith("물어보신") for x in out))
+        r = self.quick("얼마예요?", reply(None, ("9,900원입니다", 2)), ["초코 보리 과자 보셨죠.", "보리 과자는 구천구백 원이에요."], "보리 과자")
+        self.assertNotIn("다른 종류", r["answer"])  # 이 상품의 이름을 다시 부름
+
+    def test_other_kind_in_the_question(self):  # W-2: '치즈 보리 과자는 얼마예요?'
+        for product, josa in self.PRODUCTS.items():
+            for kind in self.KINDS:
+                name = f"{kind} {product}"
+                for q, a in ((f"{name} 얼마예요?", reply((qa.goods(product)["facts"][1][1] + "입니다", "P2"))), (f"{name}에 우유가 들어가요?", reply(("성분이 적혀 있습니다", "P6"))), (f"{name} 얼마예요?", reply(("7,777원입니다", "P2")))):
+                    r = self.quick(q, a, [], product)
+                    note = f'물어보신 "{name}"{"은" if josa == "과" else "는"} 지금 파는 {product}{josa} 다른 종류일 수 있습니다.'
+                    self.assertEqual(r["answer"].split("\n")[0], note)
+                    self.assertNotIn("다른 종류", r["plain"])
+                    self.qa.client = Say(a)
+                    r = self.qa.ask("그건 얼마예요?")
+                    self.assertEqual((r["answer"].split("\n")[0], r["answer"].count(note)), (note, 1))
+                    self.assertNotIn("다른 종류", self.qa.client.prompts[-1])
+        for q in ("사과즙은 얼마예요?", "그건 얼마예요?"):  # 앞선 질문에서 마지막으로 말한 것은 이 상품
+            self.qa.client = Say(reply(("19,900원입니다", "P2")))
+            r = self.qa.ask(q)
+            self.assertEqual(r["status"], qa.ANSWERED)
+            self.assertNotIn("다른 종류", r["answer"])
+        r = self.quick("치즈 보리 과자는 얼마예요?", reply(("9,900원입니다", "P2"), ("11,000원입니다", 1), differs=True), ["초코 보리 과자는 만 천 원이에요."], "보리 과자")
+        self.assertEqual(r["answer"], '물어보신 "치즈 보리 과자"는 지금 파는 보리 과자와 다른 종류일 수 있습니다.\n상품 정보와 방송의 말이 다릅니다. 둘 다 확인해 주세요.\n시험용 상품 정보: 9,900원입니다\n방송 00:04: 11,000원입니다\n'
+                                      '방송에서 한 말: 00:04 "초코 보리 과자는 만 천 원이에요.". 지금 파는 보리 과자와 다른 종류일 수 있습니다.')
+
+    def test_no_kind_notice(self):  # W-3: 이름만 부르거나 가리키는 말, 파는 사람, 때, 소개하는 말만 붙음
+        for product in self.PRODUCTS:
+            for front in self.PLAIN_FRONT:
+                r = self.quick(f"{front}{product} 얼마예요?", reply(None, ("11,000원입니다", 2)), [f"{front}{product} 볼게요.", "만 천 원이에요."], product)
+                self.assertEqual(r["status"], qa.ANSWERED, front)
+                self.assertNotIn("다른 종류", r["answer"], front)
+        for q, a, status in (("초코 보리 과자는 얼마예요?", reply(), qa.NOT_FOUND), ("초코 보리 과자가 감기에 좋아요?", reply(), qa.NO_CLAIM), ("초코 보리 과자는 얼마예요?", {}, qa.REJECTED)):
+            r = self.quick(q, a, ["초코 보리 과자는 만 천 원이에요."], "보리 과자")
+            self.assertEqual(r["status"], status)
+            self.assertNotIn("다른 종류", r["answer"])
+
+    def test_what_counts_as_another_kind(self):
+        info = qa.goods("보리 과자")
+        items = grounding.Items(info["words"], info["others"])
+        for text, names in (("‘초코’ 보리 과자", ["초코 보리 과자"]), ("매운보리과자", ["매운보리과자"]), ("초코 보리 과자랑 100% 보리 과자", ["초코 보리 과자", "100% 보리 과자"]), ("저희 초코 보리 과자", ["초코 보리 과자"]),
+                            ("보리 과자", []), ("안녕하세요. 보리 과자", []), ("타사 보리 과자", []), ("초코맛 보리 과자", []), ("초코 과자", []), ("매운 과자", [])):
+            self.assertEqual(items.other_kind(text), names, text)
+        two, a = "초코 보리 과자랑 사과즙 있어요.", lambda n: reply(None, ("7,777원입니다", n))
+        self.assertIn("다른 종류", self.quick("얼마예요?", a(1), [two], "보리 과자")["answer"])
+        self.assertNotIn("다른 종류", self.quick("얼마예요?", a(2), [two, "만 천 원이에요."], "보리 과자")["answer"])  # 마지막으로 말한 것은 사과즙
+        self.quick("치즈 보리 과자는 얼마예요?", reply(("9,900원입니다", "P2")), [], "보리 과자")
+        self.qa.client = Say(reply(("9,900원입니다", "P2")))
+        self.assertNotIn("다른 종류", self.qa.ask("그거 말고, 보리 과자는 얼마예요?")["answer"])
 
     def test_another_product_said_on_air(self):  # R1-2: 방송에서 말한 그 상품의 값은 나간다
         lines = ["크림 보셨죠.", "이번엔 수건도 볼게요.", "인기가 많아요.", "팔천 원에 드려요.", "보습 크림은 이만 사천 원이에요."]

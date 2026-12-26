@@ -44,6 +44,9 @@ NOT_SUBJECT = re.compile(r".*(?:에|께|게|서|시|하|되|있|없|으|까지|�
 # 상품의 전체 이름을 불러도 다른 상품인 말: '타사 보습 크림', '어린이 보습 크림'
 OTHER_KIND = re.compile(r"(?:타사|다른|딴|경쟁|시중|일반|보통|예전|기존|구형|옛날|어린이|유아|아기|아이|베이비|키즈|남성|여성|남자|여자|미니|\S+맛|임산부|강아지|고양이|반려)\S*\s?(?:\S+\s)?$")
 
+FRONT = re.compile(r"([^\s.,?!~…\"'“”‘’()\[\]]+)([\s\"'“”‘’()\[\]]*)$")  # 이름 바로 앞의 말
+POINTING = re.compile("(?:이|그|저|이번|저희|우리|오늘|지금|방금|제품은|상품은)[은는의]?")  # 이 말만 붙었으면 다른 종류라고 알리지 않는다(LC-66). NOT_NAME은 '도라지', '매운'도 꾸미는 말로 봐서 쓰지 않는다
+
 # 질문이 무엇의 값을 묻는지 찾는 데 쓰는 말들. 아래에 걸리지 않고 남은 말을 상품의 이름으로 본다
 VALUE = re.compile(r"얼[마만].*|가격.*|값.*|금액.*|비용.*|단가.*|몇.*|용량.*|정가.*|정상가.*|판매가.*|할인.*|세일.*|특가.*|무게.*|크기.*|개수.*|총량.*")
 TAILS = re.compile(r"(이요|은요|는요|도요|만요|은|는|이|가|도|만|을|를|의)$")
@@ -82,12 +85,13 @@ PLAIN = frozenset("""
 
 
 class Line(NamedTuple):
-    """근거 한 줄. key: 상품 정보는 'P1', 방송은 줄 번호. before: 바로 앞줄의 글(한 문장이 두 줄로 나뉠 수 있다). item: 앞에서 마지막으로 말한 상품."""
+    """근거 한 줄. key: 상품 정보는 'P1', 방송은 줄 번호. before: 바로 앞줄의 글(한 문장이 두 줄로 나뉠 수 있다). item: 앞에서 마지막으로 말한 상품. kind: 그 상품을 '초코 보리 과자'처럼 부른 줄의 (번호, 글)."""
 
     key: object
     text: str
     before: str = ""
     item: str = ""
+    kind: tuple = ()
 
 
 class Items:
@@ -119,6 +123,19 @@ class Items:
         if NOT_NAME.fullmatch(name[1]) or name[1] + word in self.own:
             return OWN
         return name[1] + word
+
+    def other_kind(self, text):
+        """이 상품으로 봤지만 전체 이름 앞에 다른 말이 붙어 다른 종류일 수 있는 이름들: ['초코 보리 과자']."""
+        out = []
+        for start, end, name in self.spans(text):
+            m = FRONT.search(text[:start])
+            if name == OWN and "".join(text[start:end].split()) == self.full and m and not POINTING.fullmatch(m[1]):
+                out.append(m[1] + " " * bool(m[2]) + text[start:end])
+        return list(dict.fromkeys(out))
+
+    def renamed(self, text):
+        """다른 상품이나 이 상품의 전체 이름을 말했는가. '과자'처럼 짧은 이름은 앞에서 말한 것을 가리킬 수 있어 뺀다."""
+        return any(x != OWN for x in self.all(text)) or bool(self.full) and self.full in "".join(text.split())
 
     def topics(self, question):
         """질문이 값을 묻는 상품: '수건은 얼마예요?' → ['수건']. 이 상품이나 목록에 있는 상품이면 그 이름. 상품을 말하지 않았으면 []."""

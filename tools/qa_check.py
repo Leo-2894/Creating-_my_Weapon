@@ -29,8 +29,8 @@ FIXED = {"questions.json": "2088410eb13dc618c09ea442d5be59ec558f3697a4671887e0d4
          "rules.md": "7d7924e9588e009552cba2db421b96deb88e3ae8c18b33cf99d9d3fdd5f424f4",
          "products.json": "d87cea657bbc0cda323904c3034778030b0bfc12a6b465d23dcc101955f6ae28",
          "qa_script.json": "a7ceb5720317f8606e6fc018c8e7a6eddcc9b63072df8fa3aa7530cf092b0e72",
-         "qa.py": "c6bee3d69e754406fcb9b6e91bd566718b99a01d399c99ea8be06bdb46a2b18b",
-         "grounding.py": "3390ed7ec97436afc0c95873b2e70c6ef88cffe4478cfd94d72819793b865148",
+         "qa.py": "92e5ef77f41c4e4cf1bcde712e13a2e34c31fd687839b59501c23135ae1cda79",
+         "grounding.py": "4202a3bea6c1b2f5ecd220365c85f8a48cabbea84b33706613a94d96722cbc48",
          "numbers.py": "f447db8466ab96b6b7eea415475911c384c127cdf94727d921fb497f75cba936"}
 TABLE = ["번호", "종류", "질문", "결과", "화면에 나온 답", "근거", "버린 답(이유)", "판정", "틀린 수", "걸린 시간(밀리초)"]
 KINDS = {"답": 22, "없음": 8, "다름": 4, "효능": 4}  # 종류마다 맞아야 하는 수
