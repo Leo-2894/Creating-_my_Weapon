@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHold } from './rules.mjs';
-import { PLAN, createExam, reportText } from './exam.mjs';
+import { COMMANDS as FOUR, PLAN, SHAPES, createExam, reportText } from './exam.mjs';
 
 const V = { name: 'Victory', score: 0.9 };
 const F = { name: 'Closed_Fist', score: 0.9 };
@@ -92,79 +92,94 @@ test('진행 정도와 손을 풀어야 하는지를 알려 준다', () => {
 // ---- 시험 세는 법 ----
 
 const PLAN_SMALL = { tries: 2, restMs: 1000, restMaxMs: 3000, windowMs: 2000, talkMs: 10000 };
+const hand = (name, score = 0.9) => ({ name, score });
+
+test('시험할 네 모양만 알아보고, 브이와 주먹은 알아보지 않는다', () => {
+  assert.deepEqual(FOUR.map((n) => SHAPES[n]), ['검지 위로', '엄지 위로', '엄지 아래로', '엄지·검지·새끼 펴기']);
+  for (const name of ['Pointing_Up', 'Thumb_Up', 'Thumb_Down', 'ILoveYou']) {
+    assert.deepEqual(names(run([[0, 3000, hand(name)]], FOUR)), [name]);
+  }
+  assert.deepEqual(run([[0, 3000, V], [3000, 6000, F]], FOUR), []);
+});
 
 // 안내를 보고 손짓하는 사람을 흉내 낸다. act(view, 이 안내가 나온 뒤 지난 시간)가 그 프레임의 손 모양을 준다.
 function perform(exam, act, { until = () => false, maxMs = 200000 } = {}) {
-  const hold = createHold(COMMANDS);
+  const hold = createHold(FOUR);
   let key = '';
   let from = 0;
   for (let t = 0; t < maxMs; t += 33) {
     const view = exam.view();
     if (view.phase === 'done' || until(view)) return;
     if (view.phase === 'ready') exam.ready();
-    const now = `${view.phase}/${view.section}/${view.index}`;
+    const now = `${view.phase}/${view.index}`;
     if (now !== key) { key = now; from = t; }
     const hands = act(view, t - from);
     exam.step(t, hands, hold(t, hands));
   }
 }
-const follow = (view, ms) => (view.phase === 'go' && ms >= 200 ? [{ name: view.target, score: 0.9 }] : []);
+const follow = (view, ms) => (view.phase === 'go' && ms >= 200 ? [hand(view.target)] : []);
 
-test('안내대로 하면 구간과 손짓마다 정한 횟수만큼 성공으로 센다', () => {
+test('안내대로 하면 네 모양을 번갈아 정한 횟수만큼 성공으로 센다', () => {
   const exam = createExam(PLAN_SMALL);
-  perform(exam, follow);
+  const asked = [];
+  perform(exam, (view, ms) => {
+    if (view.phase === 'go' && ms === 0) asked.push(view.target);
+    return follow(view, ms);
+  });
+  assert.deepEqual(asked, ['Pointing_Up', 'Thumb_Up', 'Thumb_Down', 'ILoveYou', 'Pointing_Up', 'Thumb_Up', 'Thumb_Down', 'ILoveYou']);
   const r = exam.report();
   assert.equal(r.finished, true);
-  assert.deepEqual(r.rows.map(({ section, target, tries, ok, wrong, early }) => [section, target, tries, ok, wrong, early]), [
-    ['빈손', 'Victory', 2, 2, 0, 0],
-    ['빈손', 'Closed_Fist', 2, 2, 0, 0],
-    ['상품을 든 손', 'Victory', 2, 2, 0, 0],
-    ['상품을 든 손', 'Closed_Fist', 2, 2, 0, 0],
+  assert.deepEqual(r.rows.map(({ target, tries, ok, wrong, early }) => [target, tries, ok, wrong, early]), [
+    ['Pointing_Up', 2, 2, 0, 0],
+    ['Thumb_Up', 2, 2, 0, 0],
+    ['Thumb_Down', 2, 2, 0, 0],
+    ['ILoveYou', 2, 2, 0, 0],
   ]);
   assert.ok(r.medianMs >= 700 && r.medianMs < 740, `가운데 값 ${r.medianMs}`);
   assert.equal(r.talk.ms, 10000);
-  assert.deepEqual(r.talk.fires, { Victory: 0, Closed_Fist: 0 });
 });
 
-test('시간 안에 못 하면 실패, 다른 명령이 실행되면 따로 센다', () => {
+test('시간 안에 못 하면 실패이고, 네 모양 중 다른 모양으로 알아보면 따로 센다', () => {
   const exam = createExam(PLAN_SMALL);
-  const other = { Victory: 'Closed_Fist', Closed_Fist: 'Victory' };
   perform(exam, (view) => {
-    if (view.phase !== 'go' || view.section !== '빈손') return [];
-    return view.target === 'Victory' ? [{ name: other[view.target], score: 0.9 }] : [];
+    if (view.phase !== 'go') return [];
+    if (view.target === 'Thumb_Up') return [hand('Thumb_Down')]; // 네 모양 중 다른 모양
+    if (view.target === 'ILoveYou') return [F]; // 네 모양이 아닌 모양은 세지 않는다
+    return [];
   });
-  const [v, f] = exam.report().rows;
-  assert.deepEqual([v.tries, v.ok, v.wrong, v.medianMs], [2, 0, 2, null]);
-  assert.deepEqual([f.tries, f.ok, f.wrong], [2, 0, 0]);
+  assert.deepEqual(exam.report().rows.map(({ target, tries, ok, wrong, medianMs }) => [target, tries, ok, wrong, medianMs]), [
+    ['Pointing_Up', 2, 0, 0, null],
+    ['Thumb_Up', 2, 0, 2, null],
+    ['Thumb_Down', 2, 0, 0, null],
+    ['ILoveYou', 2, 0, 0, null],
+  ]);
 });
 
 test('걸린 시간은 그 손 모양을 처음 알아본 때부터 재고, 중간에 끊겨도 처음부터 잰다', () => {
   const exam = createExam({ ...PLAN_SMALL, tries: 1 });
-  perform(exam, (view, ms) => (view.phase === 'go' && (ms < 300 || ms >= 495) ? [{ name: view.target, score: 0.9 }] : []));
+  perform(exam, (view, ms) => (view.phase === 'go' && (ms < 300 || ms >= 495) ? [hand(view.target)] : []));
   const { medianMs } = exam.report();
   assert.ok(medianMs >= 1190 && medianMs < 1250, `가운데 값 ${medianMs}`);
 });
 
-test('안내 전에 실행된 것은 성공으로 세지 않고 따로 센다', () => {
+test('안내 전에 알아본 것은 성공으로 세지 않고 따로 센다', () => {
   const exam = createExam({ ...PLAN_SMALL, tries: 1 });
-  perform(exam, (view) => (view.phase === 'rest' && view.section === '빈손' && view.target === 'Victory' ? [V] : []));
-  const [v] = exam.report().rows;
-  assert.deepEqual([v.tries, v.ok, v.early], [1, 0, 1]);
+  perform(exam, (view) => (view.phase === 'rest' && view.target === 'Pointing_Up' ? [hand('Pointing_Up')] : []));
+  const [first] = exam.report().rows;
+  assert.deepEqual([first.tries, first.ok, first.early], [1, 0, 1]);
 });
 
-test('평소처럼 설명할 때 실제로 실행된 수와, 7가지 모양을 각각 명령으로 썼을 때의 수를 센다', () => {
+test('평소처럼 설명할 때 7가지 모양을 각각 명령으로 썼다면 잘못 실행됐을 수를 센다', () => {
   const exam = createExam({ ...PLAN_SMALL, tries: 1 });
   perform(exam, (view, ms) => {
     if (view.phase !== 'talk') return [];
-    if (ms < 1500) return [F]; // 주먹 한 번
-    if (ms >= 3000 && ms < 4500) return [{ name: 'Open_Palm', score: 0.9 }];
-    if (ms >= 6000 && ms < 7500) return [V, F]; // 서로 다른 명령이라 실제로는 실행되지 않는다
+    if (ms < 1500) return [F];
+    if (ms >= 3000 && ms < 4500) return [hand('Thumb_Up')];
+    if (ms >= 6000 && ms < 7500) return [V, F]; // 모양마다 그것만 명령으로 보므로 둘 다 센다
     return [];
   });
-  const { talk } = exam.report();
-  assert.deepEqual(talk.fires, { Victory: 0, Closed_Fist: 1 });
-  assert.deepEqual(talk.shapes, {
-    Closed_Fist: 2, Open_Palm: 1, Pointing_Up: 0, Thumb_Down: 0, Thumb_Up: 0, Victory: 1, ILoveYou: 0,
+  assert.deepEqual(exam.report().talk.shapes, {
+    Closed_Fist: 2, Open_Palm: 0, Pointing_Up: 0, Thumb_Down: 0, Thumb_Up: 1, Victory: 1, ILoveYou: 0,
   });
 });
 
@@ -178,27 +193,49 @@ test('화면이 멈춘 동안은 설명한 시간으로 세지 않는다', () =>
   assert.ok(exam.report().talk.ms <= 600, `${exam.report().talk.ms}`);
 });
 
-test('중간에 그만두면 끝까지 하지 않았다고 적고, 한 것까지만 보여 준다', () => {
+test('손짓을 하다 멈추면 다 채우지 않았다고 적고, 마친 안내만 센다', () => {
   const exam = createExam(PLAN_SMALL);
-  perform(exam, follow, { until: (view) => view.section === '빈손' && view.index === 2 });
+  // 여섯 번째 안내(엄지 위로)에서 다른 모양으로 알아본 뒤 멈춘다
+  let wrongMs = 0;
+  perform(exam, (view, ms) => {
+    if (view.index !== 5) return follow(view, ms);
+    if (view.phase === 'go') wrongMs = ms;
+    return view.phase === 'go' ? [hand('Thumb_Down')] : [];
+  }, { until: (view) => view.index === 5 && wrongMs > 1000 });
   const r = exam.report();
   assert.equal(r.finished, false);
-  assert.deepEqual(r.rows.map((x) => x.tries), [1, 1, 0, 0]);
-  assert.match(reportText(r), /끝까지 하지 않음/);
+  assert.deepEqual(r.rows.map((x) => [x.tries, x.ok, x.wrong]), [[2, 2, 0], [1, 1, 0], [1, 1, 0], [1, 1, 0]]);
+  const text = reportText(r);
+  assert.match(text, /끝까지 하지 않음/);
+  assert.ok(text.includes('| 엄지 위로 | 1/2 | 1번 |'), text);
+  assert.ok(text.includes('0초/10초'), text);
 });
 
-test('복사할 글에 조건, 횟수, 시간이 들어 있다', () => {
+test('설명하다 멈추면 실제로 설명한 시간을 적는다', () => {
+  const exam = createExam(PLAN_SMALL);
+  let talked = 0;
+  perform(exam, (view, ms) => {
+    if (view.phase === 'talk') talked = ms;
+    return follow(view, ms);
+  }, { until: () => talked >= 4000 });
+  const text = reportText(exam.report());
+  assert.match(text, /끝까지 하지 않음/);
+  assert.ok(text.includes('4초/10초'), text);
+});
+
+test('복사할 글에 조건, 횟수, 시간이 들어 있고 무엇을 세었는지 적혀 있다', () => {
   const exam = createExam(PLAN_SMALL);
   perform(exam, follow);
   const text = reportText(exam.report());
-  for (const part of ['0.7초', '0.6', '| 빈손 | 브이 | 2/2 |', '| 상품을 든 손 | 주먹 | 2/2 |', 'ILoveYou']) {
+  for (const part of ['끝까지 함', '0.7초', '0.6', '네 모양 중 다른 모양으로 알아봄', '| 검지 위로 | 2/2 | 2번 |', '10초/10초', 'ILoveYou']) {
     assert.ok(text.includes(part), `${part} 없음\n${text}`);
   }
 });
 
-test('실제 시험은 손짓마다 10번, 설명 5분이다', () => {
+test('실제 시험은 모양마다 10번, 설명 5분이다', () => {
   assert.equal(PLAN.tries, 10);
   assert.equal(PLAN.talkMs, 300000);
+  assert.equal(createExam().view().total, 40);
 });
 
 test('페이지는 자기 주소 말고는 어디에도 연결하지 못한다', () => {

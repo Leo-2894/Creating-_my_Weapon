@@ -1,4 +1,4 @@
-// 카메라, 모델, 화면을 잇는다. 언제 실행할지는 rules.mjs, 시험을 세는 법은 exam.mjs가 정한다.
+// 카메라, 모델, 화면을 잇는다. 언제 알아본 것으로 할지는 rules.mjs, 시험을 세는 법은 exam.mjs가 정한다.
 import { CONFIG, createHold } from './rules.mjs';
 import { COMMANDS, SHAPES, createExam, reportTables, reportText } from './exam.mjs';
 
@@ -30,16 +30,6 @@ function fold() {
   $('chat').hidden = !open;
   $('fold').textContent = open ? '채팅 접기' : '채팅 펴기';
   $('fold').setAttribute('aria-expanded', String(open));
-}
-
-function execute(command) {
-  if (command === 'Victory') {
-    move(1);
-    $('did').textContent = `브이: 다음 상품으로 넘겼습니다 → ${PRODUCTS[product][0]}`;
-  } else {
-    fold();
-    $('did').textContent = `주먹: 채팅을 ${$('chat').hidden ? '접었습니다' : '폈습니다'}`;
-  }
 }
 
 // ---- 모델과 카메라 ----
@@ -105,7 +95,7 @@ async function startCamera() {
     });
     $('video').srcObject = stream;
     await $('video').play();
-    hold = createHold(Object.keys(COMMANDS));
+    hold = createHold(COMMANDS);
     $('camera').textContent = '카메라 끄기';
     $('exam').disabled = false;
     frame = $('video').requestVideoFrameCallback(look);
@@ -147,9 +137,9 @@ function look() {
   const result = hold(now, hands);
   $('hold').value = result.progress;
   $('seen').textContent = result.latched
-    ? '실행했습니다. 손을 풀었다가 다시 하세요.'
+    ? '손을 풀었다가 다시 하세요.'
     : `보이는 손: ${hands.map((h) => `${SHAPES[h.name] ?? '모르는 모양'} ${h.score.toFixed(2)}`).join(', ') || '없음'}`;
-  if (result.fired) execute(result.fired);
+  if (result.fired) $('did').textContent = `알아봤습니다: ${SHAPES[result.fired]}`;
   if (exam) {
     exam.step(now, hands, result);
     showGuide();
@@ -168,15 +158,15 @@ function setText(el, text) {
 function showGuide() {
   const v = exam.view();
   if (v.phase === 'done') return finishExam();
-  const isTalk = v.total === 0;
+  const isTalk = v.target === null;
   $('ready').hidden = v.phase !== 'ready';
-  const count = isTalk ? '' : `${v.section} ${v.index + 1}/${v.total}`;
+  const count = isTalk ? '' : `상품을 든 손 ${v.index + 1}/${v.total}`;
   const [big, small] = {
     ready: isTalk
       ? ['상품을 들고 평소처럼 설명할 준비를 하세요', '손짓 명령은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.']
-      : [`${v.section}으로 할 준비를 하세요`, '안내가 나오면 그 손 모양을 하고, 실행되면 손을 푸세요. 준비되면 "준비됐어요"를 누르세요.'],
+      : ['상품을 들고 손짓할 준비를 하세요', '안내가 나오면 그 손 모양을 하고, 알아보면 손을 푸세요. 준비되면 "준비됐어요"를 누르세요.'],
     rest: ['손을 푸세요', count],
-    go: [`${COMMANDS[v.target]}!`, count],
+    go: [`${SHAPES[v.target]}!`, count],
     talk: ['상품을 들고 평소처럼 설명하세요', `남은 시간 ${Math.floor(Math.ceil(v.leftMs / 1000) / 60)}분 ${Math.ceil(v.leftMs / 1000) % 60}초`],
   }[v.phase];
   setText($('guideBig'), big);
@@ -185,7 +175,7 @@ function showGuide() {
 
 async function startExam() {
   exam = createExam();
-  hold = createHold(Object.keys(COMMANDS));
+  hold = createHold(COMMANDS);
   $('exam').textContent = '시험 그만두기';
   $('camera').disabled = true;
   $('guide').hidden = false;
@@ -228,7 +218,8 @@ function finishExam() {
 
 // ---- 시작 ----
 
-$('config').textContent = `손 모양을 ${CONFIG.holdMs / 1000}초 유지하면 실행합니다(점수 기준 ${CONFIG.minScore}, 다시 하려면 손을 ${CONFIG.releaseMs / 1000}초 풀기).`;
+$('config').textContent = `손 모양을 ${CONFIG.holdMs / 1000}초 유지하면 이름을 보여 줍니다(점수 기준 ${CONFIG.minScore}, 다시 하려면 손을 ${CONFIG.releaseMs / 1000}초 풀기).`;
+$('shapes').textContent = COMMANDS.map((name) => SHAPES[name]).join(', ');
 move(0);
 $('prev').onclick = () => move(-1);
 $('next').onclick = () => move(1);
