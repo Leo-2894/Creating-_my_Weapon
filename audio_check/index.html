@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>음성 파일 욕설 확인 시험</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light; font-family: system-ui, "Malgun Gothic", sans-serif; line-height: 1.5; color: #1c1c1e; background: #f5f5f7; }
+  body { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  h2 { font-size: 1.05rem; margin: 0 0 8px; }
+  p { margin: 4px 0; }
+  .soft { color: #5a5a60; }
+  section { background: #fff; border: 1px solid #dcdce0; border-radius: 12px; padding: 16px; margin-top: 16px; }
+  button { font: inherit; padding: 8px 20px; border-radius: 8px; border: 1px solid #1f5fbf; background: #1f5fbf; color: #fff; cursor: pointer; }
+  button.plain { background: #fff; color: #1f5fbf; }
+  button:disabled { background: #e4e4e8; border-color: #d0d0d4; color: #6b6b70; cursor: default; }
+  input[type=file] { font: inherit; max-width: 100%; }
+  progress { width: 100%; height: 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .lists { display: grid; gap: 16px; margin-top: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+  .lists section { min-width: 0; margin-top: 0; }
+  ol { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
+  li { padding: 8px; border-top: 1px solid #ececf0; overflow-wrap: anywhere; }
+  time { color: #5a5a60; font-variant-numeric: tabular-nums; margin-right: 8px; }
+  .tag { display: inline-block; padding: 0 8px; border-radius: 6px; font-weight: 600; margin-right: 8px; }
+  .end { background: #fdecec; } .end .tag { background: #b3261e; color: #fff; }
+  .warn { background: #fff8dc; } .warn .tag { background: #f2c230; color: #1c1c1e; }
+  #result { border-width: 2px; }
+  #result.good { border-color: #1e7a3c; } #result.found { border-color: #b3261e; } #result.bad { border-color: #a15c00; }
+  #result h2 { font-size: 1.25rem; }
+</style>
+<h1>음성 파일 욕설 확인 시험</h1>
+<p class="soft">음성 파일을 실제 방송과 같은 속도로 Amazon Transcribe(AWS 서울)에 보내 받아 적고, 걸린 말이 나오면 경고 로그에 적어요. 소리와 글은 저장하지 않고, 페이지를 닫으면 사라져요.</p>
+
+<section>
+  <label for="file"><b>음성 파일</b> (mp3, wav, m4a 등)</label>
+  <p><input id="file" type="file" accept="audio/*,video/mp4,.m4a"></p>
+  <p id="info" role="status">파일을 골라 주세요.</p>
+  <div class="row"><button id="start" disabled>시작</button><button id="stop" class="plain" disabled>멈추기</button></div>
+  <progress id="bar" value="0" max="1" aria-label="들은 만큼"></progress>
+  <p id="spent" class="soft"></p>
+</section>
+
+<section id="result" role="status" hidden><h2></h2><p></p></section>
+
+<div class="lists">
+  <section><h2>경고 로그</h2>
+    <p class="soft"><b>방송 끝남</b>은 실제 방송이면 이때 끝나는 말, <b>경고만</b>은 채팅에서만 막는 말이에요. 시험에서는 끝까지 들어요.</p>
+    <ol id="alerts" tabindex="0" aria-label="경고 로그" aria-live="polite"></ol></section>
+  <section><h2>받아 적은 글</h2><ol id="lines" tabindex="0" aria-label="받아 적은 글"></ol></section>
+</div>
+
+<script type="module">
+import { RATE, readSound, clock, spent, before, result } from '/page.mjs';
+
+const $ = (id) => document.getElementById(id);
+const KINDS = { end: '방송 끝남', warn: '경고만' };
+let pcm, socket, picked = 0;
+
+const used = async () => {
+  const now = await (await fetch('/used')).json();
+  $('spent').textContent = spent(now);
+  return now;
+};
+used();
+
+$('file').onchange = async () => {
+  const mine = ++picked, [file] = $('file').files;
+  pcm = undefined;
+  $('start').disabled = true;
+  $('info').textContent = file ? '파일을 읽고 있어요…' : '파일을 골라 주세요.';
+  if (!file) return;
+  let sound, guide;
+  try {
+    sound = await readSound(file);
+  } catch {
+    guide = { ok: false, text: '이 파일은 읽을 수 없어요. mp3, wav, m4a 같은 음성 파일을 골라 주세요.' };
+  }
+  try {
+    guide ??= before(sound.length / RATE, await used());
+  } catch {
+    guide = { ok: false, text: '시험 프로그램에 연결할 수 없어요. 다시 켠 뒤 새로고침해 주세요.' };
+  }
+  if (mine !== picked) return;  // 그 사이 다른 파일을 골랐다
+  pcm = sound;
+  $('info').textContent = guide.text;
+  $('start').disabled = !guide.ok;
+};
+
+function add(list, { at, kind, word, text }) {
+  const item = document.createElement('li'), time = document.createElement('time');
+  time.textContent = clock(at);
+  item.append(time);
+  if (kind) {
+    const tag = document.createElement('span');
+    item.className = kind;
+    tag.className = 'tag';
+    tag.textContent = KINDS[kind];
+    item.append(tag);
+    if (word) {
+      const what = document.createElement('b');
+      what.textContent = word;
+      item.append(what, document.createElement('br'));
+    }
+  }
+  item.append(text);
+  list.append(item);
+  list.scrollTop = list.scrollHeight;
+}
+
+$('start').onclick = () => {
+  const count = { lines: 0, end: 0, warn: 0 }, total = pcm.length / RATE;
+  let over = false;
+  $('alerts').replaceChildren();
+  $('lines').replaceChildren();
+  $('result').hidden = true;
+  $('bar').value = 0;
+  $('start').disabled = $('file').disabled = true;
+  $('info').textContent = 'AWS에 연결하고 있어요…';
+  const finish = (end) => {
+    if (over) return;
+    over = true;
+    if (end.state === 'done') $('bar').value = 1;
+    const { tone, title, text } = result(end, count);
+    $('result').className = tone;
+    $('result').querySelector('h2').textContent = title;
+    $('result').querySelector('p').textContent = text;
+    $('result').hidden = false;
+    $('stop').disabled = true;
+    $('file').disabled = false;
+    $('file').onchange();  // 남은 시간이 줄었으니 다시 견준다
+  };
+  socket = new WebSocket(`ws://${location.host}/listen`);
+  socket.onopen = () => { socket.send(pcm.buffer); $('stop').disabled = false; };
+  socket.onmessage = ({ data }) => {
+    const event = JSON.parse(data);
+    if (event.type === 'line') {
+      count.lines++;
+      add($('lines'), { ...event, word: '' });
+      if (event.kind) { count[event.kind]++; add($('alerts'), event); }
+      return;
+    }
+    $('spent').textContent = spent(event);
+    if (event.type === 'end') return finish(event);
+    $('bar').value = event.seconds / total;
+    if (!$('stop').disabled) $('info').textContent = `듣고 있어요. ${clock(event.seconds)} / ${clock(total)}`;
+  };
+  socket.onclose = () => finish({ state: 'failed', why: '시험 프로그램과 연결이 끊겼어요.' });
+};
+
+$('stop').onclick = () => {
+  socket.send('stop');
+  $('stop').disabled = true;
+  $('info').textContent = '멈추고 있어요. 들은 말을 마저 적어요…';
+};
+</script>
+</html>
