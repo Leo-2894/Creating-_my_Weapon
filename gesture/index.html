@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy"
   content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>손동작 시험</title>
+<title>손동작 모양 시험</title>
 <link rel="icon" href="data:,">
 <style>
   :root { color-scheme: light; --line: #c9ced6; --accent: #0b5cad; }
@@ -39,8 +39,8 @@
 </head>
 <body>
 <main>
-  <h1>손동작으로 상품 넘기기와 채팅 접기: 웹캠 시험</h1>
-  <p>브이는 <b>다음 상품</b>, 주먹은 <b>채팅 접기·펴기</b>입니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다.</p>
+  <h1>손동작 모양 다시 고르기: 웹캠 시험</h1>
+  <p>시험할 모양은 <b id="shapes"></b>입니다. 손동작으로는 상품과 채팅이 바뀌지 않습니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다.</p>
 
   <section id="error" role="alert" hidden></section>
   <section id="guide" hidden><span id="guideBig" aria-live="assertive"></span><small id="guideSmall"></small></section>
