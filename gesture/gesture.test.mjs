@@ -359,6 +359,41 @@ test('상품을 든 손이 흔들리거나 잠깐 사라져도 1.5초 모션을 
   }
 });
 
+test('빠른 모션 도중에 손을 놓치면, 되돌린 움직임을 등록하지 않고 사라졌다고 거절한다', () => {
+  // 사라지기 전과 돌아온 뒤에 보인 움직임은 아주 작다. 사라진 사이에 자리를 옮긴 것으로 알아챈다.
+  const cases = [[600, 350], [600, 450], [800, 450], [800, 600], [1000, 600], [1600, 1300]]; // [모션의 길이, 가운데에서 놓친 시간]
+  const wrong = [];
+  for (const [ms, lose] of cases) {
+    for (const path of [PATH.right, PATH.up]) {
+      for (const back of [true, false]) {
+        for (const other of [undefined, STILL, SWAY(0.5)]) {
+          const got = record(gone(goAndReturn(ms, { path, back }), 600 + (ms - lose) / 2, lose), other);
+          if (!/사라졌습니다/.test(got)) wrong.push(`${ms}ms 가운데 ${lose}ms, 되돌림 ${back}: ${got}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('멈춰 있던 손이 사라졌다 제자리로 돌아오거나, "지금!" 전에 내렸던 손을 다시 들면 모션을 등록한다', () => {
+  assert.equal(record(gone(goAndReturn(1500, { wait: 1600 }), 0, 400), gone(STILL, 0, 400)), '등록', '두 손이 함께 사라짐');
+  for (const other of [undefined, STILL, SWAY(0.5)]) {
+    for (const lose of [300, 600, 1200]) assert.equal(record(gone(goAndReturn(1500, { wait: 1600 }), 0, lose), other), '등록', `${lose}ms 사라짐`);
+    const raised = (s) => (s < -2000 ? [0, 0] : s < 0 ? null : [0, 2 * (1 - ease(Math.min(1, s / 500)))]); // 다시 들어 올린다
+    const move = goAndReturn(1500, { wait: 1200 });
+    assert.equal(record((s) => (s < 1200 ? raised(s) : move(s)), other), '등록', '다시 든 손');
+  }
+});
+
+test('한 화면에서 손을 엉뚱한 자리로 잘못 봐도 정상 모션을 등록한다', () => {
+  for (const at of [200, 1200, 1600]) { // 모션 전과 도중
+    const move = goAndReturn(1500);
+    const ghost = (s) => (s >= at && s < at + FRAME ? [-5, 3] : move(s));
+    for (const other of [undefined, STILL]) assert.equal(record(ghost, other), '등록', `${at}ms`);
+  }
+});
+
 // ---- 저장 (M-1, M-4) ----
 
 test('저장한 모션을 다시 읽어도 그대로 알아본다', () => {

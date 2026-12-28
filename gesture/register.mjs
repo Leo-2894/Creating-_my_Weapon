@@ -5,6 +5,7 @@ export const STEPS = Object.freeze({
   countMs: 3000, // 녹화 전 카운트다운
   takeMs: 6000, // 한 번 녹화할 때 모션을 기다리는 시간
   earlyMs: 500, // "지금"보다 이만큼까지 먼저 시작한 모션도 받는다
+  backMs: 1000, // "지금" 전에 이보다 오래 사라졌던 손은 새로 들어온 손으로 본다
   settleMs: 500, // 한 손이 끝난 뒤 다른 손이 끝나기를 기다리는 시간
   checkMs: 30000, // 평소처럼 설명해 보는 검사
 });
@@ -84,7 +85,8 @@ export function createRegistration(id, saved, plan = STEPS) {
         seen = [];
       } else if (phase === 'take') {
         // 받을 수 없는 움직임이었어도 그 손의 다음 움직임을 대신 받지 않는다. 다음 것은 손을 되돌리는 움직임이다.
-        const isFirst = (e) => !seen.some((s) => maybeSame(s, e));
+        const isNew = (e) => e.goneAt !== null && e.goneAt < from && e.hand.from - e.goneAt > plan.backMs;
+        const isFirst = (e) => !isNew(e) && !seen.some((s) => maybeSame(s, e));
         for (const e of ended.filter(isFirst)) {
           const early = e.startedAt < from - plan.earlyMs;
           seen.push({ ...e, early, kind: early && e.kind !== 'long' ? 'early' : e.kind });
