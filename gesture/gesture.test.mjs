@@ -1,4 +1,4 @@
-// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법의 테스트. 실행: node --test gesture/gesture.test.mjs
+// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길의 테스트. 실행: node --test gesture/gesture.test.mjs
 // 손 좌표는 모두 지어낸 것이다. 통과해도 실제 손을 잘 알아본다는 증거는 아니다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { ACTIONS, CONFIG, TAKES, createRecognizer, createWatcher, pack, unpack } from './motion.mjs';
 import { STEPS, createRegistration } from './register.mjs';
 import { PLAN, createExam, reportText } from './exam.mjs';
+import { TRAIL_MS, createTrails } from './overlay.mjs';
 
 // ---- 지어낸 손 ----
 
@@ -572,4 +573,60 @@ test('페이지는 자기 주소 말고는 어디에도 연결하지 못한다',
   assert.match(policy, /default-src 'self'/);
   assert.match(policy, /connect-src 'self'(;|$)/);
   assert.doesNotMatch(policy, /https?:|\*/);
+});
+
+// ---- 지나온 길 ----
+
+const knuckle = (points) => points[9]; // 길은 가운뎃손가락 뿌리를 따라간다
+const spot = (x, y = 0.6) => hand([0, 0], { at: [x, y] });
+
+test('지나온 길은 손이 지나온 자리를 차례로 잇고, 1초가 지난 자리부터 사라진다', () => {
+  const step = createTrails();
+  let trails;
+  for (let i = 0; i <= 50; i += 1) trails = step(i * FRAME, [spot(0.2 + i * 0.01)]);
+  assert.equal(TRAIL_MS, 1000);
+  assert.equal(trails.length, 1);
+  assert.deepEqual(trails[0].map(({ at }) => at), Array.from({ length: 25 }, (_, n) => knuckle(spot(0.2 + (26 + n) * 0.01))));
+  const ages = trails[0].map(({ age }) => age);
+  assert.equal(ages.at(-1), 0);
+  assert.ok(ages.every((age, n) => age < 1 && (n === 0 || age < ages[n - 1])), `${ages}`);
+  // 손이 멈추면 1초 뒤에는 멈춘 자리만 남는다
+  for (let i = 51; i <= 76; i += 1) trails = step(i * FRAME, [spot(0.7)]);
+  assert.ok(trails[0].every(({ at }) => at[0] === knuckle(spot(0.7))[0]));
+});
+
+test('두 손의 길은 모델이 주는 순서가 바뀌어도 서로 이어지지 않는다', () => {
+  const step = createTrails();
+  for (let i = 0; i < 25; i += 1) {
+    const hands = [spot(0.3 + i * 0.005), spot(1.1 - i * 0.005)];
+    const trails = step(i * FRAME, i % 2 ? hands.reverse() : hands);
+    assert.equal(trails.length, 2);
+    for (const trail of trails) {
+      assert.equal(trail.length, i + 1);
+      assert.equal(new Set(trail.map(({ at }) => at[0] < 0.7)).size, 1);
+    }
+  }
+});
+
+test('손이 사라지면 길도 바로 사라지고, 다른 손의 길은 남는다', () => {
+  const step = createTrails();
+  for (let i = 0; i < 10; i += 1) step(i * FRAME, [spot(0.3 + i * 0.01), spot(1.1)]);
+  assert.deepEqual(step(400, [spot(1.1)]).map((trail) => trail.length), [11]);
+  assert.deepEqual(step(440, []), []);
+});
+
+test('한두 화면만 놓친 손은 길이 이어지고, 0.2초 넘게 사라졌거나 먼 자리에 나타난 손은 새로 시작한다', () => {
+  for (const [away, x, length] of [[120, 0.45, 11], [CONFIG.lostMs, 0.45, 11], [240, 0.45, 1], [80, 1.2, 1]]) {
+    const step = createTrails();
+    for (let i = 0; i < 10; i += 1) step(i * FRAME, [spot(0.3 + i * 0.01)]);
+    for (let t = FRAME; t < away; t += FRAME) assert.deepEqual(step(360 + t, []), []);
+    assert.deepEqual(step(360 + away, [spot(x)]).map((trail) => trail.length), [length], `${away}ms, ${x}`);
+  }
+});
+
+test('손 옆에 다른 손이 나타나면 원래 손의 길은 그대로이고, 나타난 손은 새로 시작한다', () => {
+  const step = createTrails();
+  for (let i = 0; i < 10; i += 1) step(i * FRAME, [spot(0.5)]);
+  const trails = step(400, [spot(0.7), spot(0.5)]);
+  assert.deepEqual(trails.map((trail) => [trail.length, trail.at(-1).at]), [[11, knuckle(spot(0.5))], [1, knuckle(spot(0.7))]]);
 });

@@ -1,7 +1,8 @@
-// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs가 정한다.
+// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs, 영상 위의 손 표시는 overlay.mjs가 정한다.
 import { ACTIONS, CONFIG, TAKES, createRecognizer, labelOf, pack, unpack } from './motion.mjs';
 import { createRegistration } from './register.mjs';
 import { createExam, reportTables, reportText } from './exam.mjs';
+import { createOverlay } from './overlay.mjs';
 
 const $ = (id) => document.getElementById(id);
 const MODELS = new URL('../models/gesture/', import.meta.url).href;
@@ -176,6 +177,7 @@ function showError(e) {
 let stream = null;
 let recognize = null; // 등록한 모션을 알아보는 규칙. null이면 다음 화면에서 새로 만든다
 let frame = 0;
+const overlay = createOverlay($('overlay'));
 
 async function startCamera() {
   $('error').hidden = true;
@@ -205,6 +207,7 @@ function stopCamera() {
   stream?.getTracks().forEach((track) => track.stop());
   stream = null;
   $('video').srcObject = null;
+  overlay.clear();
   if (exam) finishExam();
   closeRegistration();
   refresh();
@@ -227,6 +230,7 @@ function look() {
     return;
   }
   const now = performance.now();
+  overlay.draw(now, hands, video.videoWidth, video.videoHeight);
   if (registration) {
     registration.step(now, hands);
     setText($('seen'), hands.length ? `손이 ${hands.length}개 보입니다.` : STATES.none);

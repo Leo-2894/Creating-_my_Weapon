@@ -30,7 +30,9 @@
   #guide small { display: block; font-size: 18px; font-weight: 400; }
   #guide .buttons { justify-content: center; font-size: 16px; font-weight: 400; }
   #guide button:not(.main) { color: #1b1f24; }
-  video { width: 100%; aspect-ratio: 4 / 3; background: #1b1f24; border-radius: 8px; transform: scaleX(-1); display: block; }
+  /* 영상과 그 위의 손 선은 크기, 맞추는 법, 좌우 뒤집기가 같아야 자리가 맞는다. */
+  .view { display: grid; background: #1b1f24; border-radius: 8px; }
+  .view > * { grid-area: 1 / 1; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; transform: scaleX(-1); border-radius: 8px; }
   #did { font-size: 19px; font-weight: 700; min-height: 1.5em; }
   #product { font-size: 26px; font-weight: 700; }
   #chat ul { margin: 0; padding-left: 20px; }
@@ -61,7 +63,10 @@
   <div class="cols">
     <section>
       <h2>카메라</h2>
-      <video id="video" muted playsinline aria-label="내 카메라 영상"></video>
+      <div class="view">
+        <video id="video" muted playsinline aria-label="내 카메라 영상"></video>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+      </div>
       <p id="seen">카메라가 꺼져 있습니다.</p>
       <div class="buttons">
         <button id="camera" class="main">카메라 켜기</button>
