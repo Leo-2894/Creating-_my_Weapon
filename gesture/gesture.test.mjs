@@ -289,6 +289,38 @@ test('저장한 모션을 다시 읽어도 그대로 알아본다', () => {
   assert.deepEqual(unpack(pack({})), {});
 });
 
+test('화면 간격이 고르지 않아도 등록된 모션은 언제나 다시 읽힌다', () => {
+  // 가장 긴 길이(2.5초)에 가까운 모션은 화면이 언제 오느냐에 따라 재는 길이가 기준을 넘나든다.
+  // 빠르기가 한결같은 두 바퀴: 천천히 시작하고 끝나는 모션은 그만큼 짧게 재어져 기준에 닿지 않는다.
+  const twice = (u) => [1.2 * Math.sin(4 * Math.PI * u), 1.2 * Math.cos(4 * Math.PI * u) - 1.2];
+  let seed = 7;
+  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (const [every, spread] of [[33, 8], [47, 15]]) {
+    let accepted = 0;
+    let refused = 0;
+    for (let ms = 2300; ms <= 2600; ms += 20) {
+      for (let n = 0; n < 10; n += 1) {
+        const reg = createRegistration('next', {}, { ...STEPS, countMs: 1000, checkMs: 0 });
+        let from = 0;
+        let view = reg.view();
+        for (let t = 0; !['rejected', 'decide'].includes(view.phase); t += every + spread * (2 * random() - 1)) {
+          if (view.phase === 'checkReady') reg.next();
+          if (view.phase !== 'take') from = t;
+          reg.step(t, [hand(twice(Math.min(1, Math.max(0, (t - from - 600) / ms))))]);
+          view = reg.view();
+        }
+        if (view.phase === 'rejected') { refused += 1; continue; }
+        accepted += 1;
+        const motions = { ...MOTIONS, next: reg.samples() };
+        const lengths = `화면 간격 ${every}±${spread}ms, 모션 ${ms}ms, 잰 길이 ${motions.next.map((s) => s.ms)}`;
+        assert.doesNotThrow(() => unpack(pack(motions)), lengths);
+        assert.deepEqual(unpack(pack(motions)), motions, lengths);
+      }
+    }
+    assert.ok(accepted > 20 && refused > 20, `기준의 양쪽을 모두 지나야 한다: 등록 ${accepted}, 거절 ${refused}`);
+  }
+});
+
 test('저장하는 것은 기능 이름, 모션의 길이, 손 좌표 숫자뿐이다', () => {
   const data = JSON.parse(pack(MOTIONS));
   assert.deepEqual(Object.keys(data), ['version', 'motions']);

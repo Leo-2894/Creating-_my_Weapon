@@ -100,24 +100,25 @@ function buildRows() {
     tr.insertCell().textContent = label;
     const status = tr.insertCell();
     const buttons = tr.insertCell();
-    addButton(buttons, '실행', () => run(id, '버튼'), `${label} 실행`);
+    const execute = addButton(buttons, '실행', () => run(id, '버튼'), `${label} 실행`);
     const record = addButton(buttons, '', () => startRegistration(id));
     const remove = addButton(buttons, '지우기', () => {
       const { [id]: _, ...rest } = motions;
       setMotions(rest);
       $('did').textContent = `"${label}"에 등록한 모션을 지웠습니다.`;
     }, `${label} 모션 지우기`);
-    rows[id] = { label, status, record, remove };
+    rows[id] = { label, status, execute, record, remove };
   }
 }
 
 // 카메라, 등록, 시험의 상태에 맞춰 버튼을 켜고 끈다.
 function refresh() {
   const busy = Boolean(registration || exam);
-  for (const [id, { label, status, record, remove }] of Object.entries(rows)) {
+  for (const [id, { label, status, execute, record, remove }] of Object.entries(rows)) {
     status.textContent = motions[id] ? '등록됨' : '등록 안 함';
     record.textContent = motions[id] ? '다시 등록' : '모션 등록';
     record.setAttribute('aria-label', `${label} ${record.textContent}`);
+    execute.disabled = Boolean(exam); // 시험 중에는 알아본 수만 세고 상품, 채팅, 확인 창을 바꾸지 않는다
     record.disabled = !stream || busy;
     remove.disabled = !motions[id] || busy;
   }

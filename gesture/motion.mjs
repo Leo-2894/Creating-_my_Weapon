@@ -122,12 +122,15 @@ function stillFrom(frames) {
 export function createWatcher() {
   let tracks = []; // { frames, start: 마지막으로 멈춰 있던 시각(모르면 null), still }
 
+  // 저장한 모션을 다시 읽을 때(isSample)와 같은 길이만 'motion'으로 받는다.
+  const kindOf = ({ ms }) => (ms < CONFIG.minMs ? 'short' : ms > CONFIG.maxMs ? 'long' : 'motion');
+
   function finish(track, kind, last) {
     const frames = track.frames.slice(track.frames.findIndex((f) => f.t === track.start), last + 1);
     if (frames.length < 2) return [];
     const sample = toSample(frames);
     if (extent(sample) < CONFIG.minExtent) return [];
-    return [{ kind: kind ?? (sample.ms < CONFIG.minMs ? 'short' : 'motion'), startedAt: track.start, sample }];
+    return [{ kind: kind ?? kindOf(sample), startedAt: track.start, sample }];
   }
 
   function add(track, frame) {
