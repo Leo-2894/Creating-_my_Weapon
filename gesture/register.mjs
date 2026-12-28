@@ -6,6 +6,7 @@ export const STEPS = Object.freeze({
   takeMs: 6000, // 한 번 녹화할 때 모션을 기다리는 시간
   earlyMs: 500, // "지금"보다 이만큼까지 먼저 시작한 모션도 받는다
   backMs: 1000, // "지금" 전에 이보다 오래 사라졌던 손은 새로 들어온 손으로 본다
+  retryMs: 5000, // 거절한 까닭을 보여 주고 다시 시작하기까지의 시간
   settleMs: 500, // 한 손이 끝난 뒤 다른 손이 끝나기를 기다리는 시간
   checkMs: 30000, // 평소처럼 설명해 보는 검사
 });
@@ -13,6 +14,14 @@ export const STEPS = Object.freeze({
 const seconds = (ms) => `${ms / 1000}초`;
 // 함께 보인 적이 없으면 같은 손일 수 있다. 사라졌다 돌아온 손은 새 손처럼 보이기 때문이다.
 const maybeSame = (a, b) => a.hand.to < b.hand.from || b.hand.to < a.hand.from || a.hand === b.hand;
+const LOOSE = { sameMax: CONFIG.takeSameMax, sizeMax: CONFIG.takeSizeMax };
+// 새로 한 것과 서로서로 같은 모션으로 이루어진 가장 큰 묶음(세 번까지)
+function alike(takes) {
+  const now = takes.at(-1);
+  const same = takes.slice(0, -1).filter((a) => sameMotion(a, now, LOOSE));
+  const pair = same.flatMap((a, i) => same.slice(i + 1).map((b) => [a, b])).find(([a, b]) => sameMotion(a, b, LOOSE));
+  return [...(pair ?? same.slice(-1)), now];
+}
 const size = (e) => extent(e.sample);
 const LOST = '손이 화면에서 사라졌습니다. 모션이 끝나 멈출 때까지 손 전체가 화면 안에 있어야 합니다.';
 const REASONS = {
@@ -22,18 +31,20 @@ const REASONS = {
   short: `모션이 너무 짧습니다. ${seconds(CONFIG.minMs)}보다 길게 하세요.`,
   long: `모션이 너무 길거나 끝나지 않았습니다. ${seconds(CONFIG.maxMs)} 안에 끝내고, 시작하기 전과 끝난 뒤에 손을 잠깐 멈추세요.`,
   early: '모션을 너무 일찍 시작했습니다. "지금!"이 나온 뒤에 시작하세요.',
-  different: '세 번이 서로 너무 다릅니다. 같은 크기와 빠르기로 처음부터 다시 하세요.',
+  different: '앞에서 한 것과 서로 너무 다릅니다. 앞에서 한 것은 남아 있으니 같은 크기와 빠르기로 한 번 더 하세요.',
 };
 
 // id: 등록할 기능, saved: 이미 등록한 모션들.
 export function createRegistration(id, saved, plan = STEPS) {
   const watch = createWatcher();
-  const samples = [];
-  // count → take → (count → take)×2 → checkReady → check → decide. 잘못되면 rejected에서 next()를 기다린다.
+  let takes = []; // 받은 녹화
+  let samples = []; // 그 가운데 서로 같은 것
+  // count → take → (count → take)×2 → checkReady → check → decide. 잘못되면 rejected에서 next()를 기다리고, 손이 보이면 조금 뒤 저절로 다시 센다.
   let phase = 'count';
   let elapsed = 0;
   let last = null;
   let reason = null;
+  let retry = false; // 저절로 다시 시작해도 되는가
   let from = 0; // 녹화를 시작한 시각
   let settled = null; // 이번 녹화에서 처음 모션이 끝난 시각
   let seen = []; // 이번 녹화에서 끝난 움직임. 손마다 첫 움직임만 담는다
@@ -41,20 +52,20 @@ export function createRegistration(id, saved, plan = STEPS) {
   let wrong = 0;
 
   const go = (next) => { phase = next; elapsed = 0; };
-  const reject = (text) => { reason = text; go('rejected'); };
+  const reject = (text, again = true) => { reason = text; retry = again; go('rejected'); };
 
   function take(sample) {
-    samples.push(sample);
+    takes.push(sample);
+    const group = alike(takes);
+    if (group.length <= samples.length) return reject(REASONS.different);
+    samples = group;
     if (samples.length < TAKES) return go('count');
-    if (samples.some((a, i) => samples.slice(i + 1).some((b) => !sameMotion(a, b)))) {
-      samples.length = 0;
-      return reject(REASONS.different);
-    }
     const near = Object.keys(saved).find((other) => other !== id
       && saved[other].some((a) => samples.some((b) => difference(a, b) < CONFIG.otherMin)));
     if (near) {
-      samples.length = 0;
-      return reject(`"${labelOf(near)}"에 등록한 모션과 비슷합니다. 다른 모션으로 처음부터 다시 하세요.`);
+      takes = [];
+      samples = [];
+      return reject(`"${labelOf(near)}"에 등록한 모션과 비슷합니다. 다른 모션으로 처음부터 다시 하세요.`, false);
     }
     go('checkReady');
   }
@@ -67,7 +78,7 @@ export function createRegistration(id, saved, plan = STEPS) {
 
     view() {
       const limit = { count: plan.countMs, take: plan.takeMs, check: plan.checkMs }[phase] ?? 0;
-      return { phase, take: Math.min(samples.length + 1, TAKES), leftMs: Math.max(0, limit - elapsed), reason, wrong };
+      return { phase, take: Math.min(samples.length + 1, TAKES), leftMs: Math.max(0, limit - elapsed), reason, retry, wrong };
     },
 
     samples: () => (phase === 'decide' ? samples : null),
@@ -78,7 +89,10 @@ export function createRegistration(id, saved, plan = STEPS) {
       last = t;
       const { ended, state, moving } = watch(t, hands);
 
-      if (phase === 'count' && elapsed >= plan.countMs) {
+      if (phase === 'rejected') {
+        if (!retry || !hands.length) elapsed = 0; // 손을 다시 들 때까지 기다린다
+        if (elapsed >= plan.retryMs) go('count');
+      } else if (phase === 'count' && elapsed >= plan.countMs) {
         go('take');
         from = t;
         settled = null;
@@ -93,7 +107,9 @@ export function createRegistration(id, saved, plan = STEPS) {
         }
         if (seen.some((e) => ['motion', 'short', 'lost'].includes(e.kind))) settled ??= t;
         // 상품을 든 손도 조금은 움직이므로 가장 크게 움직인 손을 모션을 한 손으로 본다. "지금!" 전부터 움직이던 손은 뒤로 미룬다.
-        const main = seen.toSorted((a, b) => a.early - b.early || size(b) - size(a))[0];
+        // 다만 그 손이 훨씬 크게 움직였으면 그것이 일찍 시작한 모션이다.
+        const [first] = seen.toSorted((a, b) => a.early - b.early || size(b) - size(a));
+        const main = seen.find((e) => e.early && size(e) > 2 * size(first)) ?? first;
         const wait = () => settled === null || (state === 'moving' && t - settled < plan.settleMs)
           || moving().some((e) => isFirst(e) && size(e) > size(main)); // 더 크게 움직이는 손이 멈추기를 기다린다
         if (elapsed < plan.takeMs && wait()) return;

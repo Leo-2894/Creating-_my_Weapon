@@ -283,7 +283,7 @@ function showRegistration() {
   const [big, small, proceed] = {
     count: [String(left), `${name} ${v.take}/${TAKES}번째. 손을 화면 안에 들고 멈춘 채 기다리세요.`],
     take: ['지금!', `${name} ${v.take}/${TAKES}번째. 모션을 한 번 하고 그대로 멈추세요.`],
-    rejected: ['다시 해 주세요', v.reason, '다시 하기'],
+    rejected: ['다시 해 주세요', v.retry ? `${v.reason} 손을 들고 있으면 잠시 뒤 저절로 다시 시작합니다.` : v.reason, '다시 하기'],
     checkReady: ['세 번 모두 됐습니다', '이제 30초 동안 이 모션을 하지 않고 평소처럼 설명해 보세요. 잘못 알아보는지 셉니다.', '검사 시작'],
     check: ['평소처럼 설명하세요', `남은 시간 ${left}초 · 잘못 알아본 수 ${v.wrong}번`],
     decide: [`잘못 알아본 수: ${v.wrong}번`, `평소 설명에서 ${name}을 이만큼 잘못 알아봤습니다. "쓰기"를 눌러야 쓸 수 있습니다.`],

@@ -12,15 +12,21 @@ export const labelOf = (id) => ACTIONS.find((a) => a.id === id).label;
 // 여기 한 곳에서만 정한다. 길이의 단위 "손"은 화면에 보이는 손바닥 크기다. 그래서 카메라와의 거리가 달라도 같다.
 export const CONFIG = Object.freeze({
   stillMs: 300, // 이만큼 멈춰야 모션의 앞과 뒤로 본다
-  stillMove: 0.12, // 그동안 이만큼(손)까지 흔들려도 멈춘 것이다
+  stillMove: 0.12, // 그동안 손 전체가 이만큼(손)까지 흘러도 멈춘 것이다
+  stillShake: 0.2, // 그동안 관절이 저마다 이만큼(손)까지 떨려도 멈춘 것이다
+  stillMiss: 0.15, // 그동안 본 화면 가운데 이 비율까지는 손을 엉뚱하게 봐도 넘긴다
   lostMs: 200, // 손이 이보다 오래 안 보이면 모션이 끊긴 것이다
   jumpMax: 2, // 다음 화면에서 이보다(손) 멀리 있으면 다른 손이다
-  minMs: 500, // 모션의 길이
+  minMs: 250, // 모션의 길이
   maxMs: 2500,
+  minSeenMs: 120, // 0.25초 모션도 화면에서 재면 이만큼까지 짧게 나온다. 움직이기 시작한 때와 멈춘 때는 화면 사이에 있다
   minExtent: 0.1, // 움직인 폭이 이보다(손) 작으면 움직이지 않은 것이다
-  sameMax: 0.45, // 움직인 폭에 견준 차이가 이 이하면 같은 모션이다
+  sameMax: 0.42, // 움직인 폭에 견준 차이가 이 이하면 같은 모션이다
   sizeMax: 1.5, // 같은 모션이면 움직인 폭이 이 배 안에서만 다르다
   tempoMax: 1.7, // 같은 모션이면 걸린 시간이 이 배 안에서만 다르다
+  tempoSlackMs: 80, // 견주기 전에 두 시간에 더한다. 짧은 모션은 화면 두세 개 차이도 비율로는 크다
+  takeSameMax: 0.55, // 등록할 때 세 번을 서로 견주는 기준. 쓸 때(sameMax, sizeMax)보다 너그럽다
+  takeSizeMax: 1.8,
   otherMin: 0.65, // 다른 기능의 모션과는 차이가 이 이상이어야 등록한다
   returnMs: 1000, // 실행한 뒤 이 안에 시작한 움직임은 손을 되돌리는 것으로 보고 넘긴다
 });
@@ -64,10 +70,10 @@ export function difference(a, b) {
   return row[POSES - 1] / (2 * POSES) / mean([extent(a), extent(b)]);
 }
 
-export function sameMotion(a, b) {
-  return ratio(a.ms, b.ms) <= CONFIG.tempoMax
-    && ratio(extent(a), extent(b)) <= CONFIG.sizeMax
-    && difference(a, b) <= CONFIG.sameMax;
+export function sameMotion(a, b, { sameMax, sizeMax } = CONFIG) {
+  return ratio(a.ms + CONFIG.tempoSlackMs, b.ms + CONFIG.tempoSlackMs) <= CONFIG.tempoMax
+    && ratio(extent(a), extent(b)) <= sizeMax
+    && difference(a, b) <= sameMax;
 }
 
 // 등록한 세 번 가운데 두 번 이상과 같아야 그 모션이다. 여럿이면 가장 가까운 것을 고른다.
@@ -106,12 +112,20 @@ function toSample(frames) {
   return { ms: Math.round(ms), poses: poses.map((pose) => pose.map((p) => p.map((x, k) => round((x - center[k]) / size)))) };
 }
 
+// 두 화면 사이에 손이 멈춰 있었다고 볼 만큼 가까운가. 관절마다 따로 떠는 것은 평균하면 줄어들므로 손 전체의 움직임과 따로 본다.
+function isNear(a, b) {
+  const move = Math.hypot(...[0, 1].map((k) => mean(a.points.map((p, j) => p[k] - b.points[j][k]))));
+  return move <= CONFIG.stillMove * a.size && gap(a.points, b.points) <= CONFIG.stillShake * a.size;
+}
+
 // 마지막 화면까지 stillMs 동안 멈춰 있었으면 그 구간이 시작하는 자리, 아니면 -1
 function stillFrom(frames) {
   const now = frames.at(-1);
+  let off = 0;
   for (let i = frames.length - 1; i >= 0; i -= 1) {
-    if (gap(now.points, frames[i].points) > CONFIG.stillMove * now.size) return -1;
-    if (now.t - frames[i].t >= CONFIG.stillMs) return i;
+    const ok = isNear(now, frames[i]);
+    if (now.t - frames[i].t >= CONFIG.stillMs) return ok && off <= CONFIG.stillMiss * (frames.length - i) ? i : -1;
+    if (!ok) off += 1;
   }
   return -1;
 }
@@ -130,7 +144,7 @@ export function createWatcher() {
   let gone = []; // 사라진 손
 
   // 저장한 모션을 다시 읽을 때(isSample)와 같은 길이만 'motion'으로 받는다.
-  const kindOf = ({ ms }) => (ms < CONFIG.minMs ? 'short' : ms > CONFIG.maxMs ? 'long' : 'motion');
+  const kindOf = ({ ms }) => (ms < CONFIG.minSeenMs ? 'short' : ms > CONFIG.maxMs ? 'long' : 'motion');
 
   // 사라지기 직전의 화면. 그 손이 그 뒤에 다시 보였으면 돌아온 것이 아니라 한두 화면을 잘못 본 것이다.
   const before = ({ from, hand }) => (from && from.hand.to < hand.from ? from.frames.at(-1) : null);
@@ -229,7 +243,7 @@ export function createRecognizer(motions) {
 // 저장하는 것: 기능 이름, 모션의 길이(ms), 손바닥 크기로 나눈 관절 좌표. 영상과 사진은 다루지 않는다.
 export const pack = (motions) => JSON.stringify({ version: 1, motions });
 
-const isSample = (s) => Number.isFinite(s?.ms) && s.ms >= CONFIG.minMs && s.ms <= CONFIG.maxMs
+const isSample = (s) => Number.isFinite(s?.ms) && s.ms >= CONFIG.minSeenMs && s.ms <= CONFIG.maxMs
   && Array.isArray(s.poses) && s.poses.length === POSES
   && s.poses.every((pose) => Array.isArray(pose) && pose.length === JOINTS
     && pose.every((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)))

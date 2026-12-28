@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ACTIONS, CONFIG, TAKES, createRecognizer, createWatcher, pack, unpack } from './motion.mjs';
+import { ACTIONS, CONFIG, TAKES, createRecognizer, createWatcher, pack, sameMotion, unpack } from './motion.mjs';
 import { STEPS, createRegistration } from './register.mjs';
 import { PLAN, createExam, reportText } from './exam.mjs';
 import { TRAIL_MS, createTrails } from './overlay.mjs';
@@ -70,6 +70,10 @@ function samplesOf(name) {
     return ended[0].sample;
   });
 }
+const quick = (name) => { // 0.25초 모션으로 등록한 세 번
+  const { reg } = register('next', {}, takesOf(name, [[240, 0.15], [280, 0.16], [240, 0.14]]));
+  return reg.samples();
+};
 const MOTIONS = { next: samplesOf('right'), chat: samplesOf('circle'), end: samplesOf('up') };
 const run = (positions, look) => feed(createRecognizer(MOTIONS), alone(positions, look));
 
@@ -158,6 +162,7 @@ test('화면이 멈춰 보지 못한 동안의 움직임은 실행하지 않는�
 test('너무 짧거나 너무 긴 움직임, 등록한 것보다 훨씬 느린 움직임은 실행하지 않는다', () => {
   assert.deepEqual(run(motion('right', 2300)), []);
   assert.deepEqual(run(motion('right', 320)), []);
+  assert.deepEqual(feed(createRecognizer({ next: quick('right') }), alone(motion('right', 1000))), []);
   assert.deepEqual(run(motion('right', 3500)), []);
 });
 
@@ -244,7 +249,7 @@ test('잘못된 등록은 이유를 알려 주고 거절한다', () => {
     ['손이 사라짐', [[...alone(gone), ...Array(200).fill([])]], /사라졌습니다/],
     ['손이 처음부터 없음', [Array(200).fill([])], /사라졌습니다/],
     ['움직이지 않음', [alone(script(['stay', 8000]))], /거의 움직이지 않았습니다/],
-    ['너무 짧음', [alone(motion('right', 320))], /너무 짧습니다/],
+    ['너무 짧음', [alone(motion('right', 80))], /너무 짧습니다/],
     ['너무 김', [alone(motion('right', 3600))], /끝나지 않았습니다/],
     ['멈추지 않음', [alone(script(...Array(10).fill([['right', 900], ['left', 900]]).flat()))], /끝나지 않았습니다/],
     ['세 번이 서로 다름', [...takesOf('right').slice(0, 2), alone(motion('up'))], /서로 너무 다릅니다/],
@@ -268,10 +273,99 @@ test('다른 기능에 등록한 모션과 비슷하면 거절하고, 같은 기
   assert.equal(register('chat', { next: MOTIONS.next }, takesOf('circle')).view.phase, 'decide');
 });
 
-test('한 번이 잘못되면 그 번만 다시 하고, 세 번이 다르면 처음부터 다시 한다', () => {
+test('한 번이 잘못되거나 다르면 그 번만 다시 한다', () => {
   const again = (takes) => { const { reg } = register('next', {}, takes); reg.next(); return reg.view(); };
-  assert.deepEqual([again([takesOf('right')[0], alone(motion('right', 320))])].map((v) => [v.phase, v.take]), [['count', 2]]);
-  assert.deepEqual([again([...takesOf('right').slice(0, 2), alone(motion('up'))])].map((v) => [v.phase, v.take]), [['count', 1]]);
+  assert.deepEqual([again([takesOf('right')[0], alone(motion('right', 80))])].map((v) => [v.phase, v.take]), [['count', 2]]);
+  assert.deepEqual([again([...takesOf('right').slice(0, 2), alone(motion('up'))])].map((v) => [v.phase, v.take]), [['count', 3]]);
+});
+
+// 거절되면 바로 다시 하는 사람. 녹화마다 takes를 차례로 하고, 끝났을 때의 거절 이유들과 등록을 돌려준다.
+function persist(takes, { saved = {}, hands = [hand([0, 0])], plan = { ...STEPS, checkMs: 0 }, press = true } = {}) {
+  const reg = createRegistration('next', saved, plan);
+  const reasons = [];
+  let n = -1;
+  let from = 0;
+  let key = '';
+  for (let t = 0; t < 120000; t += FRAME) {
+    const view = reg.view();
+    if (view.phase !== key) {
+      key = view.phase;
+      from = t;
+      if (key === 'take') n += 1;
+      if (key === 'rejected') { reasons.push(view.reason); if (press) reg.next(); }
+      if (key === 'checkReady') reg.next();
+      if (key === 'decide' || n === takes.length) return { reg, reasons, view };
+    }
+    const list = view.phase === 'take' ? takes[n] : [];
+    reg.step(t, list[(t - from) / FRAME] ?? hands);
+  }
+  return { reg, reasons, view: reg.view() };
+}
+
+test('하나가 달라도 앞에서 한 것은 남아, 서로 같은 세 번이 모이면 등록한다', () => {
+  const [a, b, c] = takesOf('right');
+  const other = alone(motion('up'));
+  for (const takes of [[a, b, other, c], [a, other, b, c], [other, a, b, c], [a, other, b, other, c]]) {
+    const { reg, reasons } = persist(takes);
+    assert.ok(reg.samples(), '등록');
+    assert.ok(reasons.every((r) => /서로 너무 다릅니다/.test(r)), `${reasons}`);
+    // 다른 것은 섞이지 않는다
+    assert.deepEqual(feed(createRecognizer({ next: reg.samples() }), alone(motion('right'))), ['next']);
+    assert.deepEqual(feed(createRecognizer({ next: reg.samples() }), alone(motion('up'))), []);
+  }
+  const mixed = ['right', 'up', 'left', 'down', 'circle', 'rightThenDown'].map((name) => alone(motion(name)));
+  assert.equal(persist(mixed).reg.samples(), null, '모두 다르면 등록하지 않는다');
+});
+
+test('크기가 조금씩 다른 세 번은 등록하지만, 셋이 서로 모두 같아야 한다', () => {
+  const go = (far) => alone(motion('right').map(([x, y]) => [(x * far) / 3, y]));
+  const { reg, reasons } = persist([go(3), go(1.8), go(2.4)]);
+  assert.deepEqual(reasons, []);
+  assert.deepEqual(feed(createRecognizer({ next: reg.samples() }), go(2.4)), ['next']);
+  // 가운데 것이 양쪽과 같아도 양 끝이 서로 다르면 모자란다
+  assert.equal(persist([go(1.6), go(3.2), go(2.3)]).reg.samples(), null);
+});
+
+test('짧은 모션은 화면 두세 개만큼 길이가 달라도 같은 모션이고, 긴 모션은 비율로 견준다', () => {
+  const [sample] = quick('right');
+  const same = (a, b) => sameMotion({ ...sample, ms: a }, { ...sample, ms: b });
+  assert.equal(same(200, 360), true);
+  assert.equal(same(1000, 1800), false);
+});
+
+test('거절된 뒤 손을 들고 있으면 저절로 다시 시작하고, 손이 없거나 다른 기능과 비슷하면 기다린다', () => {
+  const bad = alone(motion('right', 80));
+  const [a, b, c] = takesOf('right');
+  assert.ok(persist([a, bad, b, c], { press: false }).reg.samples());
+  assert.equal(persist([a, bad, b, c], { press: false, hands: [] }).view.phase, 'rejected');
+  const near = persist([a, b, c, a], { press: false, saved: { chat: MOTIONS.next } });
+  assert.equal(near.view.phase, 'rejected');
+  assert.match(near.view.reason, /비슷합니다/);
+});
+
+// ---- 짧은 모션과 자연스러운 손 (E-1, E-2) ----
+
+test('0.25초 모션도 등록되고, 쓸 때 알아보고, 저장한 뒤 다시 읽힌다', () => {
+  for (const name of ['right', 'up', 'half']) {
+    const samples = quick(name);
+    assert.ok(samples, name);
+    assert.deepEqual(unpack(pack({ next: samples })), { next: samples });
+    for (const ms of [240, 280]) assert.deepEqual(feed(createRecognizer({ next: samples }), alone(motion(name, ms))), ['next'], `${name} ${ms}ms`);
+    assert.deepEqual(feed(createRecognizer({ next: samples }), alone(motion('left', 240))), []);
+  }
+});
+
+test('관절이 떨리고 가끔 한 화면을 엉뚱하게 봐도 멈춘 것을 알아채고, 천천히 흐르는 손은 멈췄다고 하지 않는다', () => {
+  let seed = 3;
+  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
+  const shaky = (p, size) => hand(p).map(([x, y]) => [x + size * random(), y + size * random()]);
+  const states = (at, every) => {
+    const watch = createWatcher();
+    return Array.from({ length: 90 }, (_, i) => watch(i * 33, [shaky(at(i), every && i % every === 0 ? 0.15 : 0.03)]).state).slice(20);
+  };
+  assert.ok(states(() => [0, 0]).every((s) => s === 'still'), '떨림');
+  assert.ok(states(() => [0, 0], 12).filter((s) => s === 'still').length > 55, '가끔 엉뚱한 화면');
+  assert.ok(states((i) => [i * 0.025, 0]).every((s) => s === 'moving'), '1초에 손 크기의 0.75만큼 흐름');
 });
 
 test('상품을 든 손이 조금 움직여도 크게 움직인 손의 모션을 등록한다', () => {
@@ -337,6 +431,15 @@ test('시작을 놓쳤거나 너무 일찍 시작한 모션 뒤에 손을 되돌
     assert.match(record(goAndReturn(1500, { wait: -900 }), other), /너무 일찍 시작했습니다/);
     for (const ms of [1500, 3000]) {
       for (const from of [480, 560, 600]) assert.notEqual(record(gone(goAndReturn(ms), from, 300), other), '등록', `${ms}ms, ${from}ms부터 안 보임`);
+    }
+  }
+});
+
+test('일찍 시작한 큰 모션 대신 상품을 든 손이 조금 움직인 것을 등록하지 않는다', () => {
+  for (const ms of [1500, 2700, 3500]) {
+    for (const from of [300, 600, 900]) {
+      const nudge = (s) => [0.8 * ease(Math.min(1, Math.max(0, (s - from) / 400))), 0];
+      assert.match(record(goAndReturn(ms, { wait: -900 }), nudge), /너무 일찍 시작했습니다|너무 길거나/, `${ms}ms, ${from}ms`);
     }
   }
 });
@@ -550,7 +653,7 @@ test('결과 글에는 조건, 횟수, 시간이 있고 손 좌표는 없다', (
   const exam = createExam(PLAN_SMALL);
   perform(exam, follow);
   const text = reportText(exam.report());
-  for (const part of ['끝까지 함', '0.3초', '0.5~2.5초', '0.45 이하', '| 전체 | 6/6 | 6번 |', '0.90초', '10초/10초', '| 다음 상품 | 0번 | 0번 |']) {
+  for (const part of ['끝까지 함', '0.3초', '0.25~2.5초', '0.42 이하', '| 전체 | 6/6 | 6번 |', '0.90초', '10초/10초', '| 다음 상품 | 0번 | 0번 |']) {
     assert.ok(text.includes(part), `${part} 없음\n${text}`);
   }
   assert.doesNotMatch(JSON.stringify(exam.report()), /poses|sample/);
@@ -562,7 +665,7 @@ test('실제 시험은 모션마다 10번, 설명 5분이고 기준은 명세와
   assert.equal(PLAN.talkMs, 300000);
   assert.equal(createExam().view().total, 30);
   assert.equal(TAKES, 3);
-  assert.deepEqual([CONFIG.minMs, CONFIG.maxMs], [500, 2500]);
+  assert.deepEqual([CONFIG.minMs, CONFIG.maxMs], [250, 2500]);
   assert.deepEqual(ACTIONS.map(({ id, talkMax }) => [id, talkMax]), [['next', 0], ['chat', 1], ['end', 1]]);
 });
 
