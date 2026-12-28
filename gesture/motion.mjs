@@ -15,6 +15,7 @@ export const CONFIG = Object.freeze({
   stillMove: 0.11, // 그동안 손 전체가 이만큼(손)까지 흘러도 멈춘 것이다
   stillShake: 0.2, // 그동안 관절이 저마다 이만큼(손)까지 떨려도 멈춘 것이다
   stillMiss: 0.15, // 그동안 본 화면 가운데 이 비율까지는 손을 엉뚱하게 봐도 넘긴다
+  slowMax: 0.4, // 멈춘 것으로 본 동안 이보다(손) 멀리 옮겼으면, 너무 느려서 못 본 모션이 있었던 것이다
   lostMs: 200, // 손이 이보다 오래 안 보이면 모션이 끊긴 것이다
   jumpMax: 2, // 다음 화면에서 이보다(손) 멀리 있으면 다른 손이다
   minMs: 250, // 모션의 길이
@@ -45,6 +46,9 @@ const ratio = (a, b) => Math.max(a / b, b / a);
 
 // 두 자세(또는 두 관절 묶음)의 관절마다의 거리 평균
 const gap = (a, b) => mean(a.map((p, j) => dist(p, b[j])));
+
+// 두 화면 사이에 손이 옮긴 거리(손)
+export const moved = (from, to) => gap(from.points, to.points) / to.size;
 
 // 움직인 폭: 관절마다 자기 평균 자리에서 떨어진 거리의 평균. 한 방향으로 곧게 가면 간 거리의 1/4쯤이다.
 export function extent({ poses }) {
@@ -134,8 +138,10 @@ function stillFrom(frames) {
 // ended: 방금 끝난 움직임 [{ kind, startedAt, sample, hand, goneAt }]
 //   kind: 'motion' | 'short' | 'long'(너무 길게 움직이고 멈춤) | 'lost'(도중에 사라짐) | 'cut'(사라진 사이에 자리를 옮겼거나 움직이며 돌아옴)
 //   hand: { from, to } 그 손이 보인 처음과 마지막 시각. 사라졌다 돌아온 손은 새 hand다
+//   first, last: 움직이기 시작한 화면과 끝난 화면
 //   goneAt: 사라졌다 돌아온 손이면 사라지기 전에 마지막으로 보인 시각, 아니면 null
 // state: 'none'(손 없음) | 'moving' | 'still'
+// now(): 보이는 손마다 { hand, frame: 마지막 화면, entering: 나타나서(또는 너무 길게 움직이고) 아직 멈춘 적이 없는가 }
 // moving(): 아직 끝나지 않은 움직임. ended와 모양이 같다
 export function createWatcher() {
   // { frames, hand, start: 마지막으로 멈춰 있던 시각(모르면 null), still,
@@ -156,7 +162,7 @@ export function createWatcher() {
     if (frames.length < 2) return [];
     const sample = toSample(frames);
     if (extent(sample) < CONFIG.minExtent) return [];
-    return [{ kind: kind ?? kindOf(sample), startedAt: track.start, sample, hand: track.hand, goneAt: origin?.t ?? null }];
+    return [{ kind: kind ?? kindOf(sample), startedAt: track.start, sample, hand: track.hand, goneAt: origin?.t ?? null, first: frames[0], last: frames.at(-1) }];
   }
 
   // 아직 멈추지 않은 움직임
@@ -217,7 +223,7 @@ export function createWatcher() {
     }
 
     const state = !tracks.length ? 'none' : tracks.every((track) => track.still) ? 'still' : 'moving';
-    return { ended, state, moving: () => tracks.filter((track) => !track.still).flatMap((track) => open(track, 'moving')) };
+    return { ended, state, now: () => tracks.map(({ hand, frames, start }) => ({ hand, frame: frames.at(-1), entering: start === null })), moving: () => tracks.filter((track) => !track.still).flatMap((track) => open(track, 'moving')) };
   };
 }
 

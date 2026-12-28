@@ -444,6 +444,68 @@ test('일찍 시작한 큰 모션 대신 상품을 든 손이 조금 움직인 �
   }
 });
 
+// 천천히 해서 멈춘 손처럼 보이는 작은 모션. 0.6초 뒤에 시작하고, 한 뒤 pause만큼 멈췄다가 0.9초 동안 되돌린다.
+const slow = (ms, pause, { back = true, wait = 600, backMs = 900 } = {}) => (s) => {
+  const u = ease(Math.min(1, Math.max(0, (s - wait) / ms)));
+  return back ? u * (1 - ease(Math.min(1, Math.max(0, (s - wait - ms - pause) / backMs)))) : u;
+};
+const lift = (u) => ({ p: [0, -0.8 * u] });
+const grip = (u) => ({ p: [0, 0], shape: OPEN.map(([x, y], j) => [x + u * (FIST[j][0] - x), y + u * (FIST[j][1] - y)]) });
+const SLOW = [['주먹 쥐기', grip, [2200, 2500, 2900]], ['0.8손 들기', lift, [2400, 2900]]];
+// 한 번 녹화한 결과: 거절한 이유, 또는 받은 모션에서 가운뎃손가락 끝이 움직인 거리(위가 음수)
+function recordShape(move, plan = {}) {
+  const reg = createRegistration('next', {}, { ...STEPS, checkMs: 0, ...plan });
+  let from = 0;
+  let key = '';
+  for (let t = 0; t < 60000; t += FRAME) {
+    const { phase, take, reason } = reg.view();
+    if (phase === 'rejected') return reason;
+    if (phase === 'decide') return reg.samples().map(({ poses }) => poses.at(-1)[12][1] - poses[0][12][1]);
+    if (phase === 'checkReady') reg.next();
+    if (key !== phase + take) { key = phase + take; from = phase === 'count' ? t + STEPS.countMs : t; }
+    const { p, shape, seen = true } = move(t - from);
+    reg.step(t, seen ? [hand(p, { shape })] : []);
+  }
+  throw new Error('끝나지 않음');
+}
+
+test('느리고 작은 모션을 못 봤으면 뒤이어 손을 되돌린 움직임을 등록하지 않고 이유를 알린다', () => {
+  const wrong = [];
+  for (const [name, look, lengths] of SLOW) {
+    for (const ms of lengths) {
+      for (const pause of [500, 750, 1000]) {
+        for (const lost of [false, true]) { // 멈춘 사이에 손을 0.3초 놓치기도 한다
+          const at = slow(ms, pause);
+          const got = recordShape((s) => ({ ...look(at(s)), seen: !(lost && s >= 600 + ms + 100 && s < 600 + ms + 400) }));
+          const meant = Array.isArray(got) && got.every((d) => (look === grip ? d > 0 : d < 0));
+          if (!meant && !/느리거나 작아서 .*더 크게 하거나 더 빠르게/.test(got)) wrong.push(`${name} ${ms}ms, ${pause}ms 멈춤, 놓침 ${lost}: ${got}`);
+        }
+      }
+    }
+  }
+  // 손이 거꾸로 흘러 옮긴 거리가 짧으면, 모션 전의 자세로 되돌아온 것을 보고 알아챈다.
+  const tiny = slow(2500, 700, { backMs: 400 });
+  assert.match(recordShape((s) => ({ p: [0, 0.18 * Math.min(1, Math.max(0, s / 2500)) - 0.55 * tiny(s)] })), /느리거나 작아서 .*더 크게 하거나 더 빠르게/);
+  assert.deepEqual(wrong, []);
+});
+
+test('느리고 작은 모션을 되돌리지 않아도 더 크게 하거나 빠르게 하라고 알리고, 손이 조금 흐른 것만으로는 거절하지 않는다', () => {
+  const at = slow(2900, 0, { back: false });
+  assert.match(recordShape((s) => grip(at(s))), /느리거나 작아서 .*더 크게 하거나 더 빠르게/);
+  // 못 본 모션 뒤에 되돌리지 않고 손을 내려도 그것을 등록하지 않는다. 6초를 다 기다리지 않고 바로 알린다.
+  const lower = (s) => ({ ...grip(at(s)), p: [0, 2.5 * ease(Math.min(1, Math.max(0, (s - 4200) / 900)))] });
+  assert.match(recordShape(lower, { takeMs: 100000 }), /느리거나 작아서/);
+  // 모션 전에 0.3손만큼 흐른 손, 흐른 만큼 덜 돌아오는 왕복 모션, "지금!"보다 0.4초 먼저 시작한 모션은 그대로 등록한다.
+  const drift = (path, far) => (s) => { const [x, y] = path(Math.min(1, Math.max(0, (s - 1500) / 1000))); return [x + far * Math.min(1, Math.max(0, s / 1500)), y]; };
+  assert.equal(record(drift(PATH.up, 0.3)), '등록');
+  assert.equal(record(drift((u) => [PATH.rightAndBack(u)[0] - 0.25 * u, 0], 0.3)), '등록');
+  assert.equal(record(goAndReturn(1000, { wait: -400, path: PATH.right })), '등록');
+  // "지금!" 바로 전까지 손을 제자리로 옮긴 사람도 등록한다. 옮기던 도중의 자세를 모션 전의 자세로 보지 않는다.
+  const right = goAndReturn(1000, { path: PATH.right });
+  assert.equal(record((s) => (s < 0 ? [3 * Math.min(1, Math.max(0, (-360 - s) / 700)), 0] : right(s))), '등록');
+  assert.equal(record((s) => (s < -450 ? [3, 0] : right(s))), '등록', '한 번에 옮김');
+});
+
 test('상품을 든 손이 흔들리거나 잠깐 사라져도 1.5초 모션을 등록한다', () => {
   for (const back of [false, true]) {
     const move = goAndReturn(1500, { back });
@@ -487,6 +549,7 @@ test('멈춰 있던 손이 사라졌다 제자리로 돌아오거나, "지금!" 
     const raised = (s) => (s < -2000 ? [0, 0] : s < 0 ? null : [0, 2 * (1 - ease(Math.min(1, s / 500)))]); // 다시 들어 올린다
     const move = goAndReturn(1500, { wait: 1200 });
     assert.equal(record((s) => (s < 1200 ? raised(s) : move(s)), other), '등록', '다시 든 손');
+    assert.equal(record((s) => (s < 0 ? null : s < 1200 ? raised(s) : move(s)), other), '등록', '"지금!" 뒤에 처음 든 손');
   }
 });
 
