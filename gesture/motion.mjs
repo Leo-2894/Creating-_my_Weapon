@@ -12,7 +12,7 @@ export const labelOf = (id) => ACTIONS.find((a) => a.id === id).label;
 // 여기 한 곳에서만 정한다. 길이의 단위 "손"은 화면에 보이는 손바닥 크기다. 그래서 카메라와의 거리가 달라도 같다.
 export const CONFIG = Object.freeze({
   stillMs: 300, // 이만큼 멈춰야 모션의 앞과 뒤로 본다
-  stillMove: 0.12, // 그동안 손 전체가 이만큼(손)까지 흘러도 멈춘 것이다
+  stillMove: 0.11, // 그동안 손 전체가 이만큼(손)까지 흘러도 멈춘 것이다
   stillShake: 0.2, // 그동안 관절이 저마다 이만큼(손)까지 떨려도 멈춘 것이다
   stillMiss: 0.15, // 그동안 본 화면 가운데 이 비율까지는 손을 엉뚱하게 봐도 넘긴다
   lostMs: 200, // 손이 이보다 오래 안 보이면 모션이 끊긴 것이다
