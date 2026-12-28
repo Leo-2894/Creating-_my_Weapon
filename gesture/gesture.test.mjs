@@ -163,7 +163,7 @@ test('너무 짧거나 너무 긴 움직임, 등록한 것보다 훨씬 느린 �
   assert.deepEqual(run(motion('right', 2300)), []);
   assert.deepEqual(run(motion('right', 320)), []);
   assert.deepEqual(feed(createRecognizer({ next: quick('right') }), alone(motion('right', 1000))), []);
-  assert.deepEqual(run(motion('right', 3500)), []);
+  assert.deepEqual(run(motion('right', 4200)), []);
 });
 
 test('상품을 든 다른 손이 멈춰 있든 움직이든, 모델이 손의 순서를 바꾸든 알아본다', () => {
@@ -250,7 +250,7 @@ test('잘못된 등록은 이유를 알려 주고 거절한다', () => {
     ['손이 처음부터 없음', [Array(200).fill([])], /사라졌습니다/],
     ['움직이지 않음', [alone(script(['stay', 8000]))], /거의 움직이지 않았습니다/],
     ['너무 짧음', [alone(motion('right', 80))], /너무 짧습니다/],
-    ['너무 김', [alone(motion('right', 3600))], /끝나지 않았습니다/],
+    ['너무 김', [alone(motion('right', 4300))], /끝나지 않았습니다/],
     ['멈추지 않음', [alone(script(...Array(10).fill([['right', 900], ['left', 900]]).flat()))], /끝나지 않았습니다/],
     ['세 번이 서로 다름', [...takesOf('right').slice(0, 2), alone(motion('up'))], /서로 너무 다릅니다/],
     ['세 번의 크기가 다름', [...takesOf('right').slice(0, 2), alone(motion('half'))], /서로 너무 다릅니다/],
@@ -402,7 +402,7 @@ const SWAY = (size) => (s, t) => [size * Math.sin(t / 120), 0.8 * size * Math.co
 const NUDGE = (from) => (s) => [0.8 * ease(Math.min(1, Math.max(0, (s - from) / 700))), 0]; // 한 번 조금 움직이는 손
 
 test('너무 긴 모션 뒤에 손을 되돌리면, 되돌린 움직임을 등록하지 않고 길다고 거절한다', () => {
-  for (const ms of [2700, 3000, 3500]) {
+  for (const ms of [3200, 3500, 4000]) {
     const move = goAndReturn(ms);
     const cases = {
       '한 손': [move],
@@ -421,22 +421,22 @@ test('너무 긴 모션 뒤에 손을 되돌리면, 되돌린 움직임을 등�
 });
 
 test('긴 모션 뒤에 손이 사라졌다 돌아와 더 크게 되돌려도 등록하지 않는다', () => {
-  // 곧게 가는 3.5초 모션은 2.8초까지만 재므로 되돌리는 움직임의 폭이 더 크다.
-  const move = goAndReturn(3500, { wait: 0, pause: 1100, path: (u) => [3 * u, 0] });
-  for (const other of [undefined, STILL]) assert.match(record(gone(move, 3850, 250), other), /모션이 너무 길거나/);
+  // 곧게 가는 4초 모션은 3.3초까지만 재므로 되돌리는 움직임의 폭이 더 크다.
+  const move = goAndReturn(4000, { wait: 0, pause: 1100, path: (u) => [3 * u, 0] });
+  for (const other of [undefined, STILL]) assert.match(record(gone(move, 4350, 250), other), /모션이 너무 길거나/);
 });
 
 test('시작을 놓쳤거나 너무 일찍 시작한 모션 뒤에 손을 되돌려도 되돌린 움직임을 등록하지 않는다', () => {
   for (const other of [undefined, STILL]) {
     assert.match(record(goAndReturn(1500, { wait: -900 }), other), /너무 일찍 시작했습니다/);
-    for (const ms of [1500, 3000]) {
+    for (const ms of [1500, 3500]) {
       for (const from of [480, 560, 600]) assert.notEqual(record(gone(goAndReturn(ms), from, 300), other), '등록', `${ms}ms, ${from}ms부터 안 보임`);
     }
   }
 });
 
 test('일찍 시작한 큰 모션 대신 상품을 든 손이 조금 움직인 것을 등록하지 않는다', () => {
-  for (const ms of [1500, 2700, 3500]) {
+  for (const ms of [1500, 3200, 4000]) {
     for (const from of [300, 600, 900]) {
       const nudge = (s) => [0.8 * ease(Math.min(1, Math.max(0, (s - from) / 400))), 0];
       assert.match(record(goAndReturn(ms, { wait: -900 }), nudge), /너무 일찍 시작했습니다|너무 길거나/, `${ms}ms, ${from}ms`);
@@ -509,7 +509,7 @@ test('저장한 모션을 다시 읽어도 그대로 알아본다', () => {
 });
 
 test('화면 간격이 고르지 않아도 등록된 모션은 언제나 다시 읽힌다', () => {
-  // 가장 긴 길이(2.5초)에 가까운 모션은 화면이 언제 오느냐에 따라 재는 길이가 기준을 넘나든다.
+  // 가장 긴 길이(3초)에 가까운 모션은 화면이 언제 오느냐에 따라 재는 길이가 기준을 넘나든다.
   // 빠르기가 한결같은 두 바퀴: 천천히 시작하고 끝나는 모션은 그만큼 짧게 재어져 기준에 닿지 않는다.
   const twice = (u) => [1.2 * Math.sin(4 * Math.PI * u), 1.2 * Math.cos(4 * Math.PI * u) - 1.2];
   let seed = 7;
@@ -517,7 +517,7 @@ test('화면 간격이 고르지 않아도 등록된 모션은 언제나 다시 
   for (const [every, spread] of [[33, 8], [47, 15]]) {
     let accepted = 0;
     let refused = 0;
-    for (let ms = 2300; ms <= 2600; ms += 20) {
+    for (let ms = 2800; ms <= 3100; ms += 20) {
       for (let n = 0; n < 10; n += 1) {
         const reg = createRegistration('next', {}, { ...STEPS, countMs: 1000, checkMs: 0 });
         let from = 0;
@@ -538,6 +538,19 @@ test('화면 간격이 고르지 않아도 등록된 모션은 언제나 다시 
     }
     assert.ok(accepted > 20 && refused > 20, `기준의 양쪽을 모두 지나야 한다: 등록 ${accepted}, 거절 ${refused}`);
   }
+});
+
+test('3초에 가까운 모션은 등록되고 다시 읽혀 쓸 때 실행되며, 3초를 넘기면 길다고 거절한다', () => {
+  // 빠르기가 한결같은 두 바퀴라 한 시간이 그대로 재어진다.
+  const twice = (u) => [1.2 * Math.sin(4 * Math.PI * u), 1.2 * Math.cos(4 * Math.PI * u) - 1.2];
+  const scene = (ms) => Array.from({ length: Math.ceil((ms + 1200) / FRAME) }, (_, i) => [hand(twice(Math.min(1, Math.max(0, (i * FRAME - 600) / ms))))]);
+  const { reg } = register('next', {}, [2900, 2800, 2960].map(scene));
+  const motions = unpack(pack({ ...MOTIONS, next: reg.samples() }));
+  assert.ok(motions.next.every((s) => s.ms > 2700), `${motions.next.map((s) => s.ms)}`);
+  assert.deepEqual(feed(createRecognizer(motions), scene(2900)), ['next']);
+  const { view } = register('next', {}, [scene(3200)]);
+  assert.equal(view.phase, 'rejected');
+  assert.match(view.reason, /모션이 너무 길거나 .*3초 안에/);
 });
 
 test('저장하는 것은 기능 이름, 모션의 길이, 손 좌표 숫자뿐이다', () => {
@@ -653,7 +666,7 @@ test('결과 글에는 조건, 횟수, 시간이 있고 손 좌표는 없다', (
   const exam = createExam(PLAN_SMALL);
   perform(exam, follow);
   const text = reportText(exam.report());
-  for (const part of ['끝까지 함', '0.3초', '0.25~2.5초', '0.42 이하', '| 전체 | 6/6 | 6번 |', '0.90초', '10초/10초', '| 다음 상품 | 0번 | 0번 |']) {
+  for (const part of ['끝까지 함', '0.3초', '0.25~3초', '0.42 이하', '| 전체 | 6/6 | 6번 |', '0.90초', '10초/10초', '| 다음 상품 | 0번 | 0번 |']) {
     assert.ok(text.includes(part), `${part} 없음\n${text}`);
   }
   assert.doesNotMatch(JSON.stringify(exam.report()), /poses|sample/);
@@ -665,7 +678,7 @@ test('실제 시험은 모션마다 10번, 설명 5분이고 기준은 명세와
   assert.equal(PLAN.talkMs, 300000);
   assert.equal(createExam().view().total, 30);
   assert.equal(TAKES, 3);
-  assert.deepEqual([CONFIG.minMs, CONFIG.maxMs], [250, 2500]);
+  assert.deepEqual([CONFIG.minMs, CONFIG.maxMs], [250, 3000]);
   assert.deepEqual(ACTIONS.map(({ id, talkMax }) => [id, talkMax]), [['next', 0], ['chat', 1], ['end', 1]]);
 });
 
