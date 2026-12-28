@@ -14,6 +14,7 @@ export const CONFIG = Object.freeze({
   stillMs: 300, // 이만큼 멈춰야 모션의 앞과 뒤로 본다
   stillMove: 0.12, // 그동안 이만큼(손)까지 흔들려도 멈춘 것이다
   lostMs: 200, // 손이 이보다 오래 안 보이면 모션이 끊긴 것이다
+  backMs: 1000, // 손이 사라졌다가 이 안에 움직이면서 다시 보이면, 시작을 놓친 움직임이다
   jumpMax: 2, // 다음 화면에서 이보다(손) 멀리 있으면 다른 손이다
   minMs: 500, // 모션의 길이
   maxMs: 2500,
@@ -117,10 +118,15 @@ function stillFrom(frames) {
 }
 
 // 돌려주는 함수를 화면마다 부른다. 손마다 따로 본다.
-// ended: 방금 끝난 움직임 [{ kind: 'motion' | 'short' | 'long' | 'lost', startedAt, sample }]
+// ended: 방금 끝난 움직임 [{ kind, startedAt, sample, hand }]
+//   kind: 'motion' | 'short' | 'long'(너무 길게 움직이고 멈춤) | 'lost'(도중에 사라짐) | 'cut'(사라졌다 돌아와서 시작을 놓침)
+//   hand: { from, to } 그 손이 보인 처음과 마지막 시각. 사라졌다 돌아온 손은 새 hand다
 // state: 'none'(손 없음) | 'moving' | 'still'
+// moving(): 아직 끝나지 않은 움직임. ended와 모양이 같다
 export function createWatcher() {
-  let tracks = []; // { frames, start: 마지막으로 멈춰 있던 시각(모르면 null), still }
+  // { frames, hand, start: 마지막으로 멈춰 있던 시각(모르면 null), still, cut, long: 너무 길어졌지만 아직 멈추지 않은 움직임 }
+  let tracks = [];
+  let lastGone = -Infinity; // 사라진 손을 마지막으로 본 시각
 
   // 저장한 모션을 다시 읽을 때(isSample)와 같은 길이만 'motion'으로 받는다.
   const kindOf = ({ ms }) => (ms < CONFIG.minMs ? 'short' : ms > CONFIG.maxMs ? 'long' : 'motion');
@@ -130,18 +136,22 @@ export function createWatcher() {
     if (frames.length < 2) return [];
     const sample = toSample(frames);
     if (extent(sample) < CONFIG.minExtent) return [];
-    return [{ kind: kind ?? kindOf(sample), startedAt: track.start, sample }];
+    return [{ kind: kind ?? kindOf(sample), startedAt: track.start, sample, hand: track.hand }];
   }
+
+  // 아직 멈추지 않은 움직임
+  const open = (track, kind) => track.long ?? (track.start === null ? [] : finish(track, kind, track.frames.length - 1));
 
   function add(track, frame) {
     const { frames } = track;
     frames.push(frame);
+    track.hand.to = frame.t;
     const from = stillFrom(frames);
     track.still = from >= 0;
     if (track.still) {
-      const ended = track.start === null ? [] : finish(track, null, from);
+      const ended = track.long ?? (track.start === null ? [] : finish(track, track.cut ? 'cut' : null, from));
       frames.splice(0, from);
-      track.start = frame.t;
+      Object.assign(track, { start: frame.t, cut: false, long: null });
       return ended;
     }
     if (track.start === null) {
@@ -149,16 +159,17 @@ export function createWatcher() {
       return [];
     }
     if (frame.t - track.start <= CONFIG.maxMs + CONFIG.stillMs) return [];
-    const ended = finish(track, 'long', frames.length - 1);
+    track.long = finish(track, 'long', frames.length - 1);
     track.start = null; // 다시 멈출 때까지는 모션이 시작되지 않는다
-    return ended;
+    return [];
   }
 
   return function step(t, hands) {
     const ended = [];
     tracks = tracks.filter((track) => {
       if (t - track.frames.at(-1).t <= CONFIG.lostMs) return true;
-      if (track.start !== null && !track.still) ended.push(...finish(track, 'lost', track.frames.length - 1));
+      if (!track.still) ended.push(...open(track, track.cut ? 'cut' : track.hand.to - track.start > CONFIG.maxMs ? 'long' : 'lost'));
+      lastGone = Math.max(lastGone, track.hand.to);
       return false;
     });
 
@@ -174,10 +185,12 @@ export function createWatcher() {
       fresh.delete(frame);
       ended.push(...add(track, frame));
     }
-    for (const frame of fresh) tracks.push({ frames: [frame], start: null, still: false });
+    const lastSeen = Math.max(lastGone, ...tracks.map((track) => track.hand.to).filter((to) => to < t));
+    const cut = t - lastSeen <= CONFIG.backMs;
+    for (const frame of fresh) tracks.push({ frames: [frame], hand: { from: t, to: t }, start: cut ? t : null, still: false, cut, long: null });
 
     const state = !tracks.length ? 'none' : tracks.every((track) => track.still) ? 'still' : 'moving';
-    return { ended, state };
+    return { ended, state, moving: () => tracks.filter((track) => !track.still).flatMap((track) => open(track, 'moving')) };
   };
 }
 

@@ -279,6 +279,86 @@ test('상품을 든 손이 조금 움직여도 크게 움직인 손의 모션을
   assert.deepEqual(feed(createRecognizer({ next: reg.samples() }), alone(motion('right'))), ['next']);
 });
 
+// 녹화마다 모션을 하고 0.6초 멈춘 뒤 0.9초 동안 손을 되돌린다. 안내를 보고 0.6초 뒤에 시작한다.
+const LOOPS = (u) => [2.2 * u + 0.9 * Math.sin(4 * Math.PI * u), 0.9 * (Math.cos(4 * Math.PI * u) - 1)]; // 돌며 오른쪽으로
+const goAndReturn = (ms, { back = true, wait = 600, pause = 600, path = LOOPS } = {}) => (s) => {
+  const [x, y] = path(Math.min(1, Math.max(0, (s - wait) / ms)));
+  const left = back ? 1 - ease(Math.min(1, Math.max(0, (s - wait - ms - pause) / 900))) : 1;
+  return [x * left, y * left];
+};
+// main과 other는 "지금!"부터 지난 시간(ms, 그 전 3초는 음수)에 손이 있는 자리를 준다. null이면 안 보인다.
+function record(main, other = () => null) {
+  const reg = createRegistration('next', {});
+  let now = STEPS.countMs; // "지금!"이 나오는(나올) 시각
+  let key = '';
+  for (let t = 0; t < 60000; t += FRAME) {
+    const { phase, take, reason } = reg.view();
+    if (phase === 'rejected') return reason;
+    if (phase === 'checkReady') return '등록';
+    if (key !== phase + take) { key = phase + take; now = phase === 'count' ? t + STEPS.countMs : t; }
+    const seen = [[main(t - now), { at: [0.4, 0.6] }], [other(t - now, t), { at: [1.6, 0.7], shape: FIST }]];
+    reg.step(t, seen.filter(([p]) => p).map(([p, look]) => hand(p, look)));
+  }
+  throw new Error(`끝나지 않음: ${key}`);
+}
+const gone = (move, from, ms) => (s) => (s >= from && s < from + ms ? null : move(s));
+const STILL = () => [0, 0];
+const SWAY = (size) => (s, t) => [size * Math.sin(t / 120), 0.8 * size * Math.cos(t / 160)]; // 쉬지 않고 흔들리는 손
+const NUDGE = (from) => (s) => [0.8 * ease(Math.min(1, Math.max(0, (s - from) / 700))), 0]; // 한 번 조금 움직이는 손
+
+test('너무 긴 모션 뒤에 손을 되돌리면, 되돌린 움직임을 등록하지 않고 길다고 거절한다', () => {
+  for (const ms of [2700, 3000, 3500]) {
+    const move = goAndReturn(ms);
+    const cases = {
+      '한 손': [move],
+      '되돌리지 않음': [goAndReturn(ms, { back: false })],
+      '상품 든 손이 멈춰 있음': [move, STILL],
+      '상품 든 손이 흔들림': [move, SWAY(0.5)],
+      '상품 든 손이 모션보다 크게 흔들림': [move, SWAY(3)],
+      '상품 든 손이 모션 중에 조금 움직임': [move, NUDGE(900)],
+      '상품 든 손이 모션 뒤에 조금 움직임': [goAndReturn(ms, { back: false }), NUDGE(ms + 700)],
+      '멈춘 뒤 손이 0.3초 사라졌다 돌아옴': [gone(move, 600 + ms + 100, 300)],
+      '같음, 상품 든 손도 보임': [gone(move, 600 + ms + 100, 300), STILL],
+      '일찍 시작함': [goAndReturn(ms, { wait: -900 })],
+    };
+    for (const [name, hands] of Object.entries(cases)) assert.match(record(...hands), /모션이 너무 길거나/, `${ms}ms, ${name}`);
+  }
+});
+
+test('긴 모션 뒤에 손이 사라졌다 돌아와 더 크게 되돌려도 등록하지 않는다', () => {
+  // 곧게 가는 3.5초 모션은 2.8초까지만 재므로 되돌리는 움직임의 폭이 더 크다.
+  const move = goAndReturn(3500, { wait: 0, pause: 1100, path: (u) => [3 * u, 0] });
+  for (const other of [undefined, STILL]) assert.match(record(gone(move, 3850, 250), other), /모션이 너무 길거나/);
+});
+
+test('시작을 놓쳤거나 너무 일찍 시작한 모션 뒤에 손을 되돌려도 되돌린 움직임을 등록하지 않는다', () => {
+  for (const other of [undefined, STILL]) {
+    assert.match(record(goAndReturn(1500, { wait: -900 }), other), /너무 일찍 시작했습니다/);
+    for (const ms of [1500, 3000]) {
+      for (const from of [480, 560, 600]) assert.notEqual(record(gone(goAndReturn(ms), from, 300), other), '등록', `${ms}ms, ${from}ms부터 안 보임`);
+    }
+  }
+});
+
+test('상품을 든 손이 흔들리거나 잠깐 사라져도 1.5초 모션을 등록한다', () => {
+  for (const back of [false, true]) {
+    const move = goAndReturn(1500, { back });
+    const others = {
+      '없음': undefined,
+      '멈춰 있음': STILL,
+      '작게 흔들림': SWAY(0.2),
+      '흔들림': SWAY(0.5),
+      '모션보다 크게 흔들림': SWAY(3),
+      '모션 중에 먼저 조금 움직임': NUDGE(700),
+      '"지금!" 전부터 크게 움직이다 멈춤': (s) => [5 * ease(Math.min(1, Math.max(0, (s + 900) / 1500))), 0],
+      '멈춰 있다 0.3초 사라짐': gone(STILL, 900, 300),
+      '흔들리다 0.3초 사라짐': (s, t) => (s >= 900 && s < 1200 ? null : SWAY(0.5)(s, t)),
+    };
+    for (const [name, other] of Object.entries(others)) assert.equal(record(move, other), '등록', `${name}, 되돌림 ${back}`);
+    assert.equal(record(gone(move, -200, 300), STILL), '등록', '모션을 하기 전에 멈춘 손이 0.3초 사라짐');
+  }
+});
+
 // ---- 저장 (M-1, M-4) ----
 
 test('저장한 모션을 다시 읽어도 그대로 알아본다', () => {

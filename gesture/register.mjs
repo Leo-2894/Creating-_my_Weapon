@@ -10,11 +10,17 @@ export const STEPS = Object.freeze({
 });
 
 const seconds = (ms) => `${ms / 1000}초`;
+// 함께 보인 적이 없으면 같은 손일 수 있다. 사라졌다 돌아온 손은 새 손처럼 보이기 때문이다.
+const maybeSame = (a, b) => a.hand.to < b.hand.from || b.hand.to < a.hand.from || a.hand === b.hand;
+const size = (e) => extent(e.sample);
+const LOST = '손이 화면에서 사라졌습니다. 모션이 끝나 멈출 때까지 손 전체가 화면 안에 있어야 합니다.';
 const REASONS = {
-  lost: '손이 화면에서 사라졌습니다. 모션이 끝나 멈출 때까지 손 전체가 화면 안에 있어야 합니다.',
+  lost: LOST,
+  cut: LOST,
   still: '손이 거의 움직이지 않았습니다. 더 크게 움직이세요.',
   short: `모션이 너무 짧습니다. ${seconds(CONFIG.minMs)}보다 길게 하세요.`,
-  long: `모션이 끝나지 않았습니다. ${seconds(CONFIG.maxMs)} 안에 끝내고, 시작하기 전과 끝난 뒤에 손을 잠깐 멈추세요.`,
+  long: `모션이 너무 길거나 끝나지 않았습니다. ${seconds(CONFIG.maxMs)} 안에 끝내고, 시작하기 전과 끝난 뒤에 손을 잠깐 멈추세요.`,
+  early: '모션을 너무 일찍 시작했습니다. "지금!"이 나온 뒤에 시작하세요.',
   different: '세 번이 서로 너무 다릅니다. 같은 크기와 빠르기로 처음부터 다시 하세요.',
 };
 
@@ -28,8 +34,8 @@ export function createRegistration(id, saved, plan = STEPS) {
   let last = null;
   let reason = null;
   let from = 0; // 녹화를 시작한 시각
-  let settled = null; // 이번 녹화에서 처음 움직임이 끝난 시각
-  let seen = []; // 이번 녹화에서 끝난 움직임
+  let settled = null; // 이번 녹화에서 처음 모션이 끝난 시각
+  let seen = []; // 이번 녹화에서 끝난 움직임. 손마다 첫 움직임만 담는다
   let recognize = null;
   let wrong = 0;
 
@@ -69,7 +75,7 @@ export function createRegistration(id, saved, plan = STEPS) {
       // 화면이 멈춰 보지 못한 시간은 세지 않는다.
       elapsed += last === null ? 0 : Math.min(t - last, CONFIG.lostMs);
       last = t;
-      const { ended, state } = watch(t, hands);
+      const { ended, state, moving } = watch(t, hands);
 
       if (phase === 'count' && elapsed >= plan.countMs) {
         go('take');
@@ -77,17 +83,20 @@ export function createRegistration(id, saved, plan = STEPS) {
         settled = null;
         seen = [];
       } else if (phase === 'take') {
-        seen.push(...ended.filter((e) => e.startedAt >= from - plan.earlyMs));
-        // 쉬지 않고 흔들리는 다른 손('long') 때문에 끝내지는 않는다.
-        if (seen.some((e) => e.kind !== 'long')) settled ??= t;
-        const over = elapsed >= plan.takeMs;
-        if (!over && (settled === null || (state === 'moving' && t - settled < plan.settleMs))) return;
-        // 상품을 든 손도 조금은 움직이므로 가장 크게 움직인 것을 고른다.
-        const biggest = (list) => list.sort((a, b) => extent(b.sample) - extent(a.sample))[0];
-        const good = biggest(seen.filter((e) => e.kind === 'motion'));
-        if (good) return take(good.sample);
-        const bad = biggest(seen)?.kind;
-        reject(REASONS[bad ?? { none: 'lost', moving: 'long', still: 'still' }[state]]);
+        // 받을 수 없는 움직임이었어도 그 손의 다음 움직임을 대신 받지 않는다. 다음 것은 손을 되돌리는 움직임이다.
+        const isFirst = (e) => !seen.some((s) => maybeSame(s, e));
+        for (const e of ended.filter(isFirst)) {
+          const early = e.startedAt < from - plan.earlyMs;
+          seen.push({ ...e, early, kind: early && e.kind !== 'long' ? 'early' : e.kind });
+        }
+        if (seen.some((e) => ['motion', 'short', 'lost'].includes(e.kind))) settled ??= t;
+        // 상품을 든 손도 조금은 움직이므로 가장 크게 움직인 손을 모션을 한 손으로 본다. "지금!" 전부터 움직이던 손은 뒤로 미룬다.
+        const main = seen.toSorted((a, b) => a.early - b.early || size(b) - size(a))[0];
+        const wait = () => settled === null || (state === 'moving' && t - settled < plan.settleMs)
+          || moving().some((e) => isFirst(e) && size(e) > size(main)); // 더 크게 움직이는 손이 멈추기를 기다린다
+        if (elapsed < plan.takeMs && wait()) return;
+        if (main?.kind === 'motion') return take(main.sample);
+        reject(REASONS[main?.kind ?? { none: 'lost', moving: 'long', still: 'still' }[state]]);
       } else if (phase === 'check') {
         if (recognize(t, hands).fired) wrong += 1;
         if (elapsed >= plan.checkMs) go('decide');
