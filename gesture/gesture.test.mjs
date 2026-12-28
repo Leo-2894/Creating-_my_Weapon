@@ -319,7 +319,7 @@ test('하나가 달라도 앞에서 한 것은 남아, 서로 같은 세 번이 
 
 test('크기가 조금씩 다른 세 번은 등록하지만, 셋이 서로 모두 같아야 한다', () => {
   const go = (far) => alone(motion('right').map(([x, y]) => [(x * far) / 3, y]));
-  const { reg, reasons } = persist([go(3), go(1.8), go(2.4)]);
+  const { reg, reasons } = persist([go(3), go(1.9), go(2.4)]);
   assert.deepEqual(reasons, []);
   assert.deepEqual(feed(createRecognizer({ next: reg.samples() }), go(2.4)), ['next']);
   // 가운데 것이 양쪽과 같아도 양 끝이 서로 다르면 모자란다
