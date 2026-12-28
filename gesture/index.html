@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy"
   content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>손동작 모양 시험</title>
+<title>모션 등록 시험</title>
 <link rel="icon" href="data:,">
 <style>
   :root { color-scheme: light; --line: #c9ced6; --accent: #0b5cad; }
@@ -25,62 +25,82 @@
   .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .cols { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
   .fake { color: #5a6472; font-size: 14px; }
-  #error { border: 2px solid #b3261e; color: #8c1d18; background: #fdecea; white-space: pre-line; }
+  #error, #notice { border: 2px solid #b3261e; color: #8c1d18; background: #fdecea; white-space: pre-line; }
   #guide { font-size: 34px; font-weight: 700; text-align: center; background: #10243b; color: #fff; }
-  #guide small { display: block; font-size: 16px; font-weight: 400; }
+  #guide small { display: block; font-size: 18px; font-weight: 400; }
+  #guide .buttons { justify-content: center; font-size: 16px; font-weight: 400; }
+  #guide button:not(.main) { color: #1b1f24; }
   video { width: 100%; aspect-ratio: 4 / 3; background: #1b1f24; border-radius: 8px; transform: scaleX(-1); display: block; }
-  progress { width: 100%; height: 22px; accent-color: var(--accent); }
   #did { font-size: 19px; font-weight: 700; min-height: 1.5em; }
   #product { font-size: 26px; font-weight: 700; }
   #chat ul { margin: 0; padding-left: 20px; }
   table { border-collapse: collapse; margin: 4px 0 16px; }
+  td button { margin: 2px 6px 2px 0; }
+  dialog { border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
+  dialog::backdrop { background: rgb(0 0 0 / .5); }
   th, td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
 </style>
 </head>
 <body>
 <main>
-  <h1>손동작 모양 다시 고르기: 웹캠 시험</h1>
-  <p>시험할 모양은 <b id="shapes"></b>입니다. 손동작으로는 상품과 채팅이 바뀌지 않습니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다.</p>
+  <h1>모션 등록: 웹캠 시험</h1>
+  <p>카메라 앞에서 움직이는 모션을 직접 등록해 기능에 연결합니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다. 등록한 모션은 손 좌표 숫자로 이 브라우저에만 저장합니다.</p>
 
+  <section id="notice" role="alert" hidden></section>
   <section id="error" role="alert" hidden></section>
-  <section id="guide" hidden><span id="guideBig" aria-live="assertive"></span><small id="guideSmall"></small></section>
+  <section id="guide" hidden>
+    <span id="guideBig" aria-live="assertive"></span><small id="guideSmall" aria-live="polite"></small>
+    <div class="buttons">
+      <button id="proceed" class="main" hidden></button>
+      <button id="save" class="main" hidden>쓰기</button>
+      <button id="again" hidden>다시 등록</button>
+      <button id="quit" hidden>등록 그만두기</button>
+    </div>
+  </section>
 
   <div class="cols">
     <section>
       <h2>카메라</h2>
       <video id="video" muted playsinline aria-label="내 카메라 영상"></video>
       <p id="seen">카메라가 꺼져 있습니다.</p>
-      <progress id="hold" max="1" value="0" aria-label="손 모양 유지"></progress>
-      <p id="did" role="status"></p>
       <div class="buttons">
         <button id="camera" class="main">카메라 켜기</button>
         <button id="exam" disabled>시험 시작</button>
-        <button id="ready" class="main" hidden>준비됐어요</button>
       </div>
+      <p class="fake">"시험 시작"은 카메라를 켜고 모션을 모두 등록하면 누를 수 있습니다.</p>
     </section>
 
-    <div class="cols">
-      <section>
-        <h2>소개 상품 <span class="fake">(지어낸 값)</span></h2>
-        <p id="product"></p>
-        <p id="detail"></p>
-        <div class="buttons">
-          <button id="prev">이전 상품</button>
-          <button id="next">다음 상품</button>
-        </div>
-      </section>
-      <section>
-        <h2>채팅 <span class="fake">(지어낸 값)</span></h2>
-        <div id="chat">
-          <ul>
-            <li>시청자1: 색상은 몇 가지예요?</li>
-            <li>시청자2: 배송은 언제 오나요?</li>
-            <li>시청자3: 방금 들어왔어요!</li>
-          </ul>
-        </div>
-        <div class="buttons"><button id="fold" aria-expanded="true" aria-controls="chat">채팅 접기</button></div>
-      </section>
-    </div>
+    <section>
+      <h2>기능과 모션</h2>
+      <p id="did" role="status"></p>
+      <label><input type="checkbox" id="motionOn" checked autocomplete="off"> 모션으로 기능 실행하기</label>
+      <table>
+        <thead><tr><th>기능</th><th>모션</th><th>할 일</th></tr></thead>
+        <tbody id="actions"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <div class="cols">
+    <section>
+      <h2>방송 <span class="fake">(지어낸 값)</span></h2>
+      <p id="live">방송 중</p>
+    </section>
+    <section>
+      <h2>소개 상품 <span class="fake">(지어낸 값)</span></h2>
+      <p id="product"></p>
+      <p id="detail"></p>
+    </section>
+    <section>
+      <h2>채팅 <span class="fake">(지어낸 값)</span></h2>
+      <div id="chat">
+        <ul>
+          <li>시청자1: 색상은 몇 가지예요?</li>
+          <li>시청자2: 배송은 언제 오나요?</li>
+          <li>시청자3: 방금 들어왔어요!</li>
+        </ul>
+      </div>
+    </section>
   </div>
 
   <section id="result" hidden>
@@ -89,6 +109,14 @@
     <div class="buttons"><button id="copy" class="main">결과를 글로 복사</button> <span id="copied" role="status"></span></div>
   </section>
 </main>
+<dialog id="confirm" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">방송을 끝낼까요?</h2>
+  <p>지어낸 방송이라 실제로 끝나는 방송은 없습니다.</p>
+  <div class="buttons">
+    <button id="endNo" autofocus>계속 방송하기</button>
+    <button id="endYes" class="main">방송 끝내기</button>
+  </div>
+</dialog>
 <script type="module" src="page.mjs"></script>
 </body>
 </html>

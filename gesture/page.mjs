@@ -1,6 +1,7 @@
-// 카메라, 모델, 화면을 잇는다. 언제 알아본 것으로 할지는 rules.mjs, 시험을 세는 법은 exam.mjs가 정한다.
-import { CONFIG, createHold } from './rules.mjs';
-import { COMMANDS, SHAPES, createExam, reportTables, reportText } from './exam.mjs';
+// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs가 정한다.
+import { ACTIONS, CONFIG, TAKES, createRecognizer, labelOf, pack, unpack } from './motion.mjs';
+import { createRegistration } from './register.mjs';
+import { createExam, reportTables, reportText } from './exam.mjs';
 
 const $ = (id) => document.getElementById(id);
 const MODELS = new URL('../models/gesture/', import.meta.url).href;
@@ -11,7 +12,7 @@ const FILES = {
   model: `${MODELS}gesture_recognizer.task`,
 };
 
-// ---- 가짜 상품과 채팅 ----
+// ---- 가짜 상품, 채팅, 방송 ----
 
 const PRODUCTS = [
   ['가짜 상품 1: 구름 머그컵', '12,000원 · 350ml'],
@@ -19,17 +20,111 @@ const PRODUCTS = [
   ['가짜 상품 3: 바람 손선풍기', '18,000원 · 3단 바람'],
 ];
 let product = 0;
+let live = true;
 
-function move(by) {
-  product = (product + by + PRODUCTS.length) % PRODUCTS.length;
+function showProduct() {
   [$('product').textContent, $('detail').textContent] = PRODUCTS[product];
 }
 
-function fold() {
-  const open = $('chat').hidden;
-  $('chat').hidden = !open;
-  $('fold').textContent = open ? '채팅 접기' : '채팅 펴기';
-  $('fold').setAttribute('aria-expanded', String(open));
+// 기능마다 할 일. 무엇을 했는지를 글로 돌려준다. 기능을 더할 때는 motion.mjs의 ACTIONS와 여기에만 더한다.
+const RUN = {
+  next() {
+    product = (product + 1) % PRODUCTS.length;
+    showProduct();
+    return `다음 상품으로 넘겼습니다(${PRODUCTS[product][0]}).`;
+  },
+  chat() {
+    $('chat').hidden = !$('chat').hidden;
+    return $('chat').hidden ? '채팅을 숨겼습니다.' : '채팅을 다시 보입니다.';
+  },
+  end() {
+    if (!live) return '이미 끝난 방송입니다.';
+    if (!$('confirm').open) $('confirm').showModal();
+    return '방송을 끝낼지 묻는 창을 열었습니다.';
+  },
+};
+
+function run(id, how) {
+  $('did').textContent = `${how}: ${RUN[id]()}`;
+}
+
+function endBroadcast() {
+  live = false;
+  $('confirm').close();
+  $('live').textContent = '방송이 끝났습니다. 다시 해 보려면 이 페이지를 새로 고침하세요.';
+  $('did').textContent = '버튼: 방송을 끝냈습니다.';
+}
+
+// ---- 등록한 모션 ----
+
+const KEY = 'gesture-motions';
+let motions = {}; // { 기능 id: 등록한 모션 세 번 }
+const rows = {}; // 기능마다의 화면 줄
+
+function notice(text) {
+  $('notice').textContent = text;
+  $('notice').hidden = !text;
+}
+
+function loadMotions() {
+  try {
+    motions = unpack(localStorage.getItem(KEY));
+  } catch {
+    notice('저장된 모션을 읽을 수 없어 등록하지 않은 상태로 시작합니다.\n할 일: 쓸 모션을 다시 등록하세요.');
+  }
+}
+
+function setMotions(next) {
+  motions = next;
+  recognize = null;
+  try {
+    localStorage.setItem(KEY, pack(motions));
+    notice('');
+  } catch {
+    notice('바뀐 모션을 이 브라우저에 저장하지 못했습니다. 지금은 쓸 수 있지만 페이지를 다시 열면 바뀌기 전으로 돌아갑니다.\n할 일: 브라우저가 이 사이트의 데이터 저장을 막고 있는지 확인하세요.');
+  }
+  refresh();
+}
+
+function addButton(parent, text, onclick, label) {
+  const button = parent.appendChild(document.createElement('button'));
+  button.textContent = text;
+  button.onclick = onclick;
+  if (label) button.setAttribute('aria-label', label);
+  return button;
+}
+
+function buildRows() {
+  for (const { id, label } of ACTIONS) {
+    const tr = $('actions').insertRow();
+    tr.insertCell().textContent = label;
+    const status = tr.insertCell();
+    const buttons = tr.insertCell();
+    addButton(buttons, '실행', () => run(id, '버튼'), `${label} 실행`);
+    const record = addButton(buttons, '', () => startRegistration(id));
+    const remove = addButton(buttons, '지우기', () => {
+      const { [id]: _, ...rest } = motions;
+      setMotions(rest);
+      $('did').textContent = `"${label}"에 등록한 모션을 지웠습니다.`;
+    }, `${label} 모션 지우기`);
+    rows[id] = { label, status, record, remove };
+  }
+}
+
+// 카메라, 등록, 시험의 상태에 맞춰 버튼을 켜고 끈다.
+function refresh() {
+  const busy = Boolean(registration || exam);
+  for (const [id, { label, status, record, remove }] of Object.entries(rows)) {
+    status.textContent = motions[id] ? '등록됨' : '등록 안 함';
+    record.textContent = motions[id] ? '다시 등록' : '모션 등록';
+    record.setAttribute('aria-label', `${label} ${record.textContent}`);
+    record.disabled = !stream || busy;
+    remove.disabled = !motions[id] || busy;
+  }
+  $('camera').textContent = stream ? '카메라 끄기' : '카메라 켜기';
+  $('camera').disabled = busy;
+  $('exam').textContent = exam ? '시험 그만두기' : '시험 시작';
+  $('exam').disabled = !exam && (!stream || busy || ACTIONS.some(({ id }) => !motions[id]));
 }
 
 // ---- 모델과 카메라 ----
@@ -78,7 +173,7 @@ function showError(e) {
 }
 
 let stream = null;
-let hold = null;
+let recognize = null; // 등록한 모션을 알아보는 규칙. null이면 다음 화면에서 새로 만든다
 let frame = 0;
 
 async function startCamera() {
@@ -95,16 +190,13 @@ async function startCamera() {
     });
     $('video').srcObject = stream;
     await $('video').play();
-    hold = createHold(COMMANDS);
-    $('camera').textContent = '카메라 끄기';
-    $('exam').disabled = false;
+    recognize = null;
     frame = $('video').requestVideoFrameCallback(look);
   } catch (e) {
     stopCamera();
     showError(e);
-  } finally {
-    $('camera').disabled = false;
   }
+  refresh();
 }
 
 function stopCamera() {
@@ -113,11 +205,12 @@ function stopCamera() {
   stream = null;
   $('video').srcObject = null;
   if (exam) finishExam();
-  $('camera').textContent = '카메라 켜기';
-  $('exam').disabled = true;
-  $('hold').value = 0;
+  closeRegistration();
+  refresh();
   $('seen').textContent = '카메라가 꺼져 있습니다.';
 }
+
+const STATES = { none: '손이 보이지 않습니다.', moving: '손이 움직입니다.', still: '손이 멈춰 있습니다.' };
 
 // 카메라의 새 화면이 올 때마다 한 번 돈다.
 function look() {
@@ -125,25 +218,83 @@ function look() {
   frame = video.requestVideoFrameCallback(look);
   let hands;
   try {
-    hands = recognizer.recognizeForVideo(video, performance.now()).gestures
-      .filter((g) => g.length)
-      .map(([g]) => ({ name: g.categoryName, score: g.score }));
+    const wide = video.videoWidth / video.videoHeight; // 모델의 좌표는 가로와 세로가 각각 0~1이라 비율을 되돌린다
+    hands = recognizer.recognizeForVideo(video, performance.now()).landmarks.map((points) => points.map((p) => [p.x * wide, p.y]));
   } catch (e) {
     stopCamera();
     showError(e);
     return;
   }
   const now = performance.now();
-  const result = hold(now, hands);
-  $('hold').value = result.progress;
-  $('seen').textContent = result.latched
-    ? '손을 풀었다가 다시 하세요.'
-    : `보이는 손: ${hands.map((h) => `${SHAPES[h.name] ?? '모르는 모양'} ${h.score.toFixed(2)}`).join(', ') || '없음'}`;
-  if (result.fired) $('did').textContent = `알아봤습니다: ${SHAPES[result.fired]}`;
-  if (exam) {
-    exam.step(now, hands, result);
-    showGuide();
+  if (registration) {
+    registration.step(now, hands);
+    setText($('seen'), hands.length ? `손이 ${hands.length}개 보입니다.` : STATES.none);
+    showRegistration();
+    return;
   }
+  // 모션을 껐거나 확인 창이 떠 있으면 보지 않는다. 그동안 시작한 움직임도 이어지지 않게 새로 시작한다.
+  if (!exam && (!$('motionOn').checked || $('confirm').open)) {
+    recognize = null;
+    setText($('seen'), $('confirm').open ? '확인 창이 떠 있는 동안 모션은 쉽니다.' : '모션이 꺼져 있습니다.');
+    return;
+  }
+  recognize ??= createRecognizer(motions);
+  const result = recognize(now, hands);
+  setText($('seen'), STATES[result.state]);
+  if (exam) {
+    if (result.fired) $('did').textContent = `알아봤습니다: ${labelOf(result.fired)}`;
+    exam.step(now, result);
+    showGuide();
+  } else if (result.fired) run(result.fired, '모션');
+}
+
+// ---- 등록 ----
+
+let registration = null;
+let registering = null; // 등록하고 있는 기능 id
+
+function startRegistration(id) {
+  registering = id;
+  registration = createRegistration(id, motions);
+  $('did').textContent = '';
+  $('guide').hidden = false;
+  $('quit').hidden = false;
+  showRegistration();
+  refresh();
+}
+
+function closeRegistration() {
+  if (!registration) return;
+  registration = null;
+  recognize = null;
+  for (const id of ['guide', 'proceed', 'save', 'again', 'quit']) $(id).hidden = true;
+  refresh();
+}
+
+function showRegistration() {
+  const v = registration.view();
+  const name = `"${labelOf(registering)}" 모션`;
+  const left = Math.ceil(v.leftMs / 1000);
+  const [big, small, proceed] = {
+    count: [String(left), `${name} ${v.take}/${TAKES}번째. 손을 화면 안에 들고 멈춘 채 기다리세요.`],
+    take: ['지금!', `${name} ${v.take}/${TAKES}번째. 모션을 한 번 하고 그대로 멈추세요.`],
+    rejected: ['다시 해 주세요', v.reason, '다시 하기'],
+    checkReady: ['세 번 모두 됐습니다', '이제 30초 동안 이 모션을 하지 않고 평소처럼 설명해 보세요. 잘못 알아보는지 셉니다.', '검사 시작'],
+    check: ['평소처럼 설명하세요', `남은 시간 ${left}초 · 잘못 알아본 수 ${v.wrong}번`],
+    decide: [`잘못 알아본 수: ${v.wrong}번`, `평소 설명에서 ${name}을 이만큼 잘못 알아봤습니다. "쓰기"를 눌러야 쓸 수 있습니다.`],
+  }[v.phase];
+  setText($('guideBig'), big);
+  setText($('guideSmall'), small);
+  setText($('proceed'), proceed ?? '');
+  $('proceed').hidden = !proceed;
+  $('save').hidden = $('again').hidden = v.phase !== 'decide';
+}
+
+function saveRegistration() {
+  const next = { ...motions, [registering]: registration.samples() };
+  closeRegistration();
+  setMotions(next);
+  $('did').textContent = `"${labelOf(registering)}"에 모션을 등록했습니다.`;
 }
 
 // ---- 시험 ----
@@ -159,14 +310,16 @@ function showGuide() {
   const v = exam.view();
   if (v.phase === 'done') return finishExam();
   const isTalk = v.target === null;
-  $('ready').hidden = v.phase !== 'ready';
-  const count = isTalk ? '' : `상품을 든 손 ${v.index + 1}/${v.total}`;
+  const name = isTalk ? '' : labelOf(v.target);
+  setText($('proceed'), '준비됐어요');
+  $('proceed').hidden = v.phase !== 'ready';
+  const count = isTalk ? '' : `모션 ${v.index + 1}/${v.total}`;
   const [big, small] = {
     ready: isTalk
-      ? ['상품을 들고 평소처럼 설명할 준비를 하세요', '손짓 명령은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.']
-      : ['상품을 들고 손짓할 준비를 하세요', '안내가 나오면 그 손 모양을 하고, 알아보면 손을 푸세요. 준비되면 "준비됐어요"를 누르세요.'],
-    rest: ['손을 푸세요', count],
-    go: [`${SHAPES[v.target]}!`, count],
+      ? ['상품을 들고 평소처럼 설명할 준비를 하세요', '등록한 모션은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.']
+      : ['상품을 들고 모션을 할 준비를 하세요', '안내가 나오면 그 기능에 등록한 모션을 한 번 하고 멈추세요. 준비되면 "준비됐어요"를 누르세요.'],
+    rest: ['손을 멈추고 기다리세요', count],
+    go: [`${name}!`, count],
     talk: ['상품을 들고 평소처럼 설명하세요', `남은 시간 ${Math.floor(Math.ceil(v.leftMs / 1000) / 60)}분 ${Math.ceil(v.leftMs / 1000) % 60}초`],
   }[v.phase];
   setText($('guideBig'), big);
@@ -175,12 +328,12 @@ function showGuide() {
 
 async function startExam() {
   exam = createExam();
-  hold = createHold(COMMANDS);
-  $('exam').textContent = '시험 그만두기';
-  $('camera').disabled = true;
+  recognize = null;
+  $('did').textContent = '';
   $('guide').hidden = false;
   $('result').hidden = true;
   showGuide();
+  refresh();
   // 5분 동안 마우스를 만지지 않으므로 화면이 꺼지지 않게 한다. 안 되는 브라우저면 그냥 진행한다.
   wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
 }
@@ -188,11 +341,11 @@ async function startExam() {
 function finishExam() {
   const report = exam.report();
   exam = null;
+  recognize = null;
   wakeLock?.release();
-  $('exam').textContent = '시험 시작';
-  $('camera').disabled = false;
   $('guide').hidden = true;
-  $('ready').hidden = true;
+  $('proceed').hidden = true;
+  refresh();
 
   $('tables').replaceChildren(...reportTables(report).flatMap(({ title, head, rows }) => {
     const h = document.createElement('h3');
@@ -218,12 +371,16 @@ function finishExam() {
 
 // ---- 시작 ----
 
-$('config').textContent = `손 모양을 ${CONFIG.holdMs / 1000}초 유지하면 이름을 보여 줍니다(점수 기준 ${CONFIG.minScore}, 다시 하려면 손을 ${CONFIG.releaseMs / 1000}초 풀기).`;
-$('shapes').textContent = COMMANDS.map((name) => SHAPES[name]).join(', ');
-move(0);
-$('prev').onclick = () => move(-1);
-$('next').onclick = () => move(1);
-$('fold').onclick = fold;
+$('config').textContent = `모션은 ${CONFIG.minMs / 1000}~${CONFIG.maxMs / 1000}초로 하고, 하기 전과 한 뒤에 손을 ${CONFIG.stillMs / 1000}초 넘게 멈춰야 알아봅니다.`;
+showProduct();
+loadMotions();
+buildRows();
+refresh();
 $('camera').onclick = () => (stream ? stopCamera() : startCamera());
 $('exam').onclick = () => (exam ? finishExam() : startExam());
-$('ready').onclick = () => exam.ready();
+$('proceed').onclick = () => (registration ? registration.next() : exam.ready());
+$('save').onclick = saveRegistration;
+$('again').onclick = () => startRegistration(registering);
+$('quit').onclick = closeRegistration;
+$('endNo').onclick = () => $('confirm').close();
+$('endYes').onclick = endBroadcast;
