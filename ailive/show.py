@@ -356,7 +356,8 @@ class Show:
                 final = "unknown"
                 break
             cited = got.get("facts") if isinstance(got.get("facts"), list) else []
-            why = self._bad(line, *(n for n, _ in job.data["chats"]), heard=text, fresh=got.get("kind") != "question") or ("근거를 대지 않음" if got.get("kind") == "question" and not any(str(c) in self.facts for c in cited) else "")
+            heard = "\n".join([*guest["한 말"], text])
+            why = self._bad(line, *(n for n, _ in job.data["chats"]), heard=heard, fresh=got.get("kind") != "question") or ("근거를 대지 않음" if got.get("kind") == "question" and not any(str(c) in self.facts for c in cited) else "")
             seen = None if why else await self._verified(line, text)
             if why or seen is not None:
                 self.brain.checked(role, not why and seen)

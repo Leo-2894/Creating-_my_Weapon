@@ -372,6 +372,22 @@ class Reviewed(unittest.TestCase):
         self.assertNotIn("1234", left)
         self.assertFalse(show.voices)
 
+    def test_guest_is_remembered_with_their_number(self):
+        async def friend(model, messages, limit):
+            if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                return json.dumps({"kind": "chat", "text": "민트님, 하루 세 잔 드신다고 하셨죠? 반가워요!"}, ensure_ascii=False), (10, 0, 10)
+            return await fake_brain(model, messages, limit)
+
+        async def go():
+            show, _ = await make(brain=friend, minutes=10)
+            show.start()
+            await asyncio.sleep(20)
+            for text in ("커피를 하루에 세 잔 마셔요", "저 다시 왔어요"):
+                show.chat("민트", text)
+                await asyncio.sleep(60)
+            return show
+        self.assertTrue(any("세 잔" in x for x in spoken(run(go()), "chat")))
+
     def test_how_many_are_left(self):
         async def sell(show):
             show.buy("하늘", "p1", 5)
