@@ -388,6 +388,22 @@ class Reviewed(unittest.TestCase):
             return show
         self.assertTrue(any("세 잔" in x for x in spoken(run(go()), "chat")))
 
+    def test_price_without_the_model(self):
+        async def dead(*a):
+            raise OSError
+
+        async def go():
+            show, _ = await make(brain=dead)
+            show.start()
+            await asyncio.sleep(20)
+            for text in ("이거 얼마예요?", "높이가 얼마예요?"):
+                show.chat("민트", text)
+                await asyncio.sleep(30)
+            return show
+        price, height = spoken(run(go()), "answer")
+        self.assertIn("12,000원", price)
+        self.assertIn("모르겠어요", height)
+
     def test_how_many_are_left(self):
         async def sell(show):
             show.buy("하늘", "p1", 5)
