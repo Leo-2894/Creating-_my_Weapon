@@ -179,7 +179,7 @@ class Studio(unittest.TestCase):
         for p in one["poses"].values():
             self.assertLess(abs(p["foot"][0] - 0.5), 0.02)
             self.assertAlmostEqual(0.9844, p["foot"][1], delta=0.02)
-            self.assertAlmostEqual(0.5, p["mouth"]["x"])
+            self.assertEqual((0.5, 0.3125), (p["mouth"]["x"], p["mouth"]["y"]))  # 보낸 윗부분(640/1024)의 가운데
             self.assertEqual("image/webp", self.web.get(p["url"]).headers["content-type"])
         # 방송을 지워도 남고, 같은 그림을 넣으면 저장한 것을 쓴다
         self.ask("POST", "new")

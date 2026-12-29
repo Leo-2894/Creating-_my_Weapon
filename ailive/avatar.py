@@ -31,6 +31,7 @@ POSES = {
 }
 KEYS = {"초록 #00FF00": (0, 255, 0), "자홍 #FF00FF": (255, 0, 255)}
 TALL, WIDE = 1024, 820  # 맞춘 그림의 크기
+FACE_TALL = 640  # 입을 찾을 때 보내는 위쪽. 머리가 큰 캐릭터는 입이 가운데쯤에 있다
 FOOT, BODY = 1008, 976  # 발끝의 자리와 원본 캐릭터의 키(점)
 
 
@@ -324,10 +325,10 @@ class Avatars:
                 flat = Image.new("RGB", im.size, "white")
                 flat.paste(im, mask=im.getchannel("A"))
                 out = io.BytesIO()
-                flat.crop((WIDE // 5, 0, WIDE * 4 // 5, TALL // 3)).save(out, "PNG")
+                flat.crop((0, 0, WIDE, FACE_TALL)).save(out, "PNG")
                 images[f"{n}.png"] = out.getvalue()
         try:
-            got = await self.astra.write(f"첨부한 그림은 같은 캐릭터의 얼굴이다. 순서대로 파일 이름은 {', '.join(images)}이다. 그림마다 입(다문 입술 선)의 가운데 자리 x, y와 입의 너비 width, 입 선이 기운 각도 tilt(도, 시계 방향이 양수)를 적어라. "
+            got = await self.astra.write(f"첨부한 그림은 같은 캐릭터의 윗부분이다. 순서대로 파일 이름은 {', '.join(images)}이다. 그림마다 입(다문 입술 선)의 가운데 자리 x, y와 입의 너비 width, 입 선이 기운 각도 tilt(도, 시계 방향이 양수)를 적어라. "
                                          "x와 width는 그림 가로 길이에 대한 비율, y는 세로 길이에 대한 비율(0~1)이다. name은 파일 이름이다. 도구를 쓰지 말고 눈으로 보고 답하라.", SPOTS, images)
             spots = {str(p["name"]).removesuffix(".png"): p for p in got["pictures"]}
         except (AstraDown, KeyError, TypeError):
@@ -336,7 +337,7 @@ class Avatars:
         for n in names:
             p = spots.get(n)
             if p and all(0 < p[k] < 1 for k in ("x", "y", "width")) and p["width"] < 0.3:
-                spot = {"x": round(0.2 + 0.6 * p["x"], 4), "y": round(p["y"] / 3, 4), "size": round(0.6 * p["width"], 4), "tilt": max(-40, min(40, round(p["tilt"], 1)))}
+                spot = {"x": round(p["x"], 4), "y": round(p["y"] * FACE_TALL / TALL, 4), "size": round(p["width"], 4), "tilt": max(-40, min(40, round(p["tilt"], 1)))}
                 if n == "stand":
                     info["stand"] = spot
                 elif n in info["poses"] and not info["poses"][n]["mouth"]:  # 그사이 진행자가 정했으면 그대로 둔다
