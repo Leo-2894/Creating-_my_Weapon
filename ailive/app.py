@@ -80,7 +80,22 @@ def own_file(url, name):
     raise HTTPException(422, f"{name}의 주소가 올바르지 않습니다.")
 
 
-def read_setup(d, cards, old):
+class WrongShape(Exception):
+    pass
+
+
+def shaped(read):
+    """목록이나 이름표가 있을 자리에 다른 것이 오면 422로 답하게 한다."""
+    def go(*args):
+        try:
+            return read(*args)
+        except (AttributeError, TypeError, KeyError) as e:
+            raise WrongShape from e
+    return go
+
+
+@shaped
+def read_setup(d, cards):
     """준비 화면이 보낸 것을 확인해 방송 설정으로 만든다."""
     if not isinstance(d, dict) or d.get("card") not in cards:
         raise HTTPException(422, "진행자 카드를 고르세요.")
@@ -109,6 +124,7 @@ def read_setup(d, cards, old):
             "character": {"image": own_file(c.get("image"), "캐릭터 그림") or cards[d["card"]]["image"], "mouth": mouth}}
 
 
+@shaped
 def read_script(d, setup):
     if not isinstance(d, dict):
         raise HTTPException(422, "대본의 모양이 올바르지 않습니다.")
@@ -201,7 +217,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     @app.put("/api/host/setup")
     async def put_setup(request: Request, show=Depends(host)):
         draft_only(show)
-        new = read_setup(await request.json(), app.state.cards, show.setup)
+        new = read_setup(await request.json(), app.state.cards)
         goods = lambda s: [{k: p[k] for k in ("name", "price", "info", "blanks")} for p in s["products"]]  # noqa: E731
         if show.script and (goods(new) != goods(show.setup) or new["card"] != show.card):
             show.approved = None  # 근거가 바뀌었으니 대본을 다시 보고 승인한다
@@ -336,9 +352,11 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             hub.lines.pop(sock, None)
             pushing.cancel()
 
-    @app.exception_handler(json.JSONDecodeError)
-    async def not_json(request, e):
-        return JSONResponse({"detail": "JSON이 아닙니다."}, 422)
+    async def wrong_shape(request, e):
+        log.warning("%s의 값을 읽지 못함: %s", request.url.path, type(e).__name__)
+        return JSONResponse({"detail": "보낸 값의 모양이 올바르지 않습니다."}, 422)
+    for kind in (json.JSONDecodeError, UnicodeDecodeError, WrongShape):
+        app.add_exception_handler(kind, wrong_shape)
 
     app.mount("/art", StaticFiles(directory=HERE / "art"))
     app.mount("/web", StaticFiles(directory=HERE / "web"))

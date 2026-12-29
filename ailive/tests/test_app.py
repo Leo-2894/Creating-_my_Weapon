@@ -73,7 +73,8 @@ class Server(unittest.TestCase):
         put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d)  # noqa: E731
         good = SETUP["products"][0]
         for bad in ({**SETUP, "card": "없음"}, {**SETUP, "minutes": 41}, {**SETUP, "products": []}, {**SETUP, "products": [{**good, "price": -1}]},
-                    {**SETUP, "products": [{**good, "photos": ["https://example.com/a.png"]}]}, {**SETUP, "products": [{**good, "name": ""}]}):
+                    {**SETUP, "products": [{**good, "photos": ["https://example.com/a.png"]}]}, {**SETUP, "products": [{**good, "name": ""}]},
+                    {**SETUP, "products": ["머그컵"]}, {**SETUP, "products": [{**good, "blanks": [1]}]}, {**SETUP, "character": "살구"}, [1], None):
             self.assertEqual(422, put(bad).status_code)
         self.assertEqual(200, put(SETUP).status_code)
         do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731

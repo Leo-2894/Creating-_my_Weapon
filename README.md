@@ -2,6 +2,8 @@
 
 합성 화장품 라이브 방송 대본을 한 줄씩 AI 판정기에 넣고, 위반 **검토 후보**를 콘솔에 띄우고, 발언별 지연·호출 상태·토큰을 CSV로 남긴다. 결과는 검토 후보이며 법적 위반 판정이 아니다. 범위는 [제품 명세](docs/product/spec.md) 버전 1이다.
 
+AI가 직접 파는 라이브 방송(LC-95~LC-98)은 [ailive/README.md](ailive/README.md)에 따로 있다.
+
 ## 실행
 
 Python은 **3.12**만 쓴다(LC-44). 버전은 [.python-version](.python-version)에 적혀 있고, 자동 테스트와 AI 엔진은 [ai-engine/requirements.txt](ai-engine/requirements.txt)의 패키지가 필요하다. 시연 페이지는 추가 패키지 없이 켜진다. Windows에서 처음 한 번:
