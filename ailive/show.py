@@ -294,7 +294,7 @@ class Show:
 
     async def _thank(self, job):
         sales = job.data["sales"]
-        names = list(dict.fromkeys(f"{w}님" for w, _, _ in sales))
+        names = list(dict.fromkeys(check.call(w) for w, _, _ in sales))
         who = ", ".join(names[:3]) + (f" 외 {len(names) - 3}분" if len(names) > 3 else "")
         goods = list(dict.fromkeys(p["name"] for _, p, _ in sales))
         item = goods[0] if len(goods) == 1 else f"{goods[0]} 등 상품"
@@ -327,7 +327,7 @@ class Show:
                 got, role = await self.brain.ask(self.system, persona.answer(job.data["chats"][:1], self.said[-4:], memory, examples, shown), note="답")
             except BrainDown:
                 break
-            line = " ".join(check.sentences(str(got.get("text") or ""))[:2])
+            line = " ".join(check.sentences(str(got.get("text") or ""))[:2]).replace("손님님", "손님")
             if got.get("kind") == "skip":
                 self._drop(job)
                 return
@@ -354,10 +354,10 @@ class Show:
                 return
             if final is None and PRICE.search(text):  # 값은 AI 없이도 코드가 답한다
                 p = next((x for x in self.products if x["name"] in text), p)
-                job.say = Say("answer", self.lines.line("price", who=f"{who}님", item=p["name"], price=f"{p['price']:,}원"), "neutral", "nod", p["id"])
+                job.say = Say("answer", self.lines.line("price", who=check.call(who), item=p["name"], price=f"{p['price']:,}원"), "neutral", "nod", p["id"])
             else:
                 self._missed(text)
-                job.say = Say("answer", f"{who}님, " + self.lines.line("unknown"), "sad", "think", p["id"])
+                job.say = Say("answer", f"{check.call(who)}, " + self.lines.line("unknown"), "sad", "think", p["id"])
         else:
             job.kind = "chat" if kind == "chat" else "answer"
             job.say = Say(job.kind, final, got.get("face"), got.get("motion"), p["id"])

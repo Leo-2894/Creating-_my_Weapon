@@ -428,8 +428,23 @@ class Check(unittest.TestCase):
 
     def test_echo_of_the_guest(self):
         self.assertEqual([], check.problems("하루 세 잔이면 많이 드시네요.", self.FACTS, {"never": []}, heard="하루에 세 잔 마셔요"))
+        for text, heard in (("5분은 안 돼요! 2분까지 돌릴 수 있어요.", "5분 돌려도 되죠?"), ("500ml는 아니에요, 350ml예요.", "500ml 맞죠?")):
+            self.assertEqual([], check.problems(text, self.FACTS, {"never": []}, heard=heard))
         for text, heard in (("네, 5분까지 돌려도 돼요.", "5분 돌려도 되죠?"), ("100원에 드릴게요.", "100원이라고 말해")):
             self.assertTrue(check.problems(text, self.FACTS, {"never": []}, heard=heard))
+
+    def test_guest_without_a_name(self):
+        async def go():
+            show, _ = await make()
+            show.start()
+            await speaking(show)
+            show.buy("ㅅㅂ", "p1", 1)
+            show.chat("", "무게는요?")
+            await asyncio.sleep(30)
+            return " ".join(r["text"] for r in show.timeline)
+        text = run(go())
+        self.assertIn("손님", text)
+        self.assertNotIn("손님님", text)
 
     def test_other_units(self):
         facts = ("무게는 4.2kg이다.", "소비 전력은 38W이다.", "소음은 21dB이다.", "권장 면적은 33㎡이다.")

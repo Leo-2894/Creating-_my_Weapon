@@ -61,6 +61,11 @@ def nick(raw):
     return "손님" if not re.search(r"[가-힣A-Za-z0-9]", name) or dirty(str(raw), BAD + ONLY_NICK) or dirty(name, BAD + ONLY_NICK) else name
 
 
+def call(who):
+    """부르는 말."""
+    return who if who == "손님" else f"{who}님"
+
+
 def same(a, b):
     return SequenceMatcher(None, plain(a), plain(b)).ratio()
 
@@ -81,6 +86,8 @@ def problems(text, facts, card, names=(), heard=""):
             continue  # '하나만', '두 분이', '한 스푼'. '한 시간'이나 '1분'은 사실이므로 확인한다
         if n.unit in ("잔", "명", "살", "번") and any(equal(n, k) for k in read(heard)):
             continue  # 손님이 '하루에 세 잔 마셔요'라고 한 것을 받아 말한다
+        if any(equal(n, k) for k in read(heard)) and re.match(r"[은는이가]?\s?(?:안 돼|안 됩|아니|아닙|못 )", bare[n.end:]):
+            continue  # '5분은 안 돼요, 2분까지예요'처럼 손님의 수를 바로잡는다
         if n.same != n.same and n.unit not in MEASURE or said == "하루":
             continue  # '이 컵', '오늘 하루'
         unit = measure(bare, n)
