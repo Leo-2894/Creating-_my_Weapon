@@ -60,7 +60,7 @@ function hear(m) {
   if (m.t === 'cost') cost(m);
 }
 function cost(c) {
-  $('cost').textContent = `쓴 금액 $${c.usd.toFixed(3)}${c.per_hour === null ? '' : ` · 1시간에 $${c.per_hour.toFixed(2)}`} · ${c.role === 'main' ? '메인 모델' : `예비 모델(${c.why})`}${c.voice ? '' : ' · 브라우저 음성'}`;
+  $('cost').textContent = `쓴 금액 $${c.usd.toFixed(3)}${c.per_hour === null ? '' : ` · 1시간에 $${c.per_hour.toFixed(2)}`} · ${c.role === 'main' ? '메인 모델' : `예비 모델(${c.why})`}${c.stopped ? ' · 금액 한도에 닿아 승인한 대본으로만 진행' : ''}${c.voice ? '' : ' · 브라우저 음성'}`;
 }
 
 // ---- 그리기 ----

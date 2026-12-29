@@ -59,7 +59,8 @@ def ask_text(card, products, minutes):
 
 할 일
 1. fields: 상품마다 {json.dumps(FIELDS, ensure_ascii=False)}를 정보에서 찾아 그대로 옮긴다. 정보에 없으면 빈 글로 둔다. 짐작하지 않는다.
-2. topics: 상품마다 할 이야기 {each}개. title은 짧은 제목, must는 꼭 해야 하는 이야기인가(가격은 꼭 넣고 must, 크기나 사이즈가 정보에 있으면 must), lines는 이어서 할 말 3줄. 여는 인사와 닫는 인사는 따로 있으니 넣지 않는다. 정보가 적으면 쓰는 모습을 상상하게 하거나 손님에게 질문을 던지는 이야기로 채운다.
+2. topics: 상품마다 할 이야기 {each}개. title은 짧은 제목, must는 꼭 해야 하는 이야기인가(가격은 꼭 넣고 must, 크기나 사이즈가 정보에 있으면 must), lines는 이어서 할 말 3줄.
+   여는 인사와 닫는 인사는 따로 있으니 넣지 않는다. 정보가 적으면 쓰는 모습을 상상하게 하거나 손님에게 질문을 던지는 이야기로 채운다.
 모양: {{"fields": {{"p1": {{"소재": ""}}}}, "topics": [{{"product": "p1", "title": "", "must": true, "lines": ["", "", ""]}}]}}"""
 
 

@@ -57,7 +57,7 @@ def problems(text, facts, card, names=()):
     """말하면 안 되는 까닭의 목록. facts: 근거로 삼을 수 있는 글, names: 불러도 되는 닉네임."""
     out, source = [], "\n".join(facts)
     known = [n for f in facts for n in read(f)]
-    for n in read(re.sub("|".join(re.escape(f"{x}님") for x in names if x) or r"(?!)", "", text)):  # '100원님'의 수는 보지 않는다
+    for n in read(re.sub("|".join(re.escape(f"{x}님") for x in names if x) or r"(?!)", "", text).replace("3D", "")):  # '100원님'의 수는 보지 않는다
         if n.unit in ("", *COUNTS) and n.same in (1, 2) or n.unit == "번째":
             continue  # '하나만', '두 분', '첫 번째'
         if n.same != n.same and n.unit not in MEASURE or text[n.start:n.end] == "하루":

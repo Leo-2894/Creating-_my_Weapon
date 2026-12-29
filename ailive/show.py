@@ -4,6 +4,7 @@
 """
 import asyncio
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 
@@ -17,6 +18,9 @@ AFTER_STORY = ("spin", "chat", "nudge")  # 하던 이야기가 끝난 뒤에 한
 URGENT = ("stock", "thanks")  # 만드는 중이면 조금 기다렸다가 바로 다음에 말한다
 ANGLES = ("상품을 처음 보는 손님에게 설명한다", "손님에게 가볍게 질문을 던지며 말한다", "쓰는 모습이 그려지게 말한다", "살짝 장난을 섞어 말한다", "중요한 것 하나만 또렷하게 짚어 준다")
 KEEP_VOICES = 60
+MOST_WAITING = 8  # 답을 기다리는 채팅의 수. 넘으면 답하지 못한 질문에 적는다
+TOO_OLD_S = 90  # 이보다 오래된 채팅에는 답하지 않는다
+QUESTION = re.compile(r"\?|나요|까요|가요|얼마|뭐|뭘|무슨|무엇|어디|언제|몇|어떻|어때|되나|돼요|인지|알려")
 
 
 def with_josa(word, pair):
@@ -132,6 +136,9 @@ class Show:
         if self.state not in ("live", "paused"):
             raise ValueError("켜져 있는 방송이 아닙니다.")
         self.state, self.current = "ended", None
+        for j in self.jobs:
+            if j.kind == "answer":
+                self._missed(j.data["chats"][0][1])
         for t in [*self.tasks, self.runner]:
             if t is not asyncio.current_task():
                 t.cancel()
@@ -188,6 +195,9 @@ class Show:
                 if j.say:
                     j.say.reply = j.data["ids"]
                 return
+        if sum(j.kind in ("answer", "chat") for j in self.jobs) >= MOST_WAITING:
+            self._missed(text)
+            return
         job = Job("answer", now, data={"chats": [(who, text)], "ids": [msg["id"]]})
         self.jobs.append(job)
         job.task = self._spawn(self._answer(job))
@@ -242,6 +252,20 @@ class Show:
         job.data["sales"].append((who, p, qty))
         job.task = self._spawn(self._thank(job))
 
+    def _missed(self, text):
+        """답하지 못한 질문으로 남긴다. 인사와 잡담은 적지 않는다."""
+        if QUESTION.search(text) and (text := check.mask(text)) not in self.unanswered and len(self.unanswered) < 200:
+            self.unanswered.append(text)
+
+    def _quiet(self):
+        """채팅이 조용하면 먼저 말을 건다."""
+        now = self.now()
+        if self.state == "live" and now - self.last_chat >= self.cfg["quiet_s"] and now - self.nudged_at >= self.cfg["nudge_every_s"] and now < self.end_at - 30:
+            self.nudged_at = now
+            job = Job("nudge", now)
+            self.jobs.append(job)
+            job.task = self._spawn(self._line(job, Say("nudge", self.lines.line("nudge"), "relaxed", "think", self.queue[0].product if self.queue else self.products[0]["id"])))
+
     def _guest(self, who):
         return self.guests.setdefault(who, {"한 말": [], "들은 답": [], "산 것": []})
 
@@ -280,7 +304,7 @@ class Show:
     def _bad(self, text, *names):
         """말하면 안 되는 까닭. 없으면 빈 글."""
         out = check.problems(text, list(self.facts.values()), self.card, [*self.guests, *names])
-        return out[0] if out else check.copied(text, self.card, self.said[-60:]) or ""
+        return out[0] if out else check.copied(text, self.card, self.said[-150:]) or ""
 
     async def _verified(self, text, asked=""):
         """상품 정보에 없는 말을 사실처럼 했는지 예비 모델이 한 번 더 본다. 볼 수 없으면 코드의 확인만으로 넘긴다."""
@@ -324,10 +348,10 @@ class Show:
             view = got.get("view") if got.get("view") in ("back", "turn") else "turn"
             job.say = Say("answer", self.lines.line("back" if p["model"] else "noback", item=p["name"]), "happy" if p["model"] else "sad", "show", p["id"], view if p["model"] else "front")
         elif final in (None, "unknown"):
-            if kind == "chat":
-                self._drop(job)  # 잡담은 답하지 않아도 된다
+            if not got and not QUESTION.search(text):
+                self._drop(job)  # AI를 부를 수 없을 때 잡담은 넘긴다
                 return
-            self.unanswered.append(check.mask(text))
+            self._missed(text)
             job.say = Say("answer", f"{who}님, " + self.lines.line("unknown"), "sad", "think", p["id"])
         else:
             job.kind = "chat" if kind == "chat" else "answer"
@@ -404,6 +428,7 @@ class Show:
                     self.queue.append(await self._voice(s))
                     self.wake.set()
             else:
+                self._quiet()
                 await asyncio.sleep(0.2)
 
     # ---- 진행 ----
@@ -433,9 +458,16 @@ class Show:
     def _best(self):
         """지금 말할 수 있는 일 가운데 가장 앞선 것. 더 급한 일을 만드는 중이면 '기다림'."""
         now, story_over = self.now(), not self.queue or self.queue[0].first
+        for j in [j for j in self.jobs if j.kind in ("answer", "chat") and now - j.at > TOO_OLD_S]:
+            j.task.cancel()
+            self.jobs.remove(j)
+            self._missed(j.data["chats"][0][1])
         for j in sorted(self.jobs, key=lambda j: (RANK[j.kind], j.at)):
             if j.kind == "thanks" and now - self.thanked_at < self.cfg["group_s"] and now < self.end_at - 15 and any(p["stock"] for p in self.products):
                 continue  # 방금 인사했으면 10초 동안 산 사람을 모은다
+            if j.kind == "nudge" and self.last_chat > j.at:
+                self.jobs.remove(j)  # 그사이 채팅이 왔다
+                continue
             if j.kind in AFTER_STORY and (not story_over or j.kind == "chat" and self.chats_in_row >= 2):
                 continue
             if j.say:
@@ -516,6 +548,6 @@ def dump(show):
     """진행자 화면에 보일 금액과 상태."""
     m, now = show.brain.money, show.now()
     return {"t": "cost", "usd": round(m.usd, 4), "per_hour": round(m.per_hour(now), 2) if show.state == "live" else None, "calls": m.calls,
-            "tokens": m.tokens, "role": show.brain.role(), "why": show.brain.why, "voice": show.voice.ok, "total": round(m.total, 4)}
+            "tokens": m.tokens, "role": show.brain.role(), "why": show.brain.why, "stopped": m.spent(), "voice": show.voice.ok, "total": round(m.total, 4)}
 
 

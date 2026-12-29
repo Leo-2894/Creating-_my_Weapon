@@ -4,9 +4,10 @@ import json
 import unittest
 
 from ailive import check, script
-from ailive.brain import BrainDown
+from ailive.fake import fake_brain
+from ailive.voice import Voice
 
-from .fast import MUG, gaps, make, run
+from .fast import CARDS, MUG, cfg, gaps, make, run
 
 
 async def until(show, state="ended", most=4000):
@@ -161,6 +162,23 @@ class Flow(unittest.TestCase):
         after = [r for r in show.timeline if r["at"] > sold + 1 and r["topic"] in p1]
         self.assertEqual([], after)
 
+    def test_quiet_chat(self):
+        async def go(talk):
+            show, _ = await make(minutes=6)
+            show.start()
+            async with asyncio.timeout(1000):
+                while show.state != "ended":
+                    await asyncio.sleep(20)
+                    if talk:
+                        show.chat("민트", "안녕하세요")
+            return [r["at"] for r in show.timeline if r["kind"] == "nudge"]
+        quiet = run(go(False))
+        self.assertGreaterEqual(quiet[0], 30)
+        self.assertLess(quiet[0], 60)
+        self.assertEqual(3, len(quiet))
+        self.assertTrue(all(b - a > 110 for a, b in zip(quiet, quiet[1:], strict=False)))
+        self.assertEqual([], run(go(True)))
+
     def test_many_people_spin_the_product(self):
         async def go():
             show, _ = await make(products=[{**MUG, "model": "/media/x.glb"}])
@@ -252,6 +270,146 @@ class Flow(unittest.TestCase):
             self.assertNotIn(lie, text)
 
 
+class Trouble(unittest.TestCase):
+    """AI, 목소리, 금액에 문제가 생겨도 방송은 이어진다(LC-98, 예비 전환)."""
+
+    def watch(self, brain, minutes=5, talk=True, **money):
+        async def go():
+            show, out = await make(brain=brain, minutes=minutes, **money)
+            show.start()
+            show.roles = []
+
+            async def guests():
+                n = 0
+                while True:
+                    await asyncio.sleep(9)
+                    n += 1
+                    show.roles.append((round(show.now() - show.started), show.brain.role(), show.brain.why, show.brain.money.usd))
+                    if talk:
+                        show.chat(f"손님{n}", ["용량이 얼마나 돼요?", "색은 뭐가 있어요?", "안녕하세요"][n % 3])
+            t = asyncio.create_task(guests())
+            await until(show)
+            t.cancel()
+            return show
+        show = run(go())
+        self.assertLess(max(gaps(show)), 3, "3초 넘는 빈틈")
+        self.assertEqual("close", show.timeline[-1]["kind"])
+        self.assertTrue({t["id"] for t in show.script["topics"] if t["must"]} <= {r["topic"] for r in show.timeline})
+        return show
+
+    def test_slow_main_moves_to_backup(self):
+        seen = []
+
+        async def slow(model, messages, limit):
+            loop = asyncio.get_running_loop()
+            seen.append((loop.time(), model))
+            await asyncio.sleep(20 if "kimi" in model else 1)
+            return await fake_brain(model, messages, limit)
+        show = self.watch(slow)
+        self.assertTrue(any(r[1] == "backup" and "4초" in r[2] for r in show.roles))
+        kimi = [t for t, m in seen if "kimi" in m and t >= show.started]
+        self.assertTrue(any(b - a > 55 for a, b in zip(kimi, kimi[1:], strict=False)), "1분 뒤에 다시 해 본다")
+        self.assertTrue(any(r["kind"] == "answer" and "350ml" in r["text"] for r in show.timeline))
+
+    def test_main_error_and_both_down(self):
+        async def main_broken(model, messages, limit):
+            if "kimi" in model:
+                raise OSError
+            return await fake_brain(model, messages, limit)
+        self.assertTrue(any(r["kind"] == "answer" and "350ml" in r["text"] for r in self.watch(main_broken).timeline))
+
+        async def never(*_):
+            await asyncio.sleep(3600)
+        self.watch(never)
+
+    def test_not_json_or_wrong_shape(self):
+        for text in ("이건 JSON이 아니다", "[]", '{"says": 3, "text": 5, "facts": 7, "kind": []}', '{"says": [null, {"text": {}}], "known": true}', "null"):
+            async def odd(model, messages, limit, text=text):
+                return text, (10, 0, 10)
+            self.watch(odd)
+
+    def test_three_dollars_an_hour_then_backup(self):
+        async def pricey(model, messages, limit):
+            return (await fake_brain(model, messages, limit))[0], (6000, 0, 300)
+        show = self.watch(pricey)
+        self.assertTrue(any(r[1] == "backup" and "3달러" in r[2] for r in show.roles))
+        self.assertLess(show.brain.money.usd * 12, 3.6)
+
+    def test_five_dollars_then_no_calls(self):
+        calls = []
+
+        async def gold(model, messages, limit):
+            calls.append(asyncio.get_running_loop().time())
+            return (await fake_brain(model, messages, limit))[0], (40000, 0, 0)
+        for role in ("main", "backup"):
+            calls.clear()
+            conf = cfg()
+            for m in conf["models"].values():
+                m["in"] = 2.0
+            show = self.watch(gold, minutes=20, conf=conf)
+            self.assertLessEqual(show.brain.money.usd, 5)
+            self.assertGreater(show.brain.money.usd, 4.5, role)
+            self.assertLess(calls[-1], show.started + 900)
+            self.assertTrue([r for r in show.timeline if r["kind"] == "script" and r["at"] > 1000])
+
+    def test_voice_breaks(self):
+        class Broken(Voice):
+            def _load(self):
+                raise OSError
+        voice = Broken({"threads": 1, "steps": 1, "timeout_s": 5, "retry_s": 60})
+
+        async def go():
+            return await voice.speak("구름 머그컵은 12,000원이에요.")
+        audio, ms, mouth = asyncio.run(go())
+        self.assertIsNone(audio)
+        self.assertGreater(ms, 2000)
+        self.assertAlmostEqual(ms / 50, len(mouth), delta=1)
+        self.assertFalse(voice.ok)
+
+    def test_crowd_of_questions(self):
+        async def go():
+            show, _ = await make()
+            show.start()
+            await speaking(show)
+            for i in range(40):
+                show.chat(f"손님{i}", f"{'가나다라마바사아자차카타파하'[i % 14] * 3} {i}번 무게는 어떻게 되나요?")
+            show.buy("민트", "p1", 1)
+            await until(show)
+            return show
+        show = run(go())
+        self.assertLess(max(gaps(show)), 3)
+        self.assertGreaterEqual(len(show.unanswered), 14)  # 비슷한 질문은 하나로 묶인다
+
+
+class Cards(unittest.TestCase):
+    def test_every_card_is_complete(self):
+        whens = {"인사", "질문 답", "모르는 질문", "장난", "위로", "구매 감사", "조용할 때", "마무리"}
+        self.assertLessEqual({"salgu", "gajeon"}, set(CARDS))
+        for name, card in CARDS.items():
+            with self.subTest(name):
+                self.assertTrue(20 <= len(card["examples"]) <= 30)
+                self.assertEqual(whens, {e[0] for e in card["examples"]})
+                self.assertIn("AI", " ".join(card["lines"]["open"][:2]))
+                self.assertTrue(all(check.UNKNOWN in x for x in card["lines"]["unknown"]))
+                for key, lines in card["lines"].items():
+                    for line in lines:
+                        said = line.format(who="민트님", item="구름 머그컵", item_i="구름 머그컵이", count="2개", n=2)
+                        self.assertEqual([], check.problems(said, ["구름 머그컵"], card, ["민트"]), key)
+
+    def test_card_changes_the_host_without_code(self):
+        async def go(card):
+            show, _ = await make(card=card)
+            show.start()
+            await until(show)
+            return show
+        a, b = run(go("salgu")), run(go("gajeon"))
+        self.assertIn("또박이", b.timeline[0]["text"])
+        self.assertNotIn("또박이", a.system)
+        self.assertEqual([], check.problems("이거 대박이에요!", ["머그컵"], CARDS["salgu"]))
+        self.assertTrue(check.problems("이거 대박이에요!", ["머그컵"], CARDS["gajeon"]))
+        self.assertTrue(check.problems("국내 1위예요.", ["머그컵"], CARDS["gajeon"]))
+
+
 class Check(unittest.TestCase):
     FACTS = ("이름: 구름 머그컵", "가격: 12,000원", "용량은 350ml이다.", "전자레인지에 2분까지 돌릴 수 있다.")
 
@@ -280,9 +438,6 @@ class Wrong(unittest.TestCase):
                     show.buy(*args)
             self.assertEqual(30, show.product("p1")["stock"])
         run(go())
-
-    def test_brain_down_is_an_error(self):
-        self.assertTrue(issubclass(BrainDown, Exception))
 
 
 if __name__ == "__main__":

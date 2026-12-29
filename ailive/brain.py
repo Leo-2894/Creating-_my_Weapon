@@ -13,6 +13,18 @@ ROOT = Path(__file__).resolve().parent.parent
 USAGE = Path(os.environ.get("AILIVE_USAGE") or ROOT / "private/ailive/usage.jsonl")
 
 
+SPARE_USD = 0.1  # 이미 부른 것까지 더해도 한도를 넘지 않게 조금 앞에서 멈춘다
+
+
+def reason(e):
+    if isinstance(e, TimeoutError):
+        return "4초 안에 답하지 않음"
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    if code in (401, 402, 403, 429):
+        return f"Ollama 로그인이나 크레딧, 사용량을 확인하세요({code})"
+    return f"오류({code or type(e).__name__})"
+
+
 class BrainDown(Exception):
     """메인과 예비를 모두 쓸 수 없다. 승인된 시나리오 문장으로 이어 간다."""
 
@@ -66,7 +78,7 @@ class Money:
     def spent(self):
         """더 부르면 안 되는가."""
         self._count()
-        return self.usd >= self.cfg["usd_per_show"] or self.stop_usd is not None and self.total >= self.stop_usd
+        return self.usd >= self.cfg["usd_per_show"] - SPARE_USD or self.stop_usd is not None and self.total >= self.stop_usd
 
 
 class Ollama:
@@ -119,7 +131,7 @@ class Brain:
         if self.money.spent():
             raise BrainDown("금액 한도")
         try:
-            async with asyncio.timeout(timeout), self.gate:
+            async with self.gate, asyncio.timeout(timeout):  # 차례를 기다린 시간은 고장으로 세지 않는다
                 text, used = await self.call(self.cfg["models"][role]["name"], messages, limit)
         except asyncio.CancelledError:
             raise
@@ -145,7 +157,7 @@ class Brain:
             except ValueError:  # JSON이 아니다. 고장은 아니므로 이번만 예비에 묻는다
                 self.checked("main", False)
             except Exception as e:  # noqa: BLE001
-                self.main_down("4초 안에 답하지 않음" if isinstance(e, TimeoutError) else f"오류({type(e).__name__})")
+                self.main_down(reason(e))
         try:
             return await self._once("backup", messages, limit, 90 if slow else self.cfg["backup_timeout_s"], note), "backup"
         except BrainDown:
