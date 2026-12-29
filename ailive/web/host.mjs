@@ -492,7 +492,7 @@ $('approve').onclick = act(async () => {
   const added = await saveSetup();
   const data = await api('PUT', 'script', lines);
   if (data.errors.length) { alertUser(`고쳐야 승인할 수 있습니다.\n${data.errors.join('\n')}`); return; }
-  if (added) { take(data); alertUser('더한 상품의 이야기를 대본 끝에 붙였습니다. 읽고 다시 승인하세요.'); return; }
+  if (added) { take(data); alertUser('더한 상품의 이야기를 대본 끝에 붙이고, 정보에 없는 것을 노란 빈칸으로 남겼습니다. 읽고 다시 승인하세요.'); return; }
   take(await api('POST', 'approve', { digest: data.digest }));
 });
 for (const [id, order, ask] of [['start', 'start'], ['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {
