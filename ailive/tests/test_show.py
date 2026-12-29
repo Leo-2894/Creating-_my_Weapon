@@ -73,6 +73,60 @@ class Flow(unittest.TestCase):
             self.assertGreater(len(spoken(show, "answer", "chat")), 15)
             self.assertLess(max(gaps(show)), 3)
 
+    def test_quiet_show_does_not_repeat_a_story_just_told(self):
+        async def slow(*a):
+            await asyncio.sleep(1)
+            return await fake_brain(*a)
+
+        async def down(*a):
+            await asyncio.sleep(1)
+            raise RuntimeError
+
+        async def go(brain):
+            show, _ = await make(brain)
+            for t in show.script["topics"]:
+                t["lines"] = t["lines"][:1]
+            show.approve(script.digest(show.script))
+            show.start()
+            await until(show)
+            return [r["topic"] for r in show.timeline if r["topic"]]
+        for brain in (slow, down):
+            got = run(go(brain))
+            order = [t for t, before in zip(got, [None, *got], strict=False) if t != before]
+            self.assertGreater(len(order), 20)
+            self.assertEqual([], [t for i, t in enumerate(order) if t in order[max(0, i - 2):i]], order)
+
+    def test_must_stories_when_many_buy_and_chat(self):
+        cam = {**MUG, "id": "p2", "name": "옛날 카메라 모형", "price": 45000, "info": "높이는 32cm이다.\n나무 삼각대가 붙어 있다.\n조립하지 않는다."}
+        more = ["여러분은 어디에 두고 싶으세요? 책상 위도 좋고 거실 선반 위도 좋고, 창가에 두고 햇빛을 받게 해도 참 잘 어울려요.", "천천히 둘러보시고 궁금한 건 편하게 물어봐 주세요. 제가 하나씩 찬찬히 읽어 드리면서 기다릴게요."]
+
+        async def go(chat, buy):
+            async def slow(*a):
+                await asyncio.sleep(3)
+                return await fake_brain(*a)
+            show, _ = await make(slow, products=[{**MUG, "stock": 900}, {**cam, "stock": 900}])
+            topics = [t for p in show.products for t in script.plain_topics(p)]
+            show.script["topics"] = [{**t, "id": f"t{i}", "must": t["must"] or i == len(topics), "lines": t["lines"] + more} for i, t in enumerate(topics, 1)]
+            show.approve(script.digest(show.script))
+            show.start()
+
+            async def every(seconds, do):
+                i = 0
+                while show.state != "ended":
+                    await asyncio.sleep(seconds)
+                    i += 1
+                    if show.state == "live":
+                        do(i)
+            await asyncio.gather(every(chat, lambda i: show.chat(f"손님{i}", ("용량이 얼마나 돼요?", "예뻐요", "반가워요", "색은 뭐가 있어요?")[i % 4])),
+                                 every(buy, lambda i: show.buy(f"산이{i}", f"p{1 + i % 2}", 1)))
+            return show
+        for chat, buy in ((4, 15), (6, 30), (10, 8), (12, 9)):
+            show = run(go(chat, buy))
+            must = {t["id"] for t in show.script["topics"] if t["must"]}
+            self.assertEqual(3, len(must))
+            self.assertEqual(set(), must - set(show.told), f"채팅 {chat}초, 구매 {buy}초")
+            self.assertLess(max(gaps(show)), 3)
+
     def test_no_closing_words(self):
         async def go():
             show, _ = await make()

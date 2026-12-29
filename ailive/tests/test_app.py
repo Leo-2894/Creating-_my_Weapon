@@ -89,16 +89,23 @@ class Server(unittest.TestCase):
         put(SETUP)
         self.assertEqual(200, do("approve", {"digest": do("script").json()["digest"]}).status_code)
         # 상품을 빼고 더해도 고친 대본은 남고, 이야기가 다른 상품에 붙지 않는다
+        made = self.web.get("/api/host/show", headers=KEY).json()
+        cup = made["setup"]["products"][0]
+        cup["blanks"][0]["value"] = "두꺼운 도자기"
         spoon = {**good, "name": "나무 주걱", "price": 3000, "info": "나무로 만들었다."}
-        two = put({**SETUP, "products": [good, spoon]}).json()
+        two = put({**SETUP, "products": [cup, spoon]}).json()
         self.assertFalse(two["approved"])
-        self.assertEqual(made["script"]["topics"], [t for t in two["script"]["topics"] if t["product"] == "p1"])
-        self.assertIn("나무로 만들었다.", [x for t in two["script"]["topics"] if t["product"] == "p2" for x in t["lines"]])
+        self.assertEqual(made["script"]["topics"], [t for t in two["script"]["topics"] if t["product"] == cup["id"]])
+        self.assertIn("나무로 만들었다.", [x for t in two["script"]["topics"] if t["product"] != cup["id"] for x in t["lines"]])
         cup, spoon = two["setup"]["products"]
+        self.assertEqual("두꺼운 도자기", cup["blanks"][0]["value"])  # 채운 빈칸은 남는다
+        self.assertIn("배송", [b["label"] for b in spoon["blanks"]])  # 더한 상품에도 빈칸이 나온다
         towel = {**good, "name": "수건", "info": "면으로 만들었다."}
         swapped = put({**SETUP, "products": [spoon, towel]}).json()
-        self.assertEqual(["p2", "p3"], [p["id"] for p in swapped["setup"]["products"]])
-        self.assertEqual({"p2", "p3"}, {t["product"] for t in swapped["script"]["topics"]})
+        ids = [p["id"] for p in swapped["setup"]["products"]]
+        self.assertEqual(spoon["id"], ids[0])
+        self.assertNotIn(ids[1], (cup["id"], spoon["id"]))
+        self.assertEqual(set(ids), {t["product"] for t in swapped["script"]["topics"]})
         self.assertNotIn("도자기", json.dumps(swapped["script"], ensure_ascii=False))
         do("new")
         put(SETUP)
@@ -128,6 +135,19 @@ class Server(unittest.TestCase):
         self.assertEqual("ended", do("end").json()["state"])
         self.assertEqual("draft", do("new").json()["state"])
         self.assertFalse((Path(self.dir.name) / "media").exists())
+
+    def test_same_name_is_a_new_product(self):
+        """이름이 같아도 번호 없이 온 것은 새 상품이다. 뺀 상품의 이야기를 물려받지 않는다."""
+        put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d).json()  # noqa: E731
+        old = put(SETUP)["setup"]["products"][0]
+        made = self.web.post("/api/host/script", headers=KEY).json()
+        self.assertIn("도자기", json.dumps(made["script"], ensure_ascii=False))
+        self.web.post("/api/host/approve", headers=KEY, json={"digest": made["digest"]})
+        steel = put({**SETUP, "products": [{**SETUP["products"][0], "info": "스테인리스로 만들었다."}]})
+        self.assertNotEqual(old["id"], steel["setup"]["products"][0]["id"])
+        self.assertNotIn("도자기", json.dumps(steel["script"], ensure_ascii=False))
+        self.assertIn("스테인리스", json.dumps(steel["script"], ensure_ascii=False))
+        self.assertFalse(steel["approved"])
 
 
 if __name__ == "__main__":
