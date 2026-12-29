@@ -88,6 +88,23 @@ class Server(unittest.TestCase):
         self.assertFalse(put({**SETUP, "products": [{**good, "price": 9000}]}).json()["approved"])
         put(SETUP)
         self.assertEqual(200, do("approve", {"digest": do("script").json()["digest"]}).status_code)
+        # 상품을 빼고 더해도 고친 대본은 남고, 이야기가 다른 상품에 붙지 않는다
+        spoon = {**good, "name": "나무 주걱", "price": 3000, "info": "나무로 만들었다."}
+        two = put({**SETUP, "products": [good, spoon]}).json()
+        self.assertFalse(two["approved"])
+        self.assertEqual(made["script"]["topics"], [t for t in two["script"]["topics"] if t["product"] == "p1"])
+        self.assertIn("나무로 만들었다.", [x for t in two["script"]["topics"] if t["product"] == "p2" for x in t["lines"]])
+        cup, spoon = two["setup"]["products"]
+        towel = {**good, "name": "수건", "info": "면으로 만들었다."}
+        swapped = put({**SETUP, "products": [spoon, towel]}).json()
+        self.assertEqual(["p2", "p3"], [p["id"] for p in swapped["setup"]["products"]])
+        self.assertEqual({"p2", "p3"}, {t["product"] for t in swapped["script"]["topics"]})
+        self.assertNotIn("도자기", json.dumps(swapped["script"], ensure_ascii=False))
+        do("new")
+        put(SETUP)
+        none = self.web.put("/api/host/script", headers=KEY, content="null")
+        self.assertEqual((409, "대본을 먼저 만들어 주세요."), (none.status_code, none.json()["detail"]))
+        self.assertEqual(200, do("approve", {"digest": do("script").json()["digest"]}).status_code)
         with self.web.websocket_connect("/ws") as ws:
             self.assertEqual("draft", ws.receive_json()["state"])
             self.assertEqual("live", do("start").json()["state"])

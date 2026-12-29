@@ -76,6 +76,7 @@ function draw() {
   $('stop').hidden = !['live', 'paused'].includes(state);
   $('new').hidden = state !== 'ended';
   if (state !== 'live') $('now').textContent = '';
+  $('trouble').textContent = show.trouble ?? '';
   $('summary').replaceChildren(...(show.summary ? [
     el('h3', { textContent: '판 것(모의)' }), el('ul', {}, ...show.summary.sold.map((s) => el('li', { textContent: `${s.name} ${s.qty}개, ${s.won.toLocaleString('ko-KR')}원` }))),
     el('h3', { textContent: '답하지 못한 질문' }), el('ul', {}, ...show.summary.unanswered.map((q) => el('li', { textContent: q })))] : []));
@@ -208,7 +209,6 @@ function drawScript() {
     drop.onclick = () => { lines.topics.splice(i, 1); changed(); drawScript(); };
     return el('div', { className: 'topic' }, el('div', { className: 'bar' }, title, el('small', { textContent: names[t.product] }), el('label', {}, must, '꼭 할 이야기'), drop), area('할 말', t.lines, (v) => { t.lines = v; }));
   }), area('닫는 말', lines.close, (v) => { lines.close = v; })] : []));
-  $('approve').disabled = !lines;
   $('start').disabled = !show.approved;
   $('ready').textContent = show.approved ? '승인했습니다. 시작할 수 있어요.' : '';
 }
@@ -235,9 +235,20 @@ async function put(file, kind, tell) {
   notes.set(url, note);
   return url;
 }
-const saveSetup = async () => { const mine = lines; const data = await api('PUT', 'setup', form); take(data); if (mine && data.script) lines = mine; drawScript(); };
+// 준비 내용을 저장한다. 고치던 대본은 남기고, 뺀 상품의 이야기는 빼고, 더한 상품의 이야기는 붙인다. 더한 것이 있으면 true.
+async function saveSetup() {
+  const [mine, old] = [lines, new Set(show.setup.products.map((p) => p.id))];
+  const data = await api('PUT', 'setup', form);
+  take(data);
+  if (!mine || !data.script) return false;
+  const ids = new Set(data.setup.products.map((p) => p.id));
+  const added = data.script.topics.filter((t) => !old.has(t.product));
+  lines = { ...mine, topics: [...mine.topics.filter((t) => ids.has(t.product)), ...added] };
+  drawScript();
+  return added.length > 0;
+}
 
-$('card').onchange = () => { form.card = $('card').value; form.character = pickCard(form.card); lines = null; changed(); drawCharacter(); drawScript(); };
+$('card').onchange = () => { if (lines && !confirm('카드를 바꾸면 지금 대본이 지워집니다. 바꿀까요?')) { $('card').value = form.card; return; } form.card = $('card').value; form.character = pickCard(form.card); lines = null; changed(); drawCharacter(); drawScript(); };
 $('charFile').onchange = act(async () => {
   const [f] = $('charFile').files;
   const url = f && await put(f, 'character');
@@ -341,9 +352,11 @@ $('write').onclick = act(async () => {
   } catch (e) { $('writing').textContent = ''; throw e; } finally { $('write').disabled = false; }
 });
 $('approve').onclick = act(async () => {
-  await saveSetup();
+  if (!lines) throw new Error('대본을 먼저 만들어 주세요.');
+  const added = await saveSetup();
   const data = await api('PUT', 'script', lines);
   if (data.errors.length) { alertUser(`고쳐야 승인할 수 있습니다.\n${data.errors.join('\n')}`); return; }
+  if (added) { take(data); alertUser('더한 상품의 이야기를 대본 끝에 붙였습니다. 읽고 다시 승인하세요.'); return; }
   take(await api('POST', 'approve', { digest: data.digest }));
 });
 for (const [id, order, ask] of [['start', 'start'], ['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {

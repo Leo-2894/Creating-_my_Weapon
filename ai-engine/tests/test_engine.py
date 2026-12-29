@@ -55,8 +55,8 @@ def versions(files: dict[str, str]) -> dict[str, str | None]:
         if len(image) == 1
         else None,
         "ci.yml": base
-        if re.findall(r"^\s*python-version.*$", ci, re.M)
-        == ["          python-version-file: .python-version"]
+        if set(re.findall(r"^\s*python-version.*$", ci, re.M))
+        == {"          python-version-file: .python-version"}
         else None,
     }
 
