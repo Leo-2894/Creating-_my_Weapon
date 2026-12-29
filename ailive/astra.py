@@ -40,14 +40,15 @@ class Astra:
 
     @property
     def used(self):
-        """그리라고 시킨 장수. 실패한 것도 센다."""
+        """오늘 그리라고 시킨 장수. 실패한 것도 센다."""
         if not self.book:
             return self.own
-        return len(self.book.read_text("utf-8").splitlines()) if self.book.exists() else 0
+        today = time.strftime('{"at": "%Y-%m-%dT')
+        return sum(line.startswith(today) for line in self.book.read_text("utf-8").splitlines()) if self.book.exists() else 0
 
     def _count(self, name):
         if self.used >= self.most:
-            raise AstraDown(f"그림을 {self.most}장까지만 만들 수 있습니다. 한도에 닿았습니다.")
+            raise AstraDown(f"그림을 하루에 {self.most}장까지만 만들 수 있습니다. 오늘의 한도에 닿았습니다.")
         self.own += 1
         if self.book:
             self.book.parent.mkdir(parents=True, exist_ok=True)
@@ -58,8 +59,8 @@ class Astra:
         exe = codex()
         if not exe:
             raise AstraDown("Codex가 깔려 있지 않습니다.")
-        p = await asyncio.create_subprocess_exec(exe, *args, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        with open(folder / "log.txt" if folder else os.devnull, "wb") as out:
+            p = await asyncio.create_subprocess_exec(exe, *args, cwd=folder, stdin=subprocess.DEVNULL, stdout=out, stderr=out, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             return await asyncio.wait_for(p.wait(), timeout)
         finally:
@@ -98,6 +99,9 @@ class Astra:
                     code = await self.call([*args, "--", prompt], folder, self.cfg["timeout_s"])
                     if code == 0:
                         return read(folder)
+                    said = folder / "log.txt"
+                    if said.exists() and "hit your usage limit" in said.read_text("utf-8", "replace"):
+                        raise AstraDown("ChatGPT 요금제의 사용량 한도에 닿았습니다. 한도가 풀린 뒤에 다시 만들어 주세요.")
                 except TimeoutError as e:
                     raise AstraDown("Astra가 제시간에 답하지 않았습니다.") from e
                 except (OSError, ValueError) as e:

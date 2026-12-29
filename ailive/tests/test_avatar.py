@@ -52,6 +52,8 @@ class FakeCodex:
     def __init__(self, logged_in=True):
         self.logged_in, self.now, self.most, self.asked = logged_in, 0, 0, []
         self.motion = MOTION
+        self.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.WHEN]
+        self.voice = {"voice": "M5", "why": "차분한 인상이다."}
 
     async def __call__(self, args, folder, timeout):
         if args[0] == "login":
@@ -67,7 +69,9 @@ class FakeCodex:
         if "read-only" in args:
             shape = json.loads((folder / "schema.json").read_text("utf-8"))["properties"]
             spot = {"x": 0.5, "y": 0.5, "width": 0.1, "height": 0.05, "tilt": 3}
-            answer = {"pictures": [{"name": n, **spot} for n in self.asked[-1] if n.endswith(".png")]} if "pictures" in shape else {"motions": [self.motion]} if "motions" in shape else dict.fromkeys(("mouth", "left", "right"), spot)
+            pictures = {"pictures": [{"name": n, **spot} for n in self.asked[-1] if n.endswith(".png")]}
+            motions = {"motions": self.many if "face.png" in self.asked[-1] else [self.motion]}
+            answer = self.voice if "voice" in shape else pictures if "pictures" in shape else motions if "motions" in shape else dict.fromkeys(("mouth", "left", "right"), spot)
             (folder / "answer.json").write_text(json.dumps(answer), "utf-8")
         else:
             n = len(self.asked)
@@ -217,6 +221,77 @@ class Studio(unittest.TestCase):
         self.assertTrue(m["moves"]["flat"] and m["moves"]["solid"])
         self.ask("POST", f"avatars/{key}/poses", 409, json={"names": ["bow"]})  # 방송 중에는 그리지 않는다
 
+    def test_voice_that_fits_the_character(self):
+        key, image = self.saved()
+        show = self.web.app.state.show
+        self.ask("PUT", "setup", json={**SETUP, "character": {"image": image, "mouth": None}})
+        self.assertEqual("F1", show.voice_name)  # 아직 고르지 않았으면 카드의 목소리
+        self.codex.logged_in = False
+        self.ask("POST", f"avatars/{key}/poses", 409, json={"names": ["voice"]})
+        self.codex.logged_in = True
+        for wrong in ({"voice": "F9", "why": ""}, {"voice": "M1"}, []):
+            self.codex.voice = wrong
+            self.assertIn("목소리", self.poses(key, ["voice"])["work"]["voice"])
+            self.assertEqual("F1", show.voice_name)
+        self.codex.voice = {"voice": "M5", "why": "차분한 인상이다."}
+        self.assertEqual({"name": "M5", "why": "차분한 인상이다.", "by": "astra"}, self.poses(key, ["voice"])["voice"])
+        self.assertEqual(["face.png", "schema.json"], self.codex.asked[-1])
+        self.assertEqual("M5", show.voice_name)
+        self.codex.voice = {"voice": "모름", "why": "복숭아 모양이다."}
+        self.poses(key, ["voice"])
+        self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
+        self.assertIn("목소리", self.ask("POST", "start", 409)["detail"])  # 알기 어려우면 진행자가 고른다
+        self.ask("PUT", f"avatars/{key}/voice", 422, json={"name": "F9"})
+        self.ask("PUT", f"avatars/{key}/voice", json={"name": "F3"})
+        heard = []
+
+        async def speak(text, name, speed):
+            heard.append(name)
+            return None, 500, "0" * 10
+        with mock.patch.object(show.voice, "speak", speak):
+            self.ask("POST", "start")
+            with self.web.websocket_connect("/ws") as ws:
+                while (m := ws.receive_json())["t"] != "say":
+                    pass
+        self.assertEqual(({"F3"}, "F"), (set(heard), m["sex"]))
+        self.assertEqual(0, self.astra.used)  # 그림은 만들지 않았다
+
+    def test_everything_for_a_new_character(self):
+        """배경이 있는 그림: 기본 자세부터 배경 없이 그려 나머지의 원본으로 쓴다."""
+        flat = Image.new("RGB", (560, 1120), "white")
+        flat.paste(person(), mask=person().getchannel("A"))
+        url = self.ask("POST", "files/character", content=png(flat))["url"]
+        self.ask("POST", "avatars", 422, json={"image": url, "source": "../x"})
+        got = self.ask("POST", "avatars", json={"image": url, "source": "a" * 64})
+        key, image = got["key"], got["image"]
+        self.codex.many = self.codex.many[:9]
+        one = self.poses(key, [*avatar.POSES, "motions", "voice"])
+        self.assertEqual((set(avatar.POSES), 9, "a" * 64, "M5"), (set(one["poses"]), self.astra.used, one["source"], one["voice"]["name"]))
+        self.assertIn("상황마다", one["work"]["motions"])  # 모자라면 받지 않고 기본 모션으로 방송한다
+        self.assertEqual([], one["motions"])
+        with Image.open(Path(self.dir.name) / "avatar" / key / "stand.webp") as im:
+            self.assertEqual((avatar.WIDE, avatar.TALL), im.size)
+            self.assertEqual(0, im.convert("RGBA").getpixel((5, 5))[3])
+        for p in one["poses"].values():
+            self.assertAlmostEqual(0.9844, p["foot"][1], delta=0.02)
+            self.assertGreater(p["same"], 0.9)
+        self.codex.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.WHEN]
+        self.assertEqual(set(motion.WHEN), {m["when"] for m in self.poses(key, ["motions"])["motions"]})
+        self.assertEqual(9, self.astra.used)  # 모션은 그림의 수에 세지 않는다
+        show = self.web.app.state.show
+        self.ask("PUT", "setup", json={**SETUP, "character": {"image": image, "mouth": None}})
+        self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
+        self.ask("POST", "start")
+        self.assertIn("own-greet", show.system)
+        self.assertIn("own-greet", show.moves.all)
+
+    def test_others_wait_when_the_first_pose_fails(self):
+        url = self.ask("POST", "files/character", content=png(Image.new("RGB", (400, 800), "white")))["url"]
+        key = self.ask("POST", "avatars", json={"image": url})["key"]
+        self.astra.most = 0
+        self.assertEqual({"idle", "bow"}, set(self.poses(key, ["idle", "bow"])["work"]))
+        self.assertIn("기본 자세", self.poses(key, ["bow"])["work"]["bow"])
+
     def test_no_drawing_during_the_show(self):
         key, _ = self.saved()
         self.ask("PUT", "setup", json=SETUP)
@@ -287,6 +362,23 @@ class Studio(unittest.TestCase):
 
 
 class Calls(unittest.TestCase):
+    def test_pictures_are_counted_by_the_day(self):
+        with tempfile.TemporaryDirectory() as d:
+            book = Path(d) / "images.jsonl"
+            book.write_text('{"at": "2020-01-01T10:00:00", "what": "idle"}\n' * 60, "utf-8")
+            astra = Astra(CONFIG, book=book, call=FakeCodex())
+            self.assertEqual((0, 60), (astra.used, astra.most))
+            asyncio.run(astra.draw("idle", b"x", "그려라"))
+            self.assertEqual(1, astra.used)
+
+    def test_usage_limit_is_told(self):
+        async def full(args, folder, timeout):
+            if folder:
+                (folder / "log.txt").write_text("ERROR: You've hit your usage limit. try again at 9:15 PM.", "utf-8")
+            return 1 if folder else 0
+        with self.assertRaisesRegex(AstraDown, "사용량 한도"):
+            asyncio.run(Astra(CONFIG, book=None, call=full).write("답하라", {}))
+
     def test_timeout_and_missing_file_are_reported(self):
         async def slow(args, folder, timeout):
             raise TimeoutError

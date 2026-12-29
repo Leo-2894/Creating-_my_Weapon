@@ -95,6 +95,7 @@ function drawGoods() {
   if (!p) return;
   const live = show.state === 'live';
   $('name').textContent = p.name;
+  $('demo').hidden = !p.demo;
   $('price').textContent = won(p.price);
   $('stock').textContent = p.stock ? `남은 수량 ${p.stock}개` : '다 팔렸어요';
   $('buy').disabled = !live || !p.stock;

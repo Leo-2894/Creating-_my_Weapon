@@ -5,15 +5,17 @@ import struct
 import tempfile
 import time
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from ailive import files
+from ailive import check, files, script
 from ailive.app import create
 from ailive.fake import FakeVoice, fake_brain
+from ailive.goods import Goods
 
 KEY = {"X-Host-Key": "열쇠-시험".encode().hex()}
 SETUP = {"card": "salgu", "minutes": 5, "character": {"image": "/art/salgu.webp", "mouth": {"x": 0.5, "y": 0.4, "size": 0.1}},
@@ -40,7 +42,8 @@ class Server(unittest.TestCase):
         self.web = self.enterContext(TestClient(create(fake_brain, FakeVoice(), KEY["X-Host-Key"], usage=None)))
 
     def test_guests_cannot_run_the_show(self):
-        for method, path in (("GET", "show"), ("POST", "start"), ("POST", "pause"), ("POST", "end"), ("POST", "new"), ("PUT", "setup"), ("PUT", "script"), ("POST", "approve"), ("POST", "files/photo")):
+        for method, path in (("GET", "show"), ("POST", "start"), ("POST", "pause"), ("POST", "end"), ("POST", "new"), ("PUT", "setup"), ("PUT", "script"), ("POST", "approve"), ("POST", "files/photo"),
+                             ("GET", "goods"), ("POST", "goods"), ("PUT", "goods/g1"), ("DELETE", "goods/g1")):
             for headers in ({}, {"X-Host-Key": "틀림".encode().hex()}):
                 self.assertEqual(403, self.web.request(method, f"/api/host/{path}", headers=headers, json={}).status_code, path)
 
@@ -92,6 +95,32 @@ class Server(unittest.TestCase):
         self.web.cookies.clear()  # 다른 브라우저
         self.web.get("/")
         self.assertEqual("ask", send("ask", "색은요?")["took"])
+
+    def test_goods_list(self):
+        call = lambda how, path="", body=None: self.web.request(how, f"/api/host/goods{path}", headers=KEY, json=body)  # noqa: E731
+        first = call("GET").json()["goods"]
+        self.assertEqual({"패션": 2, "뷰티": 2, "식품": 2, "가전": 2, "가구·침구": 2}, Counter(g["field"] for g in first))
+        for g in first:
+            self.assertTrue(g["demo"] and g["price"] and g["stock"] and len(g["info"].splitlines()) >= 8, g["name"])
+            self.assertEqual(200, self.web.get(g["photos"][0]).status_code)
+            for t in script.plain_topics({**g, "blanks": []}):
+                self.assertEqual([], check.problems(t["lines"][0], [g["info"], f"{g['price']:,}원"], {"never": []}), g["name"])
+        up = lambda: self.web.post("/api/host/files/photo", headers=KEY, content=picture("PNG")).json()["url"]  # noqa: E731
+        good = {"name": "나무 주걱", "price": 3000, "stock": 5, "info": "나무로 만들었다.", "photos": [up()], "model": None}
+        for bad in ({**good, "photos": []}, {**good, "info": ""}, {**good, "photos": good["photos"] * 6}, {**good, "name": ""}, {**good, "stock": 0}, None):
+            self.assertEqual(422, call("POST", body=bad).status_code)
+        made = call("POST", body=good).json()
+        self.assertEqual(("나무 주걱", False, 11), (made["goods"][0]["name"], made["goods"][0]["demo"], len(made["goods"])))
+        self.assertEqual(5000, call("PUT", f"/{made['saved']}", {**good, "price": 5000}).json()["goods"][0]["price"])
+        self.assertEqual((404, 404), (call("PUT", "/none", good).status_code, call("DELETE", "/none").status_code))
+        self.assertEqual(9, sum(g["demo"] for g in call("DELETE", f"/{first[0]['id']}").json()["goods"]))
+        loose = up()  # 어느 상품에도 넣지 않은 사진
+        self.web.put("/api/host/setup", headers=KEY, json={**SETUP, "products": [{**good, "from": made["saved"]}]})
+        self.web.app.state.show.product("p1")["stock"] = 1  # 방송에서 팔렸다
+        self.assertEqual(200, self.web.post("/api/host/new", headers=KEY).status_code)
+        self.assertEqual((200, 404), (self.web.get(good["photos"][0]).status_code, self.web.get(loose).status_code))
+        again = Goods().all()  # 껐다 켠 것처럼 파일에서 다시 읽는다
+        self.assertEqual((10, 5, 5000), (len(again), again[0]["stock"], again[0]["price"]))
 
     def test_prepare_approve_start(self):
         put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d)  # noqa: E731

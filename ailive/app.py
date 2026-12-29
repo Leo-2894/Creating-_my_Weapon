@@ -26,10 +26,11 @@ from fastapi.staticfiles import StaticFiles
 
 from . import files, motion, persona, script
 from .astra import Astra, AstraDown
-from .avatar import POSES, Avatars
+from .avatar import EXTRAS, POSES, Avatars
 from .brain import USAGE, Brain, Money
+from .goods import Goods
 from .show import Show, dump
-from .voice import Voice
+from .voice import VOICES, Voice
 
 log = logging.getLogger("ailive")
 HERE = Path(__file__).parent
@@ -116,6 +117,18 @@ def shaped(read):
 
 
 @shaped
+def read_product(p):
+    photos = p.get("photos") or []
+    if not isinstance(photos, list) or len(photos) > 5:
+        raise HTTPException(422, "사진은 5장까지입니다.")
+    name = text(p.get("name"), 40, "상품 이름")
+    if not name:
+        raise HTTPException(422, "상품 이름을 적으세요.")
+    return {"name": name, "price": whole(p.get("price"), 1, 100_000_000, "가격"), "stock": whole(p.get("stock"), 1, 100_000, "수량"),
+            "info": text(p.get("info") or "", 4000, "상품 정보"), "photos": [own_file(u, "사진") for u in photos], "model": own_file(p.get("model"), "3D 파일")}
+
+
+@shaped
 def read_setup(d, cards, before=()):
     """준비 화면이 보낸 것을 확인해 방송 설정으로 만든다. before는 지금의 상품들: 같은 상품은 번호를 지키고, 뺀 상품의 번호를 새 상품에 주지 않는다."""
     if not isinstance(d, dict) or d.get("card") not in cards:
@@ -128,15 +141,8 @@ def read_setup(d, cards, before=()):
     free = (f"p{i}" for i in range(1, 99) if f"p{i}" not in olds)
     ids = [i if i and i not in kept[:n] else next(free) for n, i in enumerate(kept)]
     for pid, p in zip(ids, goods, strict=True):
-        photos = p.get("photos") or []
-        if not isinstance(photos, list) or len(photos) > 5:
-            raise HTTPException(422, "사진은 5장까지입니다.")
         blanks = [{"label": text(b.get("label"), 30, "빈칸 이름"), "value": text(b.get("value"), 200, "빈칸")} for b in p.get("blanks") or []][:20]
-        name = text(p.get("name"), 40, "상품 이름")
-        if not name:
-            raise HTTPException(422, "상품 이름을 적으세요.")
-        products.append({"id": pid, "name": name, "price": whole(p.get("price"), 1, 100_000_000, "가격"), "stock": whole(p.get("stock"), 1, 100_000, "수량"),
-                         "info": text(p.get("info") or "", 4000, "상품 정보"), "photos": [own_file(u, "사진") for u in photos], "model": own_file(p.get("model"), "3D 파일"), "blanks": blanks})
+        products.append({"id": pid, **read_product(p), "blanks": blanks, "from": text(p.get("from") or "", 20, "목록 번호"), "demo": p.get("demo") is True})
     c = d.get("character") or {}
     mouth = c.get("mouth")
     if mouth is not None:
@@ -145,7 +151,7 @@ def read_setup(d, cards, before=()):
         except (KeyError, TypeError, ValueError) as e:
             raise HTTPException(422, "입 위치가 올바르지 않습니다.") from e
     return {"card": cards[d["card"]], "minutes": whole(d.get("minutes"), 5, 40, "방송 길이"), "spin_people": whole(d.get("spin_people", CONFIG["spin"]["people"]), 1, 100, "돌려 보기 인원"), "products": products,
-            "character": {"image": own_file(c.get("image"), "캐릭터 그림") or cards[d["card"]]["image"], "mouth": mouth, "kind": "3d" if c.get("kind") == "3d" else "2d"}}
+            "character": {"image": own_file(c.get("image"), "캐릭터 그림") or cards[d["card"]]["image"], "mouth": mouth, "kind": "3d" if c.get("kind") == "3d" else "2d", "voice": c.get("voice") if c.get("voice") in list(VOICES) else None}}
 
 
 @shaped
@@ -180,7 +186,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         app.state.cards = persona.cards()
         app.state.avatars = Avatars(astra or Astra(cfg))
         app.state.making = False
-        show.look = app.state.avatars.look
+        app.state.goods = Goods()
+        show.look, show.voice_of, show.motions_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of
         show.motions = motion.builtin() + motion.own(files.DATA)
         app.state.busy = False
         if keep and saved.exists():  # 준비하던 방송을 이어서 연다
@@ -223,12 +230,44 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
 
     def as_host(show):
         return {"state": show.state, "setup": {**show.setup, "card": show.card and show.card["id"]}, "script": show.script, "digest": show.script and script.digest(show.script),
-                "approved": show.ready, "cards": [{k: c[k] for k in ("id", "name", "field", "image", "mouth")} for c in app.state.cards.values()], "cost": dump(show),
+                "approved": show.ready, "voices": VOICES, "cards": [{**{k: c[k] for k in ("id", "name", "field", "image", "mouth")}, "voice": c["voice"]["name"]} for c in app.state.cards.values()], "cost": dump(show),
                 "busy": app.state.busy, "trouble": show.trouble, **({"summary": show.summary()} if show.state == "ended" else {})}
 
     @app.get("/api/host/show")
     async def get_show(show=Depends(host)):
         return as_host(show)
+
+    @app.get("/api/host/goods")
+    async def goods_list(show=Depends(host)):
+        return {"goods": app.state.goods.all()}
+
+    async def read_good(request):
+        good = read_product(await request.json())
+        if not good["photos"] or not good["info"]:
+            raise HTTPException(422, "상품 정보를 적고 사진을 1장은 넣으세요.")
+        return good
+
+    def has_good(gid):
+        if not any(g["id"] == gid for g in app.state.goods.all()):
+            raise HTTPException(404, "목록에 없는 상품입니다.")
+
+    @app.post("/api/host/goods")
+    async def add_good(request: Request, show=Depends(host)):
+        made = app.state.goods.add(await read_good(request))
+        return {"goods": app.state.goods.all(), "saved": made}
+
+    @app.put("/api/host/goods/{gid}")
+    async def change_good(gid: str, request: Request, show=Depends(host)):
+        good = await read_good(request)
+        has_good(gid)
+        app.state.goods.change(gid, good)
+        return {"goods": app.state.goods.all(), "saved": gid}
+
+    @app.delete("/api/host/goods/{gid}")
+    async def drop_good(gid: str, show=Depends(host)):
+        has_good(gid)
+        app.state.goods.drop(gid)
+        return {"goods": app.state.goods.all()}
 
     @app.post("/api/host/files/{kind}")
     async def upload(kind: str, request: Request, show=Depends(host)):
@@ -264,11 +303,14 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     @app.post("/api/host/avatars")
     async def open_avatar(request: Request, show=Depends(host)):
         """캐릭터 그림을 저장해 자세나 3D를 붙일 수 있게 한다."""
-        path = file_of((await request.json()).get("image"))
+        d = await request.json()
+        path, source = file_of(d.get("image")), d.get("source")
+        if source is not None and not re.fullmatch(r"[0-9a-f]{64}", str(source)):
+            raise HTTPException(422, "파일의 지문이 올바르지 않습니다.")
         if not path:
             raise HTTPException(422, "캐릭터 그림을 먼저 고르세요.")
         try:
-            key = await asyncio.to_thread(app.state.avatars.open, path.read_bytes())
+            key = await asyncio.to_thread(app.state.avatars.open, path.read_bytes(), source)
         except ValueError as e:
             raise HTTPException(422, "캐릭터를 찾을 수 없는 그림입니다.") from e
         return {"key": key, "image": f"/avatar/{key}/base.webp"}
@@ -277,7 +319,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     async def make_poses(key: str, request: Request, show=Depends(host)):
         draft_only(show)
         a, names = saved_avatar(key), (await request.json()).get("names")
-        if not isinstance(names, list) or not names or any(n not in POSES for n in names):
+        if not isinstance(names, list) or not names or any(n not in (*POSES, *EXTRAS) for n in names):
             raise HTTPException(422, "모르는 자세입니다.")
         if not await a.astra.ready():
             raise HTTPException(409, "로그인 필요")
@@ -307,6 +349,26 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         a.change(key, name, d["on"] if isinstance(d.get("on"), bool) else None, mouth)
         show.tell_state()
         return await avatars_now(show)
+
+    @app.put("/api/host/avatars/{key}/voice")
+    async def set_voice(key: str, request: Request, show=Depends(host)):
+        draft_only(show)
+        a, name = saved_avatar(key), (await request.json()).get("name")
+        if name not in list(VOICES):
+            raise HTTPException(422, "모르는 목소리입니다.")
+        a.set_voice(key, name)
+        return await avatars_now(show)
+
+    @app.get("/api/host/voices/{name}")
+    async def hear_voice(name: str, show=Depends(host)):
+        """들어 보기."""
+        if name not in VOICES:
+            raise HTTPException(404, "모르는 목소리입니다.")
+        draft_only(show)
+        sound, _, _ = await show.voice.speak("안녕하세요, AI 진행자예요. 오늘 준비한 상품, 저랑 같이 천천히 구경해요!", name, show.card["voice"]["speed"] if show.card else 1.05)
+        if not sound:
+            raise HTTPException(503, "지금은 목소리를 만들지 못합니다. 방송에서는 브라우저 음성으로 읽습니다.")
+        return Response(sound, media_type="audio/mpeg")
 
     @app.delete("/api/host/avatars/{key}")
     async def drop_avatar(key: str, show=Depends(host)):
@@ -461,7 +523,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                 show.finish()
             show.reset()
             show.brain.money.reset()
-            files.clear()
+            files.clear(keep=app.state.goods.files())
             saved.unlink(missing_ok=True)
             show.tell_state()
             return as_host(show)

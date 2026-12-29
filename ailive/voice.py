@@ -13,6 +13,8 @@ log = logging.getLogger("ailive")
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = Path(os.environ.get("AILIVE_VOICE_DIR") or ROOT / "models/ai-live/supertonic3")
 STEP_MS = 50
+VOICES = {"F1": "여성, 차분하고 조금 낮음", "F2": "여성, 밝고 장난기 있음", "F3": "여성, 또렷한 아나운서", "F4": "여성, 당차고 분명함", "F5": "여성, 다정하고 부드러움",
+          "M1": "남성, 활기차고 자신 있음", "M2": "남성, 깊고 진지함", "M3": "남성, 믿음직하고 세련됨", "M4": "남성, 부드럽고 젊음", "M5": "남성, 따뜻하고 잔잔함"}
 
 
 def guess_ms(text):

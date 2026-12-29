@@ -60,6 +60,8 @@ class Show:
         self.cfg, self.brain, self.voice, self.send, self.seed = cfg, brain, voice, send, seed
         self.motions = motion.builtin()
         self.look = lambda c: c  # 화면에 넘길 진행자의 모습. 서버가 저장한 자세와 3D를 붙인다
+        self.motions_of = lambda c: []  # 이 캐릭터에 맞게 만든 모션. 서버가 붙인다
+        self.voice_of = lambda c: None  # 저장한 캐릭터의 목소리. 서버가 붙인다
         self.voices = {}  # 한마디 번호 → 소리
         self.reset()
 
@@ -125,11 +127,14 @@ class Show:
             raise ValueError("이미 시작한 방송입니다.")
         if not self.ready:
             raise ValueError("승인한 대본이 있어야 시작할 수 있습니다.")
+        if not self.voice_name:
+            raise ValueError("캐릭터의 목소리를 골라 주세요.")
         self._clear()
         self.lines = persona.Lines(self.card, self.seed)
         self.facts = {k: v for p in self.products for k, v in script.facts(p).items()}
-        self.system = persona.system(self.card, self.facts, self.motions)
-        self.moves = motion.Picker(self.motions, self.seed)
+        motions = [*self.motions, *self.motions_of(self.setup["character"])]
+        self.system = persona.system(self.card, self.facts, motions)
+        self.moves = motion.Picker(motions, self.seed)
         self.state, self.started = "live", self.now()
         self.began = self.last_chat = self.started
         self.end_at = self.started + self.setup["minutes"] * 60
@@ -189,7 +194,7 @@ class Show:
     def view(self):
         """방금 들어온 사람에게 보내는 지금의 모습."""
         out = {"t": "state", "state": self.state, "now": self.stamp(), "minutes": self.setup["minutes"], "card": self.card["name"] if self.setup["card"] else None,
-               "character": self.look(self.setup["character"]), "products": [{k: p.get(k) for k in ("id", "name", "price", "stock", "photos", "model")} for p in self.products],
+               "character": self.look(self.setup["character"]), "products": [{k: p.get(k) for k in ("id", "name", "price", "stock", "photos", "model", "demo")} for p in self.products],
                "current": self.current, "chats": self.chats[-50:], "ends": self.stamp(self.end_at) if self.end_at else None,
                "asks_until": self.stamp(self.end_at - self.cfg["ask_stop_s"]) if self.end_at else None}
         if self.state == "ended":
@@ -370,8 +375,7 @@ class Show:
 
     # ---- 할 말 만들기 ----
     async def _voice(self, say):
-        v = self.card["voice"]
-        say.audio, say.ms, say.mouth = await self.voice.speak(say.text, v["name"], v["speed"])
+        say.audio, say.ms, say.mouth = await self.voice.speak(say.text, self.voice_name, self.card["voice"]["speed"])
         say.id = uuid.uuid4().hex[:12]
         return say
 
@@ -745,7 +749,7 @@ class Show:
             self.voices[s.id] = s.audio
             while len(self.voices) > KEEP_VOICES:
                 self.voices.pop(next(iter(self.voices)))
-            self.current = s.bundle(self.stamp(at), move)
+            self.current = {**s.bundle(self.stamp(at), move), "sex": self.voice_name[0]}  # 브라우저가 대신 읽을 때 쓴다
             self.send({"t": "say", **self.current})
             row = {"at": round(at - self.began, 2), "s": s.ms / 1000, "kind": s.kind, "topic": s.topic, "text": s.text, "view": s.view, "when": move["when"], "motion": move["id"]}
             self.timeline.append(row)
@@ -760,6 +764,13 @@ class Show:
         if s.last and s.topic:
             self.told.setdefault(s.topic, []).append(self.now())
             self.turn = True
+
+    @property
+    def voice_name(self):
+        """진행자가 고른 것 → 캐릭터를 보고 고른 것 → 카드의 목소리. 골라야 하면 빈 글."""
+        c = self.setup["character"] or {}
+        got = c.get("voice") or self.voice_of(c)
+        return self.card["voice"]["name"] if got is None else got
 
     @property
     def card(self):

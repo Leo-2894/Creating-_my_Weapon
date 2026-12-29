@@ -24,3 +24,4 @@ input, textarea, select { border: 1px solid #cdbfb4; border-radius: 10px; paddin
 .character .solidbox { position: relative; height: auto; align-self: stretch; } .character .solidbox canvas { position: absolute; inset: 0; }
 .character .body.many { display: grid; } .character .pose { position: relative; grid-area: 1 / 1; }
 .character .body { transform: none !important; } }
+.demo { background: var(--main-soft); border-radius: 6px; padding: 2px 6px; font-size: 12px; font-weight: 700; }

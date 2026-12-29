@@ -5,6 +5,7 @@ import { dedup, flatten, join, meshopt, prune, simplify, weld } from '@gltf-tran
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
+import { readFaces, vrmBones, vrmFaces } from './rig.mjs';
 
 export const GOAL = 5 * 1048576;
 // 앞에서부터 해 보고 5MB 이하가 되면 멈춘다. error: 모양이 달라져도 되는 정도(크기에 대한 비율)
@@ -58,7 +59,7 @@ async function reader(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready, MeshoptSimplifier.ready]);
   const io = new WebIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder });
-  return { io, read: () => io.readBinary(bytes).catch((e) => { throw new Error(/draco/i.test(e.message) ? 'Draco로 압축한 GLB는 줄이지 못합니다. 압축하지 않은 GLB로 내보내 주세요.' : 'GLB를 읽지 못했습니다.'); }) };
+  return { io, bytes, read: () => io.readBinary(bytes).catch((e) => { throw new Error(/draco/i.test(e.message) ? 'Draco로 압축한 GLB는 줄이지 못합니다. 압축하지 않은 GLB로 내보내 주세요.' : 'GLB를 읽지 못했습니다.'); }) };
 }
 
 export async function shrinkModel(file, tell = () => {}) {
@@ -96,12 +97,23 @@ export async function shrinkModel(file, tell = () => {}) {
 }
 
 // 3D 진행자를 줄인다. 뼈대와 무게값은 그대로 두고, 얼굴이 뭉개지지 않게 색 그림은 크게 남긴다.
+// VRM이 따로 적어 둔 뼈와 표정의 이름은 줄이면 사라진다. 뼈와 그물에 옮겨 적는다.
+function note(doc, json) {
+  const [nodes, meshes, faces] = [doc.getRoot().listNodes(), doc.getRoot().listMeshes(), vrmFaces(json)];
+  for (const [bone, i] of Object.entries(vrmBones(json) ?? {})) nodes[i]?.setExtras({ human: bone });
+  meshes.forEach((m, i) => {
+    const names = m.getExtras().targetNames ?? [];
+    const found = readFaces(names, faces[i]);
+    m.setExtras(found ? { targetNames: names, faces: found } : { targetNames: names });
+  });
+}
 const BODY = [{ tris: 150000, side: 2048, rest: 1024, quality: 0.85, error: 0.002 }, { tris: 110000, side: 2048, rest: 512, quality: 0.75, error: 0.004 }, { tris: 80000, side: 1024, rest: 512, quality: 0.75, error: 0.01 }];
 export async function shrinkBody(file, tell = () => {}) {
   const began = performance.now();
-  const { io, read } = await reader(file);
+  const { io, bytes, read } = await reader(file);
   const first = await read();
-  if (first.getRoot().listSkins().length !== 1) throw new Error('뼈대가 하나 들어 있는 GLB만 진행자로 쓸 수 있습니다.');
+  if (!first.getRoot().listScenes().length || !triangles(first)) throw new Error('모양이 들어 있지 않은 GLB입니다.');
+  const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + new DataView(bytes.buffer).getUint32(12, true))));
   const from = { bytes: file.size, tris: triangles(first) };
   let made;
   for (const [i, level] of BODY.entries()) {
@@ -109,6 +121,7 @@ export async function shrinkBody(file, tell = () => {}) {
     await breathe();
     const doc = i ? await read() : first;
     for (const x of [...doc.getRoot().listAnimations(), ...doc.getRoot().listCameras()]) x.dispose();
+    note(doc, json);
     await doc.transform(dedup(), weld());
     await breathe();
     await doc.transform(simplify({ simplifier: MeshoptSimplifier, ratio: Math.min(1, level.tris / triangles(doc)), error: level.error }));
