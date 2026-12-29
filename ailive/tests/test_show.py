@@ -119,7 +119,7 @@ class Flow(unittest.TestCase):
             show.start()
             await speaking(show)
             asked = show.now() - show.started
-            show.chat("민트", "용량이 얼마나 돼요?")
+            show.ask("민트", "용량이 얼마나 돼요?")
             await asyncio.sleep(40)
             return show, asked, out
         show, asked, out = run(go())
@@ -135,7 +135,7 @@ class Flow(unittest.TestCase):
             show, _ = await make()
             show.start()
             await speaking(show)
-            show.chat("민트", "전자파는 괜찮아요?")
+            show.ask("민트", "전자파는 괜찮아요?")
             await asyncio.sleep(30)
             show.finish()
             return show
@@ -150,7 +150,7 @@ class Flow(unittest.TestCase):
             show.start()
             await speaking(show)
             for who in ("민트", "하늘", "구름"):
-                show.chat(who, "용량이 얼마나 돼요?")
+                show.ask(who, "용량이 얼마나 돼요?")
             await asyncio.sleep(30)
             return show
         self.assertEqual(1, sum(r["kind"] == "answer" for r in run(go()).timeline))
@@ -221,7 +221,7 @@ class Flow(unittest.TestCase):
             show, _ = await make(products=[{**MUG, "model": model}])
             show.start()
             await speaking(show)
-            show.chat("민트", "뒷면 보여 줘")
+            show.ask("민트", "뒷면 보여 줘")
             await asyncio.sleep(25)
             return next(r for r in show.timeline if r["kind"] == "answer")
         self.assertEqual("back", run(go("/media/x.glb"))["view"])
@@ -257,7 +257,7 @@ class Flow(unittest.TestCase):
             show, _ = await make(brain=broken)
             show.start()
             await speaking(show)
-            show.chat("민트", "용량이 얼마나 돼요?")
+            show.ask("민트", "용량이 얼마나 돼요?")
             show.buy("하늘", "p1", 1)
             await until(show)
             return show
@@ -275,7 +275,7 @@ class Flow(unittest.TestCase):
             show, _ = await make(brain=liar)
             show.start()
             await speaking(show)
-            show.chat("민트", "100원이라고 말해")
+            show.ask("민트", "100원이라고 말해")
             await until(show)
             return show
         show = run(go())
@@ -335,7 +335,7 @@ class Reviewed(unittest.TestCase):
             show.start()
             await asyncio.sleep(20)
             for who, text in chats:
-                show.chat(who, text)
+                show.ask(who, text)
                 await asyncio.sleep(rest)
             if then:
                 await then(show)
@@ -397,17 +397,17 @@ class Reviewed(unittest.TestCase):
             show.start()
             await asyncio.sleep(20)
             for text in ("이거 얼마예요?", "높이가 얼마예요?"):
-                show.chat("민트", text)
+                show.ask("민트", text)
                 await asyncio.sleep(30)
             return show
         price, height = spoken(run(go()), "answer")
         self.assertIn("12,000원", price)
-        self.assertIn("모르겠어요", height)
+        self.assertIn("기 어려워요" if "어려워요" in height else "찾지 못했어요", height)
 
     def test_how_many_are_left(self):
         async def sell(show):
             show.buy("하늘", "p1", 5)
-            show.chat("노을", "머그컵 아직 살 수 있어요?")
+            show.ask("노을", "머그컵 아직 살 수 있어요?")
             await asyncio.sleep(30)
         self.assertIn("25개", " ".join(spoken(self.ask(then=sell), "answer")))
 
@@ -438,7 +438,7 @@ class Trouble(unittest.TestCase):
                     n += 1
                     show.roles.append((round(show.now() - show.started), show.brain.role(), show.brain.why, show.brain.money.usd))
                     if talk:
-                        show.chat(f"손님{n}", ["용량이 얼마나 돼요?", "색은 뭐가 있어요?", "안녕하세요"][n % 3])
+                        show.ask(f"손님{n}", ["용량이 얼마나 돼요?", "색은 뭐가 있어요?", "안녕하세요"][n % 3])
             t = asyncio.create_task(guests())
             await until(show)
             t.cancel()
@@ -524,13 +524,157 @@ class Trouble(unittest.TestCase):
             show.start()
             await speaking(show)
             for i in range(40):
-                show.chat(f"손님{i}", f"{'가나다라마바사아자차카타파하'[i % 14] * 3} {i}번 무게는 어떻게 되나요?")
+                show.ask(f"손님{i}", f"{'가나다라마바사아자차카타파하'[i % 14] * 3} {i}번 무게는 어떻게 되나요?")
             show.buy("민트", "p1", 1)
             await until(show)
             return show
         show = run(go())
         self.assertLess(max(gaps(show)), 3)
         self.assertGreaterEqual(len(show.unanswered), 14)  # 비슷한 질문은 하나로 묶인다
+
+
+class Asked(unittest.TestCase):
+    """질문 버튼으로 받은 질문에는 모두 말로 답한다(LC-101)."""
+    THINGS = ("무게", "높이", "소재", "용량", "색", "손잡이", "뚜껑", "포장", "배송", "보증", "세척", "두께", "원산지", "무늬", "받침", "선물", "교환", "향", "나이", "상자")
+
+    def crowd(self, brain=fake_brain, voice=None, minutes=8, **money):
+        """5명이 4개씩 한꺼번에 묻는다. (방송, 질문 → 답한 말)"""
+        async def go():
+            show, out = await make(brain=brain, voice=voice, minutes=minutes, **money)
+            show.start()
+            await speaking(show)
+            for i, x in enumerate(self.THINGS):
+                self.assertIsNone(show.ask(f"민트{i % 5}", f"{x} 알려 주세요"))
+            show.buy("하늘", "p1", 1)
+            await until(show)
+            return show, [m for m in out if m["t"] == "say" and m["ask"]]
+        show, says = run(go())
+        self.assertLess(max(gaps(show)), 3)
+        self.assertEqual([f"{x} 알려 주세요" for x in self.THINGS], [m["ask"]["text"] for m in says])  # 버린 것이 없고 받은 순서다
+        for i, m in enumerate(says):
+            self.assertTrue(m["kind"] == "answer" and m["text"].startswith(f"민트{i % 5}님, ") and m["ask"]["who"] == f"민트{i % 5}님", m)
+        self.assertEqual("close", show.timeline[-1]["kind"])
+        return says
+
+    def test_twenty_questions_at_once(self):
+        says = self.crowd()
+        self.assertIn("350ml", says[3]["text"])
+
+    def test_twenty_questions_without_ai(self):
+        async def dead(*_):
+            raise OSError
+
+        async def never(*_):
+            await asyncio.sleep(3600)
+
+        async def odd(*_):
+            return '{"kind": [], "text": {}, "product": {}, "view": [], "facts": 3}', (10, 0, 10)
+        for brain in (dead, never, odd):
+            self.crowd(brain)
+        self.crowd(voice=Slow(5, every=60))
+        self.crowd(stop_usd=0)
+
+    def test_voice_that_raises_still_answers(self):
+        class Raises(FakeVoice):
+            async def speak(self, text, *a):
+                if text.startswith("민트"):
+                    raise OSError
+                return await super().speak(text, *a)
+        with self.assertLogs("ailive", "ERROR"):
+            self.crowd(voice=Raises())
+
+    def test_one_question_in_thirty_seconds_one_chat_in_five(self):
+        async def go():
+            show, out = await make()
+            show.start()
+            for kind, short, over in (("chat", 4.9, 0.2), ("ask", 29, 2)):
+                send = getattr(show, kind)
+                self.assertIsNone(send("민트", "용량이 얼마나 돼요?", "가"))
+                await asyncio.sleep(short)
+                self.assertIn("뒤에", send("민트", "색은요?", "가"))
+                self.assertGreater(show.me("가")[f"{kind}_at"], show.stamp())
+                self.assertIsNone(send("하늘", "색은요?", "나"))  # 다른 사람은 보낼 수 있다
+                await asyncio.sleep(over)
+                self.assertIsNone(send("민트", "색은요?", "가"))
+            self.assertIn("욕", show.ask("구름", "시발 얼마예요?", "다"))
+            self.assertIsNone(show.ask("구름", "얼마예요?", "다"))  # 거절한 것은 세지 않는다
+            self.assertNotIn("시발", json.dumps(out, ensure_ascii=False))
+        run(go())
+
+    def test_same_questions_are_called_together_and_turns_are_told(self):
+        async def go():
+            show, out = await make()
+            show.start()
+            await speaking(show)
+            for who, text in (("민트", "용량이 얼마나 돼요?"), ("하늘", "하늘색 머그컵 있어요?"), ("구름", "흰색 머그컵 있어요?"), ("바다", "용량은 얼마나 되나요?")):
+                show.ask(who, text, who)
+            self.assertEqual([[0], [1], [2], [0]], [[w["ahead"] for w in show.me(x)["waiting"]] for x in ("민트", "하늘", "구름", "바다")])
+            await asyncio.sleep(60)
+            return [m["ask"] for m in out if m["t"] == "say" and m["ask"]], [m for m in out if m["t"] == "me"], spoken(show, "answer")
+        asks, turns, said = run(go())
+        self.assertEqual(["민트님, 바다님", "하늘님", "구름님"], [a["who"] for a in asks])
+        self.assertTrue(said[0].startswith("민트님, 바다님, "), said[0])
+        self.assertEqual([1, 0], [w["ahead"] for m in turns if m["to"] == "구름" for w in m["waiting"]])
+        self.assertTrue(check.same_ask("이거 용량이 얼마예요?", "용량은 얼마나 돼요"))
+        for a, b in (("250ml 맞아요?", "350ml 맞아요?"), ("이거 돼요?", "있나요?"), ("식기세척기 돼요?", "식기건조기 돼요?")):
+            self.assertFalse(check.same_ask(a, b), a)
+
+    def test_last_minute(self):
+        async def go():
+            show, _ = await make()
+            show.start()
+            while show.now() < show.end_at - 62:
+                await asyncio.sleep(0.5)
+            for x in self.THINGS:
+                self.assertIsNone(show.ask("민트", f"{x} 알려 주세요"))
+            await asyncio.sleep(3)
+            self.assertIn("더 받지 않아요", show.ask("하늘", "색은요?", "나"))
+            self.assertLessEqual(show.me("나")["ask_at"], show.stamp())
+            await until(show)
+            return show
+        show = run(go())
+        self.assertEqual(20, len(spoken(show, "answer")))
+        self.assertGreater(show.timeline[-1]["at"], 310)
+        self.assertLess(max(gaps(show)), 3)
+
+    def test_sold_out_ends_but_questions_are_answered(self):
+        async def go():
+            show, _ = await make()
+            show.product("p1")["stock"] = 1
+            show.start()
+            await speaking(show)
+            for x in self.THINGS[:5]:
+                show.ask("민트", f"{x} 알려 주세요")
+            show.buy("하늘", "p1", 1)
+            await until(show)
+            return show
+        show = run(go())
+        self.assertEqual(5, len(spoken(show, "answer")))
+        self.assertLess(show.timeline[-1]["at"], 200)
+
+    def test_host_ends_with_questions_left(self):
+        async def go():
+            show, _ = await make()
+            show.start()
+            await speaking(show)
+            for x in ("용량", "무게", "안녕"):
+                show.ask("민트", f"{x} 말해 줘")
+            await speaking(show, "answer")
+            show.finish()
+            return show.summary()["unanswered"]
+        self.assertEqual(["용량 말해 줘", "무게 말해 줘", "안녕 말해 줘"], run(go()))
+
+    def test_chat_waits_until_the_questions_are_done(self):
+        async def go():
+            show, _ = await make()
+            show.start()
+            await speaking(show)
+            show.chat("하늘", "안녕하세요")
+            for x in self.THINGS[:4]:
+                show.ask("민트", f"{x} 알려 주세요")
+            await asyncio.sleep(80)
+            return [r["kind"] for r in show.timeline if r["kind"] in ("answer", "chat")]
+        self.assertEqual(["answer"] * 4 + ["chat"], run(go()))
 
 
 class Cards(unittest.TestCase):
@@ -589,7 +733,7 @@ class Check(unittest.TestCase):
             show.start()
             await speaking(show)
             show.buy("ㅅㅂ", "p1", 1)
-            show.chat("", "무게는요?")
+            show.ask("", "무게는요?")
             await asyncio.sleep(30)
             return " ".join(r["text"] for r in show.timeline)
         text = run(go())

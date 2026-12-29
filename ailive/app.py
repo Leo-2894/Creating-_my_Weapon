@@ -33,6 +33,7 @@ from .voice import Voice
 
 log = logging.getLogger("ailive")
 HERE = Path(__file__).parent
+GUEST, GUEST_ID = "ailive-guest", re.compile(r"[0-9a-f]{32}")  # 새로고침해도 채팅과 질문의 제한이 그대로이게 브라우저마다 주는 번호
 CONFIG = json.loads((HERE / "config.json").read_text("utf-8"))
 # 화면에 적은 패키지 주소표만 허락한다. 그 밖의 인라인 스크립트는 돌지 않는다
 MAPS = {re.search(r'<script type="importmap">(.*?)</script>', (HERE / f"web/{n}.html").read_text("utf-8"), re.S)[1] for n in ("watch", "host")}
@@ -57,10 +58,11 @@ class Hub:
     def __init__(self):
         self.lines = {}
 
-    def send(self, msg, only=None):
+    def send(self, msg, only=None, to=None):
+        """only: 그 역할의 화면에만, to: 그 사람의 화면에만."""
         text = json.dumps(msg, ensure_ascii=False)
-        for ws, (line, role) in list(self.lines.items()):
-            if only and role != only:
+        for ws, (line, role, who) in list(self.lines.items()):
+            if only and role != only or to and who != to:
                 continue
             if line.qsize() > 200:
                 self.lines.pop(ws, None)  # 너무 밀린 화면은 끊는다. 다시 접속하면 지금부터 본다
@@ -491,8 +493,11 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             return await sock.close(1008)
         await sock.accept()
         show, line = app.state.show, asyncio.Queue()
-        hub.lines[sock] = (line, "guest")
-        line.put_nowait(json.dumps(show.view(), ensure_ascii=False))
+        who = sock.cookies.get(GUEST, "")
+        who = who if GUEST_ID.fullmatch(who) else secrets.token_hex(16)  # 채팅과 질문의 시간을 세는 번호. 누구인지는 모른다
+        hub.lines[sock] = (line, "guest", who)
+        for msg in (show.view(), show.me(who)):
+            line.put_nowait(json.dumps(msg, ensure_ascii=False))
 
         async def push():
             while (msg := await line.get()) is not None:
@@ -513,14 +518,17 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                 if kind == "ping" and isinstance(m.get("c"), int | float):
                     line.put_nowait(json.dumps({"t": "pong", "c": m.get("c"), "s": show.stamp()}))
                 elif kind == "host" and secrets.compare_digest(str(m.get("key")).encode(), key.encode()):
-                    hub.lines[sock] = (line, "host")
+                    hub.lines[sock] = (line, "host", who)
                 elif kind == "spin":
                     show.spin(id(sock), m.get("product"))
-                elif kind in ("chat", "buy") and now - talked < 0.7:
+                elif kind == "buy" and now - talked < 0.7:
                     line.put_nowait(json.dumps({"t": "no", "why": "조금만 천천히 보내 주세요."}, ensure_ascii=False))
-                elif kind == "chat":
-                    talked = now
-                    show.chat(m.get("nick"), m.get("text") or "")
+                elif kind in ("chat", "ask"):
+                    why = getattr(show, kind)(m.get("nick"), m.get("text") or "", who)
+                    if why:
+                        line.put_nowait(json.dumps({"t": "no", "why": why}, ensure_ascii=False))
+                    else:
+                        hub.send({**show.me(who), "took": kind}, to=who)
                 elif kind == "buy":
                     talked = now
                     try:
@@ -543,8 +551,11 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     app.mount("/web", StaticFiles(directory=HERE / "web"))
 
     @app.get("/")
-    async def watch():
-        return FileResponse(HERE / "web/watch.html")
+    async def watch(request: Request):
+        page = FileResponse(HERE / "web/watch.html")
+        if not GUEST_ID.fullmatch(request.cookies.get(GUEST, "")):
+            page.set_cookie(GUEST, secrets.token_hex(16), httponly=True, samesite="strict")
+        return page
 
     @app.get("/host")
     async def prepare():

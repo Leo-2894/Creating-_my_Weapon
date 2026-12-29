@@ -14,6 +14,8 @@ let picked = null; // 손님이 고른 상품. 없으면 진행자가 말하는 
 let shot = null; // 보고 있는 사진. -1이면 3D
 let table = null; // 3D 자리 { url, view }. 만들지 못하면 view가 null
 let muted = false;
+let me = null; // 나에게만 온 것: 다시 보낼 수 있는 시각과 내 질문의 순서
+let asking = false; // 입력칸이 질문 쓰기인가
 const started = (window.__started = []); // 소리를 내기 시작한 서버 시각. 화면끼리 견줄 때 본다
 
 const link = createLink(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`, hear);
@@ -34,7 +36,6 @@ function hear(m) {
     [say, before] = [m, say];
     setTimeout(() => { if (say === m && table?.url === product()?.model) table?.view?.show(m.view); }, Math.max(0, m.at - link.now()));
     if (!muted) player.play(m);
-    if (['answer', 'chat', 'thanks'].includes(m.kind)) addLine(show.card, m.text, 'ai');
     drawGoods();
   } else if (m.t === 'chat') addChat(m);
   else if (m.t === 'sale') {
@@ -42,6 +43,10 @@ function hear(m) {
     addLine('🎉', `${m.nick}님이 ${m.name} ${m.qty}개를 샀어요`, 'sale');
     toast(`${m.nick}님 구매! ${m.name} ${m.qty}개`);
     drawGoods();
+  } else if (m.t === 'me') {
+    me = m;
+    $('mine').textContent = m.waiting.map((w) => (w.ahead ? `내 질문 앞에 ${w.ahead}개` : '다음이 내 질문 차례예요')).join(' · ');
+    if (m.took) { $('text').value = ''; $('no').textContent = ''; askMode(false); } // 서버가 받은 뒤에 지운다. 거절되면 고쳐서 다시 보낼 수 있다
   } else if (m.t === 'no') $('no').textContent = m.why;
   else if (m.t === 'closed') $('status').textContent = '다시 잇는 중…';
   else if (m.t === 'open') $('status').textContent = '';
@@ -56,7 +61,7 @@ function addLine(who, text, cls) {
   while (list.children.length > 200) list.firstChild.remove();
   if (low) list.scrollTop = list.scrollHeight;
 }
-const addChat = (m) => addLine(m.nick, m.text);
+const addChat = (m) => addLine(m.nick, m.text, m.ask && 'ask');
 
 let toastTimer;
 function toast(text) {
@@ -76,6 +81,7 @@ function drawState() {
   $('cover').hidden = state === 'live' && player.unlocked;
   $('mute').hidden = !player.unlocked;
   $('end').hidden = state !== 'ended';
+  if (state !== 'live' && state !== 'paused') { $('mine').textContent = ''; askMode(false); }
   if (state === 'ended') {
     const { sold, unanswered } = show.summary;
     $('sold').replaceChildren(...(sold.length ? sold.map((s) => el('li', `${s.name} ${s.qty}개, ${won(s.won)}`)) : [el('li', '없음')]));
@@ -154,10 +160,28 @@ const nick = () => {
 $('form').onsubmit = (e) => {
   e.preventDefault();
   $('no').textContent = show?.state === 'live' ? '' : '방송 중에만 채팅할 수 있어요.';
-  if (!$('text').value.trim() || show?.state !== 'live') return;
-  link.send({ t: 'chat', nick: nick(), text: $('text').value });
-  $('text').value = '';
+  if (!$('text').value.trim() || show?.state !== 'live' || (!asking && $('send').disabled)) return;
+  link.send({ t: asking ? 'ask' : 'chat', nick: nick(), text: $('text').value });
 };
+function askMode(on) {
+  if (asking === on) return;
+  asking = on;
+  $('form').classList.toggle('asking', on);
+  $('text').placeholder = on ? '진행자에게 물어볼 것을 적으세요' : '하고 싶은 말을 적으세요';
+  $('text').setAttribute('aria-label', on ? '질문' : '채팅');
+}
+$('ask').onclick = () => { askMode(!asking); $('no').textContent = ''; $('text').focus(); };
+
+// 남은 시간을 버튼에 숫자로 보인다. 제한은 서버가 지키고, 여기서는 보이기만 한다.
+function drawButtons(now) {
+  const left = (kind) => Math.max(0, Math.ceil(((me?.[`${kind}_at`] ?? 0) - now) / 1000));
+  const over = show?.state === 'live' && now >= show.asks_until;
+  if (over && asking) askMode(false);
+  const put = (id, text, off) => { const b = $(id); if (b.textContent !== text) b.textContent = text; if (b.disabled !== off) b.disabled = off; };
+  put('ask', asking ? '취소' : over ? '질문 마감' : left('ask') ? `질문 ${left('ask')}초` : '질문하기', !asking && (over || left('ask') > 0));
+  const wait = asking ? 0 : left('chat');
+  put('send', asking ? '질문 보내기' : wait ? `보내기 ${wait}초` : '보내기', wait > 0);
+}
 $('buy').onclick = () => { $('no').textContent = ''; link.send({ t: 'buy', nick: nick(), product: product().id, qty: Number($('qty').value) }); };
 
 (function frame() {
@@ -166,5 +190,13 @@ $('buy').onclick = () => { $('no').textContent = ''; link.send({ t: 'buy', nick:
   const on = say && show?.state === 'live' && now >= say.at - 50;
   const text = on ? say.text : '';
   if ($('caption').textContent !== text && (on || !say)) $('caption').textContent = text;
+  const card = on && now < say.at + say.ms ? say.ask : null; // 답이 끝나면 내린다
+  if ($('asked').hidden !== !card) $('asked').hidden = !card;
+  if (card) {
+    const who = `${card.who}의 질문`;
+    if ($('askedWho').textContent !== who) $('askedWho').textContent = who;
+    if ($('askedText').textContent !== card.text) $('askedText').textContent = card.text;
+  }
+  drawButtons(now);
   requestAnimationFrame(frame);
 })();

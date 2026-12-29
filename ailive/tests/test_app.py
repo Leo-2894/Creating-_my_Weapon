@@ -70,6 +70,29 @@ class Server(unittest.TestCase):
         self.assertEqual(413, send(b"glTF" + b"0" * (50 * files.MB)).status_code)
         self.assertEqual(415, self.web.post("/api/host/files/photo", headers=KEY, content=glb()).status_code)
 
+    def test_limits_stay_after_reload(self):
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        self.web.put("/api/host/setup", headers=KEY, json=SETUP)
+        do("approve", {"digest": do("script").json()["digest"]})
+        do("start")
+
+        def send(kind, text):
+            """새로 접속해 하나를 보내고 답을 받는다."""
+            with self.web.websocket_connect("/ws") as ws:
+                ws.send_json({"t": kind, "nick": "민트", "text": text})
+                while (m := ws.receive_json())["t"] != "no" and not m.get("took"):
+                    pass
+                return m
+        self.assertIn("ailive-guest", self.web.get("/").cookies)
+        self.assertNotIn("ailive-guest", self.web.get("/").cookies)  # 한 번 준 번호를 그대로 쓴다
+        self.assertEqual("ask", send("ask", "용량이 얼마예요?")["took"])
+        self.assertIn("초 뒤에", send("ask", "색은요?")["why"])
+        self.assertEqual("chat", send("chat", "안녕하세요")["took"])
+        self.assertIn("초 뒤에", send("chat", "또 왔어요")["why"])
+        self.web.cookies.clear()  # 다른 브라우저
+        self.web.get("/")
+        self.assertEqual("ask", send("ask", "색은요?")["took"])
+
     def test_prepare_approve_start(self):
         put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d)  # noqa: E731
         good = SETUP["products"][0]
@@ -90,6 +113,7 @@ class Server(unittest.TestCase):
         self.assertEqual(200, do("approve", {"digest": do("script").json()["digest"]}).status_code)
         with self.web.websocket_connect("/ws") as ws:
             self.assertEqual("draft", ws.receive_json()["state"])
+            self.assertEqual("me", ws.receive_json()["t"])
             self.assertEqual("live", do("start").json()["state"])
             self.assertEqual("live", ws.receive_json()["state"])
             say = ws.receive_json()
