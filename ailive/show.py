@@ -584,7 +584,7 @@ class Show:
             for s in [s for s in given if isinstance(s, dict)][:3]:
                 text = " ".join(check.sentences(str(s.get("text") or ""))[:2])
                 if text and not self._bad(text) and await self._verified(text):
-                    says.append(Say("script", text, s.get("face"), s.get("motion"), p["id"]))
+                    says += [Say("script", x, s.get("face"), s.get("motion"), p["id"]) for x in ([text] if self._due()[1] else check.sentences(text))]  # 한 문장씩 말해야 질문에 빨리 답한다. 시간이 모자라면 묶는다
             self.brain.checked(role, bool(says))
         except BrainDown:
             pass

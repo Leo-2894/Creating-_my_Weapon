@@ -15,7 +15,7 @@
   "voice": {"threads": 4, "steps": 8, "timeout_s": 5, "retry_s": 60},
   "astra": {"model": "gpt-6.3-astra", "parallel": 3, "timeout_s": 420, "max_images": 60},
   "gap_ms": 350,
-  "ahead": 2,
+  "ahead": 3,
   "wait_urgent_s": 2,
   "group_s": 10,
   "chat_every_s": 5,
