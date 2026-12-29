@@ -1,8 +1,9 @@
 // 상품 사진을 3D로 바꾸는 칸. 같은 칸이 준비 화면, 등록 창, 방송 중 화면에 놓인다. 만드는 일은 서버가 하고, 줄이는 일은 브라우저가 한다.
 const SIDES = { front: '앞', back: '뒤', left: '왼쪽', right: '오른쪽' };
-const ASK = `상품 사진을 외부 서비스 fal로 보내 3D를 만듭니다. 여러 방향으로 만들면 Tripo에도 보냅니다.
+const ASK = `상품 사진을 외부 서비스 fal로 보내 3D를 만듭니다.
 사람 얼굴이나 개인정보가 보이는 사진은 넣지 마세요. 상품 이름과 정보는 보내지 않습니다.
-fal에 올린 파일은 1시간 뒤 지워집니다. 만드는 회사의 기록까지 지워지는지는 알 수 없습니다.
+fal에 올린 파일은 1시간 뒤 지워집니다.
+여러 방향으로 만들면 사진이 Tripo에도 가고, 거기서 언제 지워지는지는 알 수 없습니다.
 이 안내는 처음 한 번만 나옵니다. 보낼까요?`;
 const mb = (n) => `${(n / 1048576).toFixed(1)}MB`;
 
@@ -121,7 +122,7 @@ export function createMaker({ api, raw, el, act }) {
       }
       const no = about.key ? [] : [el('p', { className: 'info', textContent: '3D로 바꾸려면 fal의 열쇠가 필요합니다. fal.ai에서 키를 만들어 이 컴퓨터의 환경 변수 FAL_KEY에 넣고 서버를 다시 켜세요. 키를 이 화면이나 채팅에 적지 마세요. 없어도 다른 기능은 그대로 됩니다.' })];
       root.replaceChildren(title, ...no, ...pick, ...(made ? [stage] : []), ...(status.textContent ? [status] : []), bar, ...(about.key ? [used] : []),
-        ...(full && about.key ? [el('p', { className: 'wrong', textContent: `오늘의 한도 ${about.most}번에 닿았습니다. 전에 만든 사진은 그대로 쓸 수 있고, 새로 만들기는 내일 됩니다.` })] : []), ...(count > 1 ? [el('p', { className: 'info', textContent: `${count}방향으로 만듭니다.` })] : []));
+        ...(full && about.key ? [el('p', { className: 'wrong', textContent: `오늘의 한도 ${about.most}번에 닿았습니다. 전에 만든 사진은 그대로 쓸 수 있고, 새로 만들기는 내일 됩니다.` })] : []), ...(count > 1 ? [el('p', { className: 'info', textContent: `${count}방향으로 만듭니다. 사진이 Tripo에도 갑니다.` })] : []));
     }
     boxes.add(me);
     draw();
