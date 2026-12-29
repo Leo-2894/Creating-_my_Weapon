@@ -29,3 +29,6 @@ __pycache__/
 .env.*
 *.env
 !.env.example
+
+# AI 라이브 방송의 3D 패키지(npm ci로 받는다)
+/ailive/web/node_modules/

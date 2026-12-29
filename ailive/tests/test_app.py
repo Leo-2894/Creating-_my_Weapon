@@ -1,5 +1,7 @@
 """서버: 진행자 권한, 올리는 파일의 형식, 방송 준비부터 시작까지(LC-95, LC-96)."""
 import io
+import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +23,12 @@ def picture(kind, size=(40, 30)):
     out = io.BytesIO()
     Image.new("RGB", size, "orange").save(out, kind)
     return out.getvalue()
+
+
+def glb(doc=None, version=2, tail=b""):
+    text = json.dumps(doc or {"asset": {"version": "2.0"}, "meshes": [{"primitives": []}]}).encode()
+    text += b" " * (-len(text) % 4)
+    return struct.pack("<4sIII4s", b"glTF", version, 20 + len(text), len(text), b"JSON") + text + tail
 
 
 class Server(unittest.TestCase):
@@ -48,6 +56,18 @@ class Server(unittest.TestCase):
         self.assertEqual(413, send("photo", b"\x89PNG" + b"0" * (20 * files.MB)).status_code)
         self.assertEqual(3, len(list((Path(self.dir.name) / "media").iterdir())))
         self.assertEqual(404, self.web.get("/media/..%2Fhost-key").status_code)
+
+    def test_3d_files_are_checked_by_content(self):
+        send = lambda data: self.web.post("/api/host/files/model", headers=KEY, content=data)  # noqa: E731
+        r = send(glb())
+        self.assertEqual(200, r.status_code)
+        self.assertEqual("model/gltf-binary", self.web.get(r.json()["url"]).headers["content-type"])
+        base = {"asset": {"version": "2.0"}, "meshes": [{}]}
+        for bad in (b"", b"glTF", picture("PNG"), glb(version=1), glb(tail=b"more"), glb()[:-4], glb({"asset": {"version": "2.0"}}), glb({**base, "images": [{"uri": "https://example.com/a.png"}]}),
+                    glb({**base, "buffers": [{"uri": "../host-key"}]}), glb([1])):
+            self.assertEqual(415, send(bad).status_code, bad[:30])
+        self.assertEqual(413, send(b"glTF" + b"0" * (50 * files.MB)).status_code)
+        self.assertEqual(415, self.web.post("/api/host/files/photo", headers=KEY, content=glb()).status_code)
 
     def test_prepare_approve_start(self):
         put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d)  # noqa: E731

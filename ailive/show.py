@@ -53,7 +53,7 @@ class Show:
     # ---- 준비 ----
     def reset(self):
         self.state = "draft"  # draft → live ⇄ paused → ended
-        self.setup = {"card": None, "minutes": 5, "character": None, "products": []}
+        self.setup = {"card": None, "minutes": 5, "spin_people": self.cfg["spin"]["people"], "character": None, "products": []}
         self.script, self.approved = None, None
         self._clear()
 
@@ -68,6 +68,7 @@ class Show:
         self.chats_in_row, self.thanked_at, self.last_chat, self.nudged_at = 0, -1e9, 0.0, -1e9
         self.started = self.end_at = None
         self.plain_at = {}
+        self.spins, self.spun_at, self.spun = {}, -1e9, None  # 상품 → {누가: 언제}, 마지막으로 말한 때, 이어서 설명할 상품
         self.wake = asyncio.Event()
         self.skip = asyncio.Event()
 
@@ -191,6 +192,27 @@ class Show:
         self.jobs.append(job)
         job.task = self._spawn(self._answer(job))
 
+    def spin(self, who, pid):
+        """손님이 3D 상품을 돌려 봤다. who는 접속마다 다른 번호일 뿐 누구인지 모른다."""
+        rule, now, p = self.cfg["spin"], self.now(), self.product(pid)
+        if self.state != "live" or not p or not p["model"] or not p["stock"]:
+            return
+        seen = self.spins.setdefault(pid, {})
+        seen[who] = now
+        for w in [w for w, t in seen.items() if now - t > rule["within_s"]]:
+            del seen[w]
+        if len(seen) < self.setup["spin_people"] or now - self.spun_at < rule["every_s"]:
+            return
+        self.spun_at = now
+        job = Job("spin", now)
+        self.jobs.append(job)
+        job.task = self._spawn(self._line(job, Say("spin", self.lines.line("spin", item=p["name"], n=len(seen)), "surprised", "show", pid, "turn")))
+        self.spun = pid
+
+    async def _line(self, job, say):
+        job.say = await self._voice(say)
+        self.wake.set()
+
     def buy(self, who, pid, qty):
         """모의 구매. 남은 수량은 여기서만 줄인다."""
         p = self.product(pid)
@@ -300,7 +322,7 @@ class Show:
         p = self.product(got.get("product")) or shown
         if kind == "view":
             view = got.get("view") if got.get("view") in ("back", "turn") else "turn"
-            job.say = Say("answer", self.lines.line("back", item=p["name"]), "happy", "show", p["id"], view)
+            job.say = Say("answer", self.lines.line("back" if p["model"] else "noback", item=p["name"]), "happy" if p["model"] else "sad", "show", p["id"], view if p["model"] else "front")
         elif final in (None, "unknown"):
             if kind == "chat":
                 self._drop(job)  # 잡담은 답하지 않아도 된다
@@ -335,6 +357,9 @@ class Show:
         due = [t for t in topics if t["must"] and not any(x >= block for x in self.told.get(t["id"], []))]
         if due and (left < 45 * len(due) + 30 or not self.told):
             return due[0]
+        if self.spun and (about := [t for t in topics if t["product"] == self.spun]):  # 많이 돌려 본 상품을 이어서 설명한다
+            self.spun = None
+            return min(about, key=lambda t: self.told.get(t["id"], [0])[-1])
         fresh = [t for t in topics if t["id"] not in self.told]
         return fresh[0] if fresh else due[0] if due else min(topics, key=lambda t: self.told[t["id"]][-1])
 

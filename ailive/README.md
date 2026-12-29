@@ -18,6 +18,12 @@ python -m venv .venv
 .venv\Scripts\python -c "from huggingface_hub import snapshot_download; snapshot_download('Supertone/supertonic-3', revision='3cadd1ee6394adea1bd021217a0e650ede09a323', local_dir='models/ai-live/supertonic3', allow_patterns=['onnx/*','voice_styles/*'])"
 ```
 
+3D 상품을 쓰려면 Node.js로 공개 패키지(three.js, gltf-transform, meshoptimizer)를 받는다. 받지 않으면 사진으로만 방송한다.
+
+```powershell
+npm ci --prefix ailive\web --ignore-scripts
+```
+
 저장소 맨 위 폴더에서 켠다. 준비 화면이 브라우저에 열린다. 끌 때는 그 창에서 Ctrl+C를 누른다.
 
 ```powershell
@@ -37,7 +43,7 @@ python -m venv .venv
 | `script.py`, `persona.py`, `check.py` | 대본 만들기, 모델에 넘기는 글, 소리 내기 전 확인 |
 | `brain.py`, `voice.py` | AI와 금액, 목소리 |
 | `app.py`, `files.py` | 서버, 올린 파일 |
-| `web/core/` | 화면을 모르는 동작(시각 맞추기, 소리, 움직임, 그림 줄이기) |
+| `web/core/` | 화면을 모르는 동작(시각 맞추기, 소리, 움직임, 그림과 3D 줄이기, 3D 돌려 보기) |
 | `web/*.mjs` | 화면 |
 
 올린 그림, 준비 내용, 쓴 금액은 `private/ailive/`에만 두고 저장소에 올리지 않는다. 채팅과 닉네임은 메모리에만 두고 방송이 끝나면 지운다. `art/`의 그림은 이 저장소에서 직접 그린 것이다.
@@ -48,4 +54,8 @@ python -m venv .venv
 
 ```powershell
 .venv\Scripts\python -m unittest discover -s ailive/tests -t .
+```
+
+```powershell
+node --test ailive/tests/core.test.mjs
 ```

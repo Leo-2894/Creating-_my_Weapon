@@ -161,6 +161,42 @@ class Flow(unittest.TestCase):
         after = [r for r in show.timeline if r["at"] > sold + 1 and r["topic"] in p1]
         self.assertEqual([], after)
 
+    def test_many_people_spin_the_product(self):
+        async def go():
+            show, _ = await make(products=[{**MUG, "model": "/media/x.glb"}])
+            show.start()
+            await speaking(show)
+            for _ in range(9):
+                show.spin("한 사람", "p1")
+            for who in range(3):
+                show.spin(who, "p1")
+            await asyncio.sleep(25)
+            self.assertFalse([r for r in show.timeline if r["kind"] == "spin"])  # 아직 넷이다
+            show.spin(4, "p1")
+            await asyncio.sleep(30)
+            for who in range(9):
+                show.spin(who, "p1")  # 3분에 한 번만 말한다
+            await asyncio.sleep(60)
+            return show
+        show = run(go())
+        spins = [i for i, r in enumerate(show.timeline) if r["kind"] == "spin"]
+        self.assertEqual(1, len(spins))
+        self.assertIn("5명", show.timeline[spins[0]]["text"])
+        self.assertEqual("script", show.timeline[spins[0] + 1]["kind"])
+
+    def test_show_me_the_back(self):
+        async def go(model):
+            show, _ = await make(products=[{**MUG, "model": model}])
+            show.start()
+            await speaking(show)
+            show.chat("민트", "뒷면 보여 줘")
+            await asyncio.sleep(25)
+            return next(r for r in show.timeline if r["kind"] == "answer")
+        self.assertEqual("back", run(go("/media/x.glb"))["view"])
+        flat = run(go(None))
+        self.assertEqual("front", flat["view"])
+        self.assertIn("사진으로", flat["text"])
+
     def test_pause_cuts_and_resume_says_it_again(self):
         async def go():
             show, out = await make()

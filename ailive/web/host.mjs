@@ -80,6 +80,7 @@ function draw() {
     el('h3', { textContent: '답하지 못한 질문' }), el('ul', {}, ...show.summary.unanswered.map((q) => el('li', { textContent: q })))] : []));
   $('card').replaceChildren(...show.cards.map((c) => el('option', { value: c.id, textContent: `${c.name} (${c.field})`, selected: c.id === form.card })));
   $('minutes').value = form.minutes;
+  $('spin').value = form.spin_people;
   drawCharacter();
   drawGoods();
   drawScript();
@@ -92,6 +93,8 @@ function field(label, value, set, props = {}) {
   return el('label', {}, label, input);
 }
 function drawGoods() {
+  previews.forEach((v) => v.dispose());
+  previews = [];
   $('goods').replaceChildren(...form.products.map((p, i) => {
     const photos = el('div', { className: 'photos' }, ...p.photos.map((u, n) => {
       const drop = el('button', { textContent: '빼기', type: 'button' });
@@ -107,12 +110,36 @@ function drawGoods() {
     const box = el('div', { className: 'good' },
       el('div', { className: 'nums' }, field('상품 이름', p.name, (v) => { p.name = v; }, { maxLength: 40 }), field('가격(원)', p.price || '', (v) => { p.price = v; }, { type: 'number', min: 1 }), field('수량', p.stock, (v) => { p.stock = v; }, { type: 'number', min: 1 })),
       field('상품 정보(소재, 크기, 쓰는 법처럼 사실만 적으세요)', p.info, (v) => { p.info = v; }, { rows: 5, maxLength: 4000 }),
-      el('label', {}, '사진 1~5장(20MB까지)', file), photos);
+      el('label', {}, '사진 1~5장(20MB까지)', file), photos, solid(p));
     if (p.blanks.length) box.append(el('div', {}, el('b', { textContent: '정보에 없는 것: 알면 채우고, 모르면 비워 두세요. 비워 두면 AI가 모른다고 답합니다.' }), el('div', { className: 'blanks' }, ...p.blanks.map((b) => field(b.label, b.value, (v) => { b.value = v; }, { maxLength: 200 })))));
     if (form.products.length > 1) { const drop = el('button', { textContent: '이 상품 빼기', type: 'button' }); drop.onclick = () => { form.products.splice(i, 1); changed(); drawGoods(); }; box.append(drop); }
     return box;
   }));
   $('addGoods').hidden = form.products.length >= 5;
+}
+// 3D 파일 칸. 줄인 것을 바로 돌려 볼 수 있게 보인다.
+let previews = [];
+function solid(p) {
+  const file = el('input', { type: 'file', accept: '.glb,model/gltf-binary' });
+  const info = el('p', { className: 'info', textContent: notes.get(p.model) ?? '' });
+  info.setAttribute('role', 'status');
+  const box = el('div', {}, el('label', {}, '3D 파일(GLB 1개, 50MB까지, 없어도 됩니다)', file), info);
+  file.onchange = act(async () => {
+    if (!file.files[0]) return;
+    const url = await put(file.files[0], 'model', (x) => { info.textContent = x; }).finally(() => { info.textContent = ''; });
+    if (url) p.model = url;
+    changed();
+    drawGoods();
+  });
+  if (p.model) {
+    const view = el('div', { className: 'solid' });
+    const drop = el('button', { textContent: '3D 빼기', type: 'button' });
+    drop.onclick = () => { p.model = null; changed(); drawGoods(); };
+    box.append(view, drop);
+    const url = p.model;
+    import('./core/turntable.mjs').then((m) => m.createTurntable(view, url)).then((v) => { if (view.isConnected) previews.push(v); else v.dispose(); }).catch(() => { view.textContent = '이 브라우저에서는 3D를 미리 볼 수 없습니다.'; });
+  }
+  return box;
 }
 function drawScript() {
   const names = Object.fromEntries(show.setup.products.map((p) => [p.id, p.name]));
@@ -135,14 +162,16 @@ function changed() { show.approved = false; $('start').disabled = true; $('ready
 
 // ---- 하는 일 ----
 const notes = new Map(); // 올린 그림의 주소 → 전후 크기
-async function put(file, kind) {
-  if (file.size > 20 * 1048576) throw new Error(`${file.name}: 20MB보다 큰 파일은 넣을 수 없습니다.`);
+async function put(file, kind, tell) {
+  const most = kind === 'model' ? 50 : 20;
+  if (file.size > most * 1048576) throw new Error(`${file.name}: ${most}MB보다 큰 파일은 넣을 수 없습니다.`);
   let blob = file;
   let note;
   try {
-    const made = await shrinkImage(file, kind);
+    const made = kind === 'model' ? await (await import('./core/model.mjs')).shrinkModel(file, tell) : await shrinkImage(file, kind);
     blob = made.blob;
-    note = `${made.from.width}×${made.from.height} ${size(made.from.bytes)} → ${made.to.width}×${made.to.height} ${size(made.to.bytes)} (${(made.ms / 1000).toFixed(1)}초)`;
+    if (kind === 'model') note = `${size(made.from.bytes)}, 면 ${made.from.tris.toLocaleString('ko-KR')}개 → ${size(made.to.bytes)}, 면 ${made.to.tris.toLocaleString('ko-KR')}개 (${(made.ms / 1000).toFixed(1)}초)${made.why ? `\n${made.why}` : ''}`;
+    else note = `${made.from.width}×${made.from.height} ${size(made.from.bytes)} → ${made.to.width}×${made.to.height} ${size(made.to.bytes)} (${(made.ms / 1000).toFixed(1)}초)`;
   } catch (e) {
     if (!confirm(`${file.name}: 줄이지 못했습니다. ${e.message}\n원본 그대로 넣을까요?`)) return null;
     note = `원본 ${size(file.size)}`;
@@ -177,6 +206,7 @@ $('mouthOff').onclick = () => { form.character.mouth = null; changed(); drawChar
 function tryMouth() { trying = { at: performance.now(), ms: 3000, motion: 'greet', face: 'happy', mouth: '0473625140'.repeat(6) }; }
 $('mouthTry').onclick = tryMouth;
 $('minutes').oninput = () => { form.minutes = Number($('minutes').value); };
+$('spin').oninput = () => { form.spin_people = Number($('spin').value); };
 $('addGoods').onclick = () => { form.products.push(EMPTY()); changed(); drawGoods(); };
 $('write').onclick = act(async () => {
   if (lines && !confirm('지금 대본을 지우고 새로 만들까요?')) return;

@@ -1,8 +1,10 @@
 """진행자가 올린 파일. 확장자가 아니라 내용으로 형식을 확인하고, 방송을 지우면 함께 지운다(LC-95)."""
 import io
+import json
 import os
 import re
 import shutil
+import struct
 import uuid
 from pathlib import Path
 
@@ -34,6 +36,21 @@ def image_kind(data):
     return *TYPES[kind], size
 
 
+def check_glb(data):
+    """GLB 2.0의 머리와 목록을 읽는다. 파일 밖의 자료를 부르는 것은 받지 않는다."""
+    try:
+        magic, version, total, size, name = struct.unpack_from("<4sIII4s", data)
+        doc = json.loads(data[20:20 + size])
+        ok = magic == b"glTF" and version == 2 and total == len(data) and name == b"JSON" and 20 + size <= total and doc["asset"]["version"].startswith("2") and doc["meshes"]
+        outside = [x["uri"] for x in (*doc.get("buffers", []), *doc.get("images", [])) if not str(x.get("uri", "data:")).startswith("data:")]
+    except Exception as e:  # noqa: BLE001 - 망가진 파일은 여러 오류를 낸다
+        raise Refused("GLB 파일이 아니거나 망가졌습니다.") from e
+    if not ok:
+        raise Refused("GLB 파일이 아니거나 망가졌습니다.")
+    if outside:
+        raise Refused("다른 파일을 부르는 GLB는 넣을 수 없습니다. 자료를 모두 담아 내보내 주세요.")
+
+
 def save(kind, data, folder=None):
     """(이름, 정보). 받을 수 없으면 Refused."""
     if kind not in LIMITS:
@@ -41,13 +58,16 @@ def save(kind, data, folder=None):
     if len(data) > LIMITS[kind]:
         raise Refused(f"{LIMITS[kind] // MB}MB보다 큰 파일은 넣을 수 없습니다.")
     if kind == "model":
-        raise Refused("3D 파일은 아직 받지 않습니다.")
-    ext, _, size = image_kind(data)
+        check_glb(data)
+        ext, about = "glb", {}
+    else:
+        ext, _, size = image_kind(data)
+        about = {"width": size[0], "height": size[1]}
     folder = folder or DATA / "media"
     folder.mkdir(parents=True, exist_ok=True)
     name = f"{uuid.uuid4().hex}.{ext}"
     (folder / name).write_bytes(data)
-    return name, {"bytes": len(data), "width": size[0], "height": size[1]}
+    return name, {"bytes": len(data), **about}
 
 
 def find(name, folder=None):

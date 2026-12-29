@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "description": "AI 라이브 방송의 3D 보기와 줄이기에 쓰는 공개 패키지. npm ci --ignore-scripts로 받는다",
+  "dependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "meshoptimizer": "1.3.0",
+    "three": "0.188.0"
+  }
+}

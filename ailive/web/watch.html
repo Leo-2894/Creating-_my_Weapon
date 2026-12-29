@@ -10,7 +10,7 @@
 <header><span class="badge">AI가 진행하는 방송</span><h1 id="title">방송 준비 중</h1><span id="status" role="status"></span><button id="mute" hidden>소리 끄기</button></header>
 <main>
   <section class="stage" aria-label="방송 화면">
-    <div class="goods"><div id="view"><img id="photo" alt=""></div><div id="thumbs"></div></div>
+    <div class="goods"><div id="view"><img id="photo" alt=""><div id="table" hidden></div></div><div id="thumbs"></div></div>
     <div class="character" id="character"></div>
     <p id="caption" aria-live="polite"></p>
     <div id="cover"><p id="coverText">방송을 준비하고 있어요.</p><button class="main" id="enter">소리 켜고 들어가기</button></div>
@@ -30,6 +30,7 @@
   </aside>
 </main>
 <section id="end" hidden><h2>방송이 끝났어요</h2><h3>판 것(모의)</h3><ul id="sold"></ul><h3>답하지 못한 질문</h3><ul id="unanswered"></ul></section>
+<script type="importmap">{"imports": {"three": "/web/node_modules/three/build/three.module.js", "three/addons/": "/web/node_modules/three/examples/jsm/", "meshoptimizer/decoder": "/web/node_modules/meshoptimizer/meshopt_decoder.mjs", "meshoptimizer/encoder": "/web/node_modules/meshoptimizer/meshopt_encoder.js", "meshoptimizer/simplifier": "/web/node_modules/meshoptimizer/meshopt_simplifier.js", "@gltf-transform/core": "/web/node_modules/@gltf-transform/core/dist/index.js", "@gltf-transform/extensions": "/web/node_modules/@gltf-transform/extensions/dist/index.js", "@gltf-transform/functions": "/web/node_modules/@gltf-transform/functions/dist/index.js", "property-graph": "/web/node_modules/property-graph/dist/index.mjs", "ktx-parse": "/web/node_modules/ktx-parse/dist/ktx-parse.modern.js", "ndarray": "/web/core/no-pixels.mjs", "ndarray-lanczos": "/web/core/no-pixels.mjs", "ndarray-pixels": "/web/core/no-pixels.mjs"}}</script>
 <script type="module" src="/web/watch.mjs"></script>
 </body>
 </html>

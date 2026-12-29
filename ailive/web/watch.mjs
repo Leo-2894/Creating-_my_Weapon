@@ -11,7 +11,8 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 let show = null; // 서버가 보낸 방송의 모습
 let say = null; // 지금 한마디
 let picked = null; // 손님이 고른 상품. 없으면 진행자가 말하는 상품
-let shot = 0; // 보고 있는 사진
+let shot = null; // 보고 있는 사진. -1이면 3D
+let table = null; // 3D 자리 { url, view }. 만들지 못하면 view가 null
 let muted = false;
 const started = (window.__started = []); // 소리를 내기 시작한 서버 시각. 화면끼리 견줄 때 본다
 
@@ -29,8 +30,9 @@ function hear(m) {
     m.chats.forEach(addChat);
     if (say && !muted) player.play(say); else player.stop();
   } else if (m.t === 'say') {
-    if (say?.product !== m.product) shot = 0;
+    if (say?.product !== m.product) shot = null;
     say = m;
+    setTimeout(() => { if (say === m && table?.url === product()?.model) table?.view?.show(m.view); }, Math.max(0, m.at - link.now()));
     if (!muted) player.play(m);
     if (['answer', 'chat', 'thanks'].includes(m.kind)) addLine(show.card, m.text, 'ai');
     drawGoods();
@@ -90,25 +92,47 @@ function drawGoods() {
   $('price').textContent = won(p.price);
   $('stock').textContent = p.stock ? `남은 수량 ${p.stock}개` : '다 팔렸어요';
   $('buy').disabled = !live || !p.stock;
-  const src = p.photos[shot] ?? p.photos[0];
+  const flat = !p.model || (table?.url === p.model && table.view === null); // 3D가 없거나 이 기기에서 안 된다
+  if (flat && shot === -1) shot = null;
+  shot ??= flat ? 0 : -1;
+  drawTable(shot === -1 ? p : null);
+  const src = shot === -1 ? null : p.photos[shot] ?? p.photos[0];
   $('photo').hidden = !src;
   if (src && !$('photo').src.endsWith(src)) $('photo').src = src;
   $('photo').alt = `${p.name} 사진`;
   $('photo').classList.toggle('show', live && say?.motion === 'show');
-  $('thumbs').replaceChildren(...(p.photos.length > 1 ? p.photos.map((u, i) => {
-    const b = el('button');
+  $('thumbs').replaceChildren(...(p.photos.length + !flat > 1 ? [...(flat ? [] : [null]), ...p.photos].map((u, n) => {
+    const i = flat ? n : n - 1;
+    const b = el('button', u ? undefined : '3D');
     b.setAttribute('aria-pressed', i === shot);
-    b.setAttribute('aria-label', `사진 ${i + 1}`);
-    b.append(Object.assign(new Image(), { src: u, alt: '' }));
+    if (u) { b.setAttribute('aria-label', `사진 ${i + 1}`); b.append(Object.assign(new Image(), { src: u, alt: '' })); }
     b.onclick = () => { shot = i; drawGoods(); };
     return b;
   }) : []));
   $('tabs').replaceChildren(...(show.products.length > 1 ? show.products.map((x) => {
     const b = el('button', x.name);
     b.setAttribute('aria-pressed', x === p);
-    b.onclick = () => { picked = picked === x.id ? null : x.id; shot = 0; drawGoods(); };
+    b.onclick = () => { picked = picked === x.id ? null : x.id; shot = null; drawGoods(); };
     return b;
   }) : []));
+}
+
+// 3D 상품을 보인다. 이 기기에서 안 되면 사진으로 돌아간다.
+async function drawTable(p) {
+  $('table').hidden = !p;
+  if (!p || table?.url === p.model) return;
+  table?.view?.dispose();
+  const mine = (table = { url: p.model, view: undefined });
+  try {
+    const { createTurntable } = await import('./core/turntable.mjs');
+    if (table !== mine) return;
+    const view = await createTurntable($('table'), p.model, { onSpin: () => link.send({ t: 'spin', product: p.id }) });
+    if (table !== mine) view.dispose(); else { mine.view = view; window.__table = view; }
+  } catch {
+    if (table !== mine) return;
+    mine.view = null;
+    drawGoods();
+  }
 }
 
 $('enter').onclick = async () => {

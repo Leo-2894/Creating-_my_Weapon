@@ -1,9 +1,12 @@
 """방송 서버: 준비 화면(/host), 시청 화면(/), 진행자 명령, 함께 보는 소식(/ws)."""
 # ruff: noqa: B008 - FastAPI가 정한 모양이다
 import asyncio
+import base64
+import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,8 +24,11 @@ from .voice import Voice
 log = logging.getLogger("ailive")
 HERE = Path(__file__).parent
 CONFIG = json.loads((HERE / "config.json").read_text("utf-8"))
+# 화면에 적은 패키지 주소표만 허락한다. 그 밖의 인라인 스크립트는 돌지 않는다
+MAPS = {re.search(r'<script type="importmap">(.*?)</script>', (HERE / f"web/{n}.html").read_text("utf-8"), re.S)[1] for n in ("watch", "host")}
+HASHES = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(m.encode()).digest()).decode()}'" for m in MAPS)
 SAFE = {"Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; "
-                                   "script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
+                                   f"script-src 'self' 'wasm-unsafe-eval' {HASHES}; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"}
 
 
@@ -99,7 +105,7 @@ def read_setup(d, cards, old):
             mouth = {k: min(1.0, max(0.0, float(mouth[k]))) for k in ("x", "y", "size")}
         except (KeyError, TypeError, ValueError) as e:
             raise HTTPException(422, "입 위치가 올바르지 않습니다.") from e
-    return {"card": cards[d["card"]], "minutes": whole(d.get("minutes"), 5, 40, "방송 길이"), "products": products,
+    return {"card": cards[d["card"]], "minutes": whole(d.get("minutes"), 5, 40, "방송 길이"), "spin_people": whole(d.get("spin_people", CONFIG["spin"]["people"]), 1, 100, "돌려 보기 인원"), "products": products,
             "character": {"image": own_file(c.get("image"), "캐릭터 그림") or cards[d["card"]]["image"], "mouth": mouth}}
 
 
@@ -311,6 +317,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                     line.put_nowait(json.dumps({"t": "pong", "c": m.get("c"), "s": show.stamp()}))
                 elif kind == "host" and secrets.compare_digest(str(m.get("key")).encode(), key.encode()):
                     hub.lines[sock] = (line, "host")
+                elif kind == "spin":
+                    show.spin(id(sock), m.get("product"))
                 elif kind in ("chat", "buy") and now - talked < 0.7:
                     line.put_nowait(json.dumps({"t": "no", "why": "조금만 천천히 보내 주세요."}, ensure_ascii=False))
                 elif kind == "chat":
