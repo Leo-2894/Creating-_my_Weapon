@@ -291,6 +291,14 @@ class Studio(unittest.TestCase):
         self.assertIn("own-greet", show.system)
         self.assertIn("own-greet", show.moves.all)
 
+    def test_another_3d_is_not_the_file_brought_before(self):
+        """가 파일로 만든 캐릭터에 나 파일을 더하면, 가 파일을 다시 넣었을 때 나의 3D를 '만들어 둔 것'으로 내놓지 않는다."""
+        key, _ = self.saved()
+        has = lambda got: "a" * 64 in json.dumps(got["saved"])  # noqa: E731
+        self.assertTrue(has(self.ask("PUT", f"avatars/{key}/body?source={'a' * 64}", content=glb())))
+        self.assertFalse(has(self.ask("PUT", f"avatars/{key}/body", content=glb())))
+        self.ask("PUT", f"avatars/{key}/body?source=../x", 422, content=glb())
+
     def test_others_wait_when_the_first_pose_fails(self):
         url = self.ask("POST", "files/character", content=png(Image.new("RGB", (400, 800), "white")))["url"]
         key = self.ask("POST", "avatars", json={"image": url})["key"]

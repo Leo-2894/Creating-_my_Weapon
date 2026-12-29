@@ -20,6 +20,7 @@ dialog { border: 0; border-radius: 16px; padding: 18px; width: min(760px, 94vw);
 .blanks { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; background: #fff9db; border-radius: 12px; padding: 12px; }
 .topic { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 8px; display: grid; gap: 6px; } .topic .bar input[type=text] { flex: 1; font-weight: 700; }
 .topic .bar label { display: flex; align-items: center; } input[type=checkbox] { width: 20px; height: 20px; } input[type=range] { padding: 0; }
+#draft.writing [inert] > * { opacity: .45; } #draft.writing .panel[inert]::before { content: "대본을 쓰는 동안 잠가 둡니다. 다 쓰면 다시 고칠 수 있어요."; position: sticky; top: 72px; z-index: 1; background: #fff3bf; border-radius: 12px; padding: 12px; font-weight: 700; }
 #alert { background: #ffe3e3; color: var(--bad); padding: 12px 20px; white-space: pre-line; position: sticky; top: 64px; z-index: 2; } #ready { color: var(--good); font-weight: 700; } #now { font-size: 18px; line-height: 1.5; }
 @media (max-width: 720px) { .two, .nums { grid-template-columns: 1fr; } }
 .two > .character { align-content: stretch; } /* 3D가 칸을 채운다 */

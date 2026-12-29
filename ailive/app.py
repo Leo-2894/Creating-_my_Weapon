@@ -300,13 +300,16 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     async def get_avatars(show=Depends(host)):
         return await avatars_now(show)
 
+    def print_of(source):
+        if source is not None and not re.fullmatch(r"[0-9a-f]{64}", str(source)):
+            raise HTTPException(422, "파일의 지문이 올바르지 않습니다.")
+        return source
+
     @app.post("/api/host/avatars")
     async def open_avatar(request: Request, show=Depends(host)):
         """캐릭터 그림을 저장해 자세나 3D를 붙일 수 있게 한다."""
         d = await request.json()
-        path, source = file_of(d.get("image")), d.get("source")
-        if source is not None and not re.fullmatch(r"[0-9a-f]{64}", str(source)):
-            raise HTTPException(422, "파일의 지문이 올바르지 않습니다.")
+        path, source = file_of(d.get("image")), print_of(d.get("source"))
         if not path:
             raise HTTPException(422, "캐릭터 그림을 먼저 고르세요.")
         try:
@@ -395,12 +398,12 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         return bytes(data)
 
     @app.put("/api/host/avatars/{key}/body")
-    async def put_body(key: str, request: Request, show=Depends(host)):
+    async def put_body(key: str, request: Request, source: str | None = None, show=Depends(host)):
         """줄인 3D 진행자. 빈 내용이면 뺀다."""
         draft_only(show)
         a, data = saved_avatar(key), await body_of(request, files.LIMITS["model"], "3D 파일")
         try:
-            a.put_body(key, data or None)
+            a.put_body(key, data or None, print_of(source))
         except files.Refused as e:
             raise HTTPException(415, str(e)) from e
         show.tell_state()

@@ -169,7 +169,7 @@ class Avatars:
         new.replace(folder / "info.json")
 
     def open(self, data, source=None):
-        """캐릭터 그림(파일 내용)의 지문. 처음 보는 그림이면 폴더를 만든다. source: 줄이기 전 파일의 지문"""
+        """캐릭터 그림(파일 내용)의 지문. 처음 보는 그림이면 폴더를 만든다. source: 줄이기 전 그림의 지문"""
         key = hashlib.sha256(data).hexdigest()[:16]
         if not (self._path(key) / "base.webp").exists():
             with Image.open(io.BytesIO(data)) as im:
@@ -230,13 +230,13 @@ class Avatars:
             info["poses"][name]["mouth"] = mouth
         self._keep(key, info)
 
-    def put_body(self, key, data):
-        """줄인 3D 파일. None이면 뺀다."""
+    def put_body(self, key, data, source=None):
+        """줄인 3D 파일. None이면 뺀다. source: 이 3D로 캐릭터를 만들었으면 줄이기 전 파일의 지문"""
         info = self.info(key)
         old, info["body"] = info["body"], None
         if data is not None:
             files.check_glb(data)
-            info["body"] = {"file": f"body-{uuid.uuid4().hex[:8]}.glb", "face": None}
+            info["body"] = {"file": f"body-{uuid.uuid4().hex[:8]}.glb", "face": None, "source": source}
             (self._path(key) / info["body"]["file"]).write_bytes(data)
         self._keep(key, info)
         if old:

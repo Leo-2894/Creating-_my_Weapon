@@ -31,6 +31,18 @@ async function api(method, path, body) {
 // 누른 일을 하고, 잘못되면 까닭을 보여 준다.
 const act = (fn) => async (e) => { alertUser(); try { await fn(e); } catch (err) { alertUser(err.message); if (err.status === 403) login(); } };
 
+// 올리는 중이면 저장하지 않고, 저장하고 대본을 쓰는 동안은 준비 칸을 잠근다. 둘이 겹치면 진행자가 넣은 것이 말없이 사라진다.
+let uploading = 0;
+async function hold(fn) { uploading += 1; try { return await fn(); } finally { uploading -= 1; } }
+function settled() { if (uploading) throw new Error('파일을 올리는 중입니다. 다 올린 뒤에 다시 눌러 주세요.'); }
+async function locked(fn, writing = false) {
+  settled();
+  const [was, all] = [document.activeElement, [$('write'), $('script'), ...[...$('draft').children].filter((x) => !x.contains($('write')))]];
+  const lock = (on) => { $('draft').classList.toggle('writing', on && writing); all.forEach((x) => { x.inert = on; }); };
+  lock(true);
+  try { return await fn(); } finally { lock(false); was?.focus({ preventScroll: true }); }
+}
+
 function login() { $('login').hidden = false; $('app').hidden = true; }
 $('loginForm').onsubmit = (e) => { e.preventDefault(); key = $('key').value.trim(); load(); };
 
@@ -117,10 +129,7 @@ const SEND = '캐릭터 그림을 OpenAI로 보냅니다. ChatGPT 요금제의 �
 const agree = () => (agreed ||= confirm(`${SEND}\n보낼까요?`));
 $('findVoice').onclick = act(async () => {
   if (!agree()) return;
-  const [id, name] = [await keepCharacter(), form.character.voice];
-  if (name) await api('PUT', `avatars/${id}/voice`, { name }); // 고르지 못하면 직접 고른 목소리가 남는다
-  form.character.voice = null;
-  await make(id, ['voice']);
+  await make(await keepCharacter(), ['voice']); // 고르지 못하면 직접 고른 목소리가 남는다
 });
 $('voice').onchange = act(async () => {
   const a = mine();
@@ -185,15 +194,20 @@ async function make(id, what) { studio = await api('POST', `avatars/${id}/poses`
 // 이 캐릭터에 아직 없는 것
 function lacking(a) { return [...(form.character.kind === '3d' ? [] : Object.keys(studio.names).filter((n) => !a?.poses[n])), ...(a?.motions.length ? [] : ['motions']), ...(a?.voice ? [] : ['voice'])]; }
 async function changePose(a, name, change) { studio = await api('PUT', `avatars/${a.key}/poses/${name}`, change); drawCharacter(); }
-// 고른 그림을 저장한 캐릭터로 바꾼다. 이미 저장한 것이면 그대로 쓴다.
-async function keepCharacter() {
+// 고른 그림을 저장한 캐릭터로 바꾼다. 이미 저장한 것이면 그대로 쓴다. 직접 고른 목소리도 함께 저장한다.
+const keepCharacter = () => hold(async () => {
   if (!mine()) {
     form.character.image = (await api('POST', 'avatars', { image: form.character.image })).image;
     studio = await api('GET', 'avatars');
     changed();
   }
-  return mine().key;
-}
+  const [{ key: id }, name] = [mine(), form.character.voice];
+  if (name) {
+    studio = await api('PUT', `avatars/${id}/voice`, { name });
+    form.character.voice = null;
+  }
+  return id;
+});
 
 function field(label, value, set, props = {}) {
   const input = el(props.rows ? 'textarea' : 'input', { value, ...props });
@@ -209,7 +223,7 @@ function goodForm(p, redraw, views) {
   }));
   const file = el('input', { type: 'file', multiple: true, accept: 'image/png,image/webp,image/jpeg' });
   file.onchange = act(async () => {
-    for (const f of [...file.files].slice(0, 5 - p.photos.length)) { const u = await put(f, 'photo'); if (u) p.photos.push(u); }
+    for (const f of [...file.files].slice(0, 5 - p.photos.length)) { const u = await hold(() => put(f, 'photo')); if (u) p.photos.push(u); }
     redraw();
   });
   return el('div', { className: 'good' },
@@ -261,12 +275,18 @@ $('newGood').onclick = () => edit();
 $('cancelGood').onclick = () => $('editor').close();
 $('editor').onclose = () => { clear(views.edit); $('editing').replaceChildren(); alertUser(); };
 $('keepGood').onclick = act(async () => {
+  settled();
   const { id, good } = editing;
+  const old = catalog.find((g) => g.id === id);
   const got = await api(id ? 'PUT' : 'POST', id ? `goods/${id}` : 'goods', good);
   catalog = got.goods;
   const [now, at] = [catalog.find((g) => g.id === got.saved), form.products.findIndex((p) => p.from === got.saved)];
   $('editor').close();
-  if (at >= 0) { Object.assign(form.products[at], copyOf(now)); changed(); } // 이번 방송에 넣어 둔 상품이면 함께 고친다
+  if (at >= 0) { // 이번 방송에 넣어 둔 상품이면 함께 고친다. 이번 방송에서만 고친 칸은 그대로 둔다
+    const p = form.products[at];
+    for (const k of Object.keys(good)) if (JSON.stringify(p[k]) === JSON.stringify(old[k])) p[k] = structuredClone(now[k]);
+    changed();
+  }
   drawGoods();
 });
 // 3D 파일 칸. 줄인 것을 바로 돌려 볼 수 있게 보인다.
@@ -277,7 +297,7 @@ function solid(p, redraw, views) {
   const box = el('div', {}, el('label', {}, '3D 파일(GLB 1개, 50MB까지, 없어도 됩니다)', file), info);
   file.onchange = act(async () => {
     if (!file.files[0]) return;
-    const url = await put(file.files[0], 'model', (x) => { info.textContent = x; }).finally(() => { info.textContent = ''; });
+    const url = await hold(() => put(file.files[0], 'model', (x) => { info.textContent = x; })).finally(() => { info.textContent = ''; });
     if (url) p.model = url;
     redraw();
   });
@@ -350,22 +370,23 @@ async function bring(f) {
   const body = isBody(f);
   if (f.size > (body ? 50 : 20) * 1048576) throw new Error(`${body ? 50 : 20}MB보다 큰 파일은 넣을 수 없습니다.`);
   const source = crypto.subtle ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('') : null;
-  studio = await api('GET', 'avatars');
   let note = '전에 넣은 파일입니다. 만들어 둔 것을 씁니다.';
-  let image = studio.saved.find((a) => a.source && a.source === source && (!body || a.body))?.image;
+  uploading += 1;
   try {
+    studio = await api('GET', 'avatars');
+    let image = studio.saved.find((a) => source && (body ? a.body?.source : a.source) === source)?.image;
     if (!image) {
       const made = body && await (await import('./core/model.mjs')).shrinkBody(f, tell);
       const url = await put(body ? new File([await fullPhoto(made.blob)], '정면.png') : f, 'character');
       if (!url) { tell(''); return; }
-      const got = await api('POST', 'avatars', { image: url, source });
+      const got = await api('POST', 'avatars', { image: url, source: body ? null : source });
       image = got.image;
-      if (body) await api('PUT', `avatars/${got.key}/body`, made.blob);
+      if (body) await api('PUT', `avatars/${got.key}/body${source ? `?source=${source}` : ''}`, made.blob);
       note = body ? shrunk(made) : notes.get(url) ?? note;
     }
-  } catch (e) { tell(''); throw e; }
-  studio = await api('GET', 'avatars');
-  form.character = { image, mouth: null, kind: body ? '3d' : '2d' };
+    studio = await api('GET', 'avatars');
+    form.character = { image, mouth: null, kind: body ? '3d' : '2d' };
+  } catch (e) { tell(''); throw e; } finally { uploading -= 1; }
   agreed = false;
   changed();
   drawCharacter();
@@ -451,8 +472,11 @@ $('bodyFile').onchange = act(async () => {
   try {
     if (f.size > 50 * 1048576) throw new Error('50MB보다 큰 파일은 넣을 수 없습니다.');
     const id = await keepCharacter();
-    const made = await (await import('./core/model.mjs')).shrinkBody(f, tell);
-    studio = await api('PUT', `avatars/${id}/body`, made.blob);
+    const made = await hold(async () => {
+      const m = await (await import('./core/model.mjs')).shrinkBody(f, tell);
+      studio = await api('PUT', `avatars/${id}/body`, m.blob);
+      return m;
+    });
     const said = shrunk(made);
     if (mine()?.key !== id) { drawCharacter(); tell(`${said}\n그사이 다른 캐릭터를 골랐습니다. 저장한 캐릭터에서 다시 고르세요.`); return; }
     form.character.kind = '3d';
@@ -481,27 +505,29 @@ $('wishForm').onsubmit = act(async (e) => {
 $('minutes').oninput = () => { form.minutes = Number($('minutes').value); };
 $('spin').oninput = () => { form.spin_people = Number($('spin').value); };
 $('write').onclick = act(async () => {
+  settled();
   if (lines && !confirm('지금 대본을 지우고 새로 만들까요?')) return;
-  $('write').disabled = true;
-  $('writing').textContent = 'AI가 상품 정보를 읽고 대본을 쓰고 있어요. 30초쯤 걸려요.';
+  $('writing').textContent = 'AI가 상품 정보를 읽고 대본을 쓰고 있어요. 30초쯤 걸려요. 그동안 준비 칸은 잠가 둡니다.';
   try {
-    lines = null;
-    await saveSetup();
-    const data = await api('POST', 'script');
-    take(data);
-    $('writing').textContent = data.by_ai ? '다 썼어요. 위의 노란 빈칸과 아래 대본을 확인하세요.' : 'AI를 부르지 못해 상품 정보를 그대로 읽는 대본을 만들었어요.';
-  } catch (e) { $('writing').textContent = ''; throw e; } finally { $('write').disabled = false; }
+    await locked(async () => {
+      lines = null;
+      await saveSetup();
+      const data = await api('POST', 'script');
+      take(data);
+      $('writing').textContent = data.by_ai ? '다 썼어요. 위의 노란 빈칸과 아래 대본을 확인하세요.' : 'AI를 부르지 못해 상품 정보를 그대로 읽는 대본을 만들었어요.';
+    }, true);
+  } catch (e) { $('writing').textContent = ''; throw e; }
 });
-$('approve').onclick = act(async () => {
+$('approve').onclick = act(() => locked(async () => {
   if (!lines) throw new Error('대본을 먼저 만들어 주세요.');
   const added = await saveSetup();
   const data = await api('PUT', 'script', lines);
   if (data.errors.length) { alertUser(`고쳐야 승인할 수 있습니다.\n${data.errors.join('\n')}`); return; }
   if (added) { take(data); alertUser('더한 상품의 이야기를 대본 끝에 붙이고, 정보에 없는 것을 노란 빈칸으로 남겼습니다. 읽고 다시 승인하세요.'); return; }
   take(await api('POST', 'approve', { digest: data.digest }));
-});
+}));
 for (const [id, order, ask] of [['start', 'start'], ['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {
-  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; if (order === 'start') await saveSetup(); take(await api('POST', order)); });
+  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; const go = async () => { if (order === 'start') await saveSetup(); take(await api('POST', order)); }; await (order === 'start' ? locked(go) : go()); });
 }
 
 (function frame() { const now = performance.now(); preview.draw(trying, now); requestAnimationFrame(frame); })();
