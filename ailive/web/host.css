@@ -17,6 +17,8 @@ dialog { border: 0; border-radius: 16px; padding: 18px; width: min(760px, 94vw);
 .nums { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 10px; } .photos { display: flex; gap: 8px; flex-wrap: wrap; }
 .photos figure { margin: 0; width: 110px; font-size: 12px; color: var(--soft); } .photos img { width: 110px; height: 90px; object-fit: contain; background: var(--paper); border-radius: 8px; }
 .solid { height: 220px; max-width: 320px; background: var(--paper); border-radius: 10px; }
+.maker { display: grid; gap: 8px; border: 1px dashed var(--line); border-radius: 12px; padding: 12px; } .maker .photos select { padding: 4px; font-size: 14px; } .maker .bar button { min-height: 40px; } .maker progress { width: 100%; }
+#airGoods { display: grid; gap: 12px; } #airGoods .good { margin: 0; }
 .blanks { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; background: #fff9db; border-radius: 12px; padding: 12px; }
 .topic { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 8px; display: grid; gap: 6px; } .topic .bar input[type=text] { flex: 1; font-weight: 700; }
 .topic .bar label { display: flex; align-items: center; } input[type=checkbox] { width: 20px; height: 20px; } input[type=range] { padding: 0; }

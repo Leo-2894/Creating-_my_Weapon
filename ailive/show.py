@@ -60,6 +60,7 @@ class Show:
         self.cfg, self.brain, self.voice, self.send, self.seed = cfg, brain, voice, send, seed
         self.motions = motion.builtin()
         self.look = lambda c: c  # 화면에 넘길 진행자의 모습. 서버가 저장한 자세와 3D를 붙인다
+        self.by_ai = lambda url: False  # AI가 사진으로 만든 3D인가
         self.motions_of = lambda c: []  # 이 캐릭터에 맞게 만든 모션. 서버가 붙인다
         self.voice_of = lambda c: None  # 저장한 캐릭터의 목소리. 서버가 붙인다
         self.voices = {}  # 한마디 번호 → 소리
@@ -194,12 +195,17 @@ class Show:
     def view(self):
         """방금 들어온 사람에게 보내는 지금의 모습."""
         out = {"t": "state", "state": self.state, "now": self.stamp(), "minutes": self.setup["minutes"], "card": self.card["name"] if self.setup["card"] else None,
-               "character": self.look(self.setup["character"]), "products": [{k: p.get(k) for k in ("id", "name", "price", "stock", "photos", "model", "demo")} for p in self.products],
+               "character": self.look(self.setup["character"]), "products": [{**{k: p.get(k) for k in ("id", "name", "price", "stock", "photos", "model", "demo")}, "ai": self.by_ai(p.get("model"))} for p in self.products],
                "current": self.current, "chats": self.chats[-50:], "ends": self.stamp(self.end_at) if self.end_at else None,
                "asks_until": self.stamp(self.end_at - self.cfg["ask_stop_s"]) if self.end_at else None}
         if self.state == "ended":
             out["summary"] = self.summary()
         return out
+
+    def set_model(self, pid, url):
+        """방송 중에 상품의 3D를 바꾼다. 하던 말은 그대로 두고 상품 그림만 바꾸게 알린다."""
+        self.product(pid)["model"] = url
+        self.send({"t": "model", "product": pid, "model": url, "ai": self.by_ai(url)})
 
     def tell_state(self):
         self.send(self.view())
@@ -501,7 +507,8 @@ class Show:
         p = self.product(got.get("product")) or shown
         if got.get("kind") == "view":
             view = got.get("view") if got.get("view") in ("back", "turn") else "turn"
-            return Say(job.kind, self.lines.line("back" if p["model"] else "noback", item=p["name"]), "happy" if p["model"] else "sad", "intro", p["id"], view if p["model"] else "front")
+            text = self.lines.line("back" if p["model"] else "noback", item=p["name"]) + (" AI가 사진으로 만든 3D라 실제와 다를 수 있어요." if self.by_ai(p["model"]) else "")
+            return Say(job.kind, text, "happy" if p["model"] else "sad", "intro", p["id"], view if p["model"] else "front")
         if final not in (None, "unknown"):
             rest = re.sub(rf"^(?:{re.escape(check.call(who))}|손님)[\s,!~.]+", "", final)  # 이름은 코드가 한 번만 부른다
             return Say(job.kind, rest or final, got.get("face"), got.get("motion"), p["id"])

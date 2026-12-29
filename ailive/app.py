@@ -30,6 +30,7 @@ from .avatar import EXTRAS, POSES, Avatars
 from .brain import USAGE, Brain, Money
 from .goods import Goods
 from .show import Show, dump
+from .solid import SIDES, NoSolid, Solids
 from .voice import VOICES, Voice
 
 log = logging.getLogger("ailive")
@@ -178,8 +179,8 @@ def read_script(d, setup):
     return {"open": lines(d.get("open"), "여는 말", 5), "topics": out, "close": lines(d.get("close"), "닫는 말", 5)}
 
 
-def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage=USAGE, keep=True, astra=None):
-    """서버 하나. 시험에서는 가짜 AI(brain_call)와 가짜 목소리(voice)를 넣는다."""
+def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage=USAGE, keep=True, astra=None, fal_key="", fal=None):
+    """서버 하나. 시험에서는 가짜 AI(brain_call)와 가짜 목소리(voice), 가짜 3D 서비스(fal)를 넣는다."""
     cfg = cfg or CONFIG
     key = key or host_key()
     hub, saved, making = Hub(), files.DATA / "show.json", set()
@@ -192,6 +193,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         app.state.avatars = Avatars(astra or Astra(cfg))
         app.state.making = False
         app.state.goods = Goods()
+        app.state.solids = Solids(cfg, fal_key, fal)
+        show.by_ai = app.state.solids.owns
         show.look, show.voice_of, show.motions_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of
         show.motions = motion.builtin() + motion.own(files.DATA)
         app.state.busy = False
@@ -206,9 +209,10 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                 hub.send(dump(show), only="host")
         ticking = asyncio.create_task(costs())
         yield
-        for t in (ticking, warm, show.runner, *show.tasks, *making):
+        for t in (ticking, warm, show.runner, *show.tasks, *making, *app.state.solids.tasks):
             if t:
                 t.cancel()
+        await app.state.solids.http.aclose()
 
     app = FastAPI(title="AI 라이브 방송", lifespan=life, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -289,6 +293,62 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         if kind == "character" and (url := app.state.avatars.known(bytes(data))):  # 전에 자세를 만든 그림이면 그것을 쓴다
             return {"url": url, **about}
         return {"url": f"/media/{name}", **about}
+
+    # ---- 사진을 3D로(LC-114). 방송 중에도 만들 수 있다 ----
+    def made_solid(mid):
+        if not app.state.solids.find(mid):
+            raise HTTPException(404, "만든 3D가 아닙니다.")
+        return app.state.solids
+
+    @app.get("/api/host/solids")
+    async def solids_about(show=Depends(host)):
+        return app.state.solids.about()
+
+    @app.post("/api/host/solids")
+    async def make_solid(request: Request, show=Depends(host)):
+        d = await request.json()
+        photos = d.get("photos") if isinstance(d, dict) else None
+        if not isinstance(photos, dict) or "front" not in photos or not set(photos) <= set(SIDES):
+            raise HTTPException(422, "앞에서 찍은 사진을 고르세요.")
+        paths = {s: file_of(u) for s, u in photos.items()}
+        if not all(p and p.suffix != ".glb" for p in paths.values()):
+            raise HTTPException(422, "사진의 주소가 올바르지 않습니다.")
+        data = {s: await asyncio.to_thread(p.read_bytes) for s, p in paths.items()}
+        try:
+            return {**app.state.solids.start(data, d.get("again") is True, d.get("agree") is True), "about": app.state.solids.about()}
+        except NoSolid as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.get("/api/host/solids/{print_}")
+    async def solid_state(print_: str, show=Depends(host)):
+        return {**app.state.solids.look(print_), "about": app.state.solids.about()}
+
+    @app.get("/api/host/solids/{mid}/file")
+    async def solid_file(mid: str, show=Depends(host)):
+        """fal에서 받은 그대로의 GLB."""
+        return FileResponse(made_solid(mid).raw(mid), media_type="model/gltf-binary")
+
+    @app.put("/api/host/solids/{mid}/file")
+    async def solid_shrunk(mid: str, request: Request, show=Depends(host)):
+        """브라우저에서 줄인 GLB."""
+        s, data = made_solid(mid), await body_of(request, files.LIMITS["model"], "3D 파일")
+        try:
+            return s.shrunk(mid, data)
+        except files.Refused as e:
+            raise HTTPException(415, str(e)) from e
+
+    @app.put("/api/host/products/{pid}/model")
+    async def swap_model(pid: str, request: Request, show=Depends(host)):
+        """방송 중에 3D로 바꾸거나 사진으로 돌린다. 대본과 승인은 그대로다."""
+        d = await request.json()
+        if show.state not in ("live", "paused"):
+            raise HTTPException(409, "방송 중에만 바꿀 수 있습니다.")
+        if not show.product(pid):
+            raise HTTPException(404, "이번 방송의 상품이 아닙니다.")
+        if d.get("model") is not None and not app.state.solids.owns(d["model"]):
+            raise HTTPException(422, "만든 3D의 주소가 올바르지 않습니다.")
+        show.set_model(pid, d.get("model"))
+        return as_host(show)
 
     # ---- 움직이는 진행자(LC-99, LC-100) ----
     def saved_avatar(key):
@@ -536,7 +596,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                 show.finish()
             show.reset()
             show.brain.money.reset()
-            files.clear(keep=app.state.goods.files())
+            files.clear(keep=app.state.goods.files() | app.state.solids.names())
             saved.unlink(missing_ok=True)
             show.tell_state()
             return as_host(show)
@@ -664,6 +724,7 @@ def main():
     ap.add_argument("--fake", action="store_true", help="가짜 AI로 켠다. 요금이 나오지 않는다")
     ap.add_argument("--fake-voice", action="store_true", help="목소리를 만들지 않는다. 브라우저 음성으로 읽는다")
     a = ap.parse_args()
+    fal_key = os.environ.pop("FAL_KEY", "").strip()  # 서버만 안다. 우리가 켜는 다른 프로그램(Codex)에 넘어가지 않게 뺀다
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     page = f"http://127.0.0.1:{a.port}"
@@ -675,10 +736,10 @@ def main():
             return
     except httpx.HTTPError:
         pass
-    from .fake import FakeVoice, fake_brain
+    from .fake import FakeFal, FakeVoice, fake_brain
     stop = os.environ.get("AILIVE_STOP_USD")
     app = create(brain_call=fake_brain if a.fake else None, voice=FakeVoice() if a.fake_voice else None, stop_usd=float(stop) if stop else None,
-                 usage=None if a.fake else USAGE)
+                 usage=None if a.fake else USAGE, fal_key="fake" if a.fake else fal_key, fal=FakeFal().net if a.fake else None)
     print(f"시청 화면: {page}/\n준비 화면: {page}/host (열쇠는 {files.DATA / 'host-key'})", flush=True)
     if not a.no_open:  # 열쇠는 주소의 # 뒤에 넣는다. 서버 기록에 남지 않는다
         threading.Timer(1.5, webbrowser.open, [f"{page}/host#key={host_key()}"]).start()

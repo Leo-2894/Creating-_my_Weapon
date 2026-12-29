@@ -37,6 +37,11 @@ function hear(m) {
     setTimeout(() => { if (say === m && table?.url === product()?.model) table?.view?.show(m.view); }, Math.max(0, m.at - link.now()));
     if (!muted) player.play(m);
     drawGoods();
+  } else if (m.t === 'model') { // 방송 중에 3D가 바뀌었다. 하던 말은 그대로 이어진다
+    const p = show.products.find((x) => x.id === m.product);
+    [p.model, p.ai] = [m.model, m.ai];
+    if (p === product()) shot = null;
+    drawGoods();
   } else if (m.t === 'chat') addChat(m);
   else if (m.t === 'sale') {
     show.products.find((p) => p.id === m.product).stock = m.stock;
@@ -103,6 +108,7 @@ function drawGoods() {
   if (flat && shot === -1) shot = null;
   shot ??= flat ? 0 : -1;
   drawTable(shot === -1 ? p : null);
+  $('byAi').hidden = shot !== -1 || !p.ai;
   const src = shot === -1 ? null : p.photos[shot] ?? p.photos[0];
   $('photo').hidden = !src;
   if (src && !$('photo').src.endsWith(src)) $('photo').src = src;

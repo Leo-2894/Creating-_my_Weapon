@@ -1,6 +1,12 @@
-"""가짜 AI와 가짜 목소리. 자동 시험과 요금 없는 시연에 쓴다."""
+"""가짜 AI, 가짜 목소리, 가짜 3D 서비스. 자동 시험과 요금 없는 시연에 쓴다."""
+import io
 import json
 import re
+import struct
+import time
+
+import httpx
+from PIL import Image
 
 from .voice import flap, guess_ms
 
@@ -42,3 +48,78 @@ class FakeVoice:
     async def speak(self, text, name="F1", speed=1.0):
         ms = guess_ms(text)
         return None, ms, flap(ms)
+
+
+def cube():
+    """그림을 입힌 상자 하나가 든 GLB."""
+    pic = io.BytesIO()
+    im = Image.new("RGB", (64, 64), "#d9480f")
+    im.paste("#ffd8bd", (8, 8, 56, 56))
+    im.save(pic, "PNG")
+    spots, uvs, order = [], [], []
+    for axis in range(3):
+        for side in (-1, 1):
+            n = len(spots)
+            for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                p = [0.0, 0.0, 0.0]
+                p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3] = side / 2, (u - 0.5) * side, v - 0.5
+                spots.append(p)
+                uvs.append((u, v))
+            order += [n, n + 1, n + 2, n, n + 2, n + 3]
+    parts = [struct.pack("<72f", *(x for p in spots for x in p)), struct.pack("<48f", *(x for p in uvs for x in p)), struct.pack("<36H", *order), pic.getvalue()]
+    views, body = [], b""
+    for part in parts:
+        views.append({"buffer": 0, "byteOffset": len(body), "byteLength": len(part)})
+        body += part + b"\0" * (-len(part) % 4)
+    doc = json.dumps({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+                      "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0}]}],
+                      "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0}, "doubleSided": True}],
+                      "textures": [{"source": 0}], "images": [{"bufferView": 3, "mimeType": "image/png"}], "buffers": [{"byteLength": len(body)}], "bufferViews": views,
+                      "accessors": [{"bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.5] * 3, "max": [0.5] * 3},
+                                    {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC2"}, {"bufferView": 2, "componentType": 5123, "count": 36, "type": "SCALAR"}]}).encode()
+    doc += b" " * (-len(doc) % 4)
+    return struct.pack("<4sIII4s", b"glTF", 2, 28 + len(doc) + len(body), len(doc), b"JSON") + doc + struct.pack("<I4s", len(body), b"BIN\0") + body
+
+
+class FakeFal:
+    """fal인 척한다. 보낸 것을 모두 적어 두고, trouble로 고장을 낸다."""
+
+    def __init__(self, seconds=6):
+        self.seconds, self.trouble, self.sent, self.began = seconds, None, [], {}
+        self.net = httpx.MockTransport(self.answer)
+
+    def orders(self):
+        """돈이 드는 부름만."""
+        return [r for r in self.sent if r.method == "POST" and r.url.host == "queue.fal.run"]
+
+    async def answer(self, r):
+        self.sent.append(r)
+        path, n = r.url.path, r.url.path.split("/")[-1 if "status" not in r.url.path else -2]
+        if r.url.host == "rest.fal.ai":
+            if self.trouble == "key":
+                return httpx.Response(401, json={"detail": "no"})
+            n = len(self.sent)
+            return httpx.Response(200, json={"upload_url": f"https://up.fal.media/{n}", "file_url": f"https://v3b.fal.media/files/{n}.png"})
+        if r.url.host == "up.fal.media":
+            return httpx.Response(200)
+        if r.url.host == "v3b.fal.media":
+            return httpx.Response(200, content=b"FBX" if self.trouble == "file" else cube())
+        if r.method == "POST":
+            if isinstance(self.trouble, int):
+                return httpx.Response(self.trouble, json={"detail": "no"})
+            n = str(len(self.sent))
+            self.began[n] = time.monotonic()
+            base = f"https://queue.fal.run/{'/'.join(path.split('/')[1:3])}/requests/{n}"
+            return httpx.Response(200, json={"request_id": n, "status_url": base + "/status", "response_url": base, "cancel_url": base + "/cancel"})
+        if path.endswith("/cancel"):
+            return httpx.Response(202)
+        if path.endswith("/status"):
+            if self.trouble == "blink":  # 상태를 묻다 한 번 끊긴다
+                self.trouble = None
+                raise httpx.ConnectError("끊김")
+            t = time.monotonic() - self.began[n]
+            return httpx.Response(200, json={"status": "IN_PROGRESS" if self.trouble == "slow" or t < self.seconds else "COMPLETED"})
+        if self.trouble == "result":
+            return httpx.Response(500, json={"detail": "no"})
+        file = {"url": "https://v3b.fal.media/files/made.glb"}
+        return httpx.Response(200, json={"model_glb": file} if "trellis" in path else {"model_mesh": file, "model_urls": {"glb": file}})

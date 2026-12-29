@@ -1,4 +1,5 @@
 // 준비 화면. 진행자의 열쇠는 이 탭에만 두고, 주소에서는 바로 지운다.
+import { createMaker } from './maker.mjs';
 import { shrinkImage } from './core/image.mjs';
 import { createLink } from './core/link.mjs';
 import { createPerformer } from './core/performer.mjs';
@@ -62,6 +63,7 @@ async function load() {
     catalog = await api('GET', 'goods').then((d) => d.goods, () => { trouble = '상품 목록을 읽지 못했습니다. 목록 없이도 방송은 할 수 있습니다.'; return []; });
     take(await api('GET', 'show'));
     if (trouble) alertUser(trouble);
+    maker.load().catch((e) => alertUser(e.message));
     api('GET', 'avatars').then((s) => { studio = s; drawCharacter(); }).catch((e) => alertUser(e.message)); // 늦어도 방송 조작은 바로 할 수 있다
     sessionStorage.setItem('ailive-key', key);
     $('login').hidden = true;
@@ -72,6 +74,7 @@ async function load() {
 
 function hear(m) {
   if (m.t === 'state' && show && m.state !== show.state) api('GET', 'show').then(take).catch((e) => alertUser(e.message));
+  if (m.t === 'model' && show) { for (const s of [show.setup, form]) for (const p of s.products) if (p.id === m.product) p.model = m.model; drawAir(); }
   if (m.t === 'say') $('now').textContent = m.text;
   if (m.t === 'cost') cost(m);
 }
@@ -100,6 +103,7 @@ function draw() {
   $('spin').value = form.spin_people;
   drawCharacter();
   drawGoods();
+  drawAir();
   drawScript();
 }
 const mine = () => studio.saved.find((a) => a.image === form.character.image); // 지금 고른 저장한 캐릭터
@@ -231,9 +235,15 @@ function goodForm(p, redraw, views) {
   return el('div', { className: 'good' },
     el('div', { className: 'nums' }, field('상품 이름', p.name, (v) => { p.name = v; }, { maxLength: 40 }), field('가격(원)', p.price || '', (v) => { p.price = v; }, { type: 'number', min: 1 }), field('수량', p.stock, (v) => { p.stock = v; }, { type: 'number', min: 1 })),
     field('상품 정보(소재, 크기, 쓰는 법처럼 사실만 적으세요)', p.info, (v) => { p.info = v; }, { rows: 5, maxLength: 4000 }),
-    el('label', {}, '사진 1~5장(20MB까지)', file), photos, solid(p, redraw, views));
+    el('label', {}, '사진 1~5장(20MB까지)', file), photos, maker.box(p, (url) => { p.model = url; redraw(); }), solid(p, redraw, views));
 }
+const maker = createMaker({ api, el, act, raw: (path) => fetch(`/api/host/${path}`, { headers: { 'X-Host-Key': key } }) });
 const views = { show: [], edit: [] };
+// 방송 중: 사진을 3D로 바꿔 바로 쓴다. 만드는 동안 방송은 사진으로 이어진다.
+function drawAir() {
+  const on = ['live', 'paused'].includes(show.state);
+  $('airGoods').replaceChildren(...(on ? show.setup.products.map((p) => el('div', { className: 'good' }, el('b', { textContent: p.name }), maker.box(p, (url) => api('PUT', `products/${p.id}/model`, { model: url })))) : []));
+}
 const clear = (list) => list.splice(0).forEach((v) => v.dispose());
 function drawGoods() {
   drawCatalog();
