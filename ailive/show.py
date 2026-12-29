@@ -277,9 +277,9 @@ class Show:
         job.say = await self._voice(Say("thanks", text, "happy", "bow", sales[-1][1]["id"]))
         self.wake.set()
 
-    def _bad(self, text, asked=None):
+    def _bad(self, text, *names):
         """말하면 안 되는 까닭. 없으면 빈 글."""
-        out = check.problems(text, list(self.facts.values()), self.card)
+        out = check.problems(text, list(self.facts.values()), self.card, [*self.guests, *names])
         return out[0] if out else check.copied(text, self.card, self.said[-60:]) or ""
 
     async def _verified(self, text, asked=""):
@@ -310,7 +310,7 @@ class Show:
                 final = "unknown"
                 break
             cited = got.get("facts") if isinstance(got.get("facts"), list) else []
-            why = self._bad(line) or ("근거를 대지 않음" if got.get("kind") == "question" and not any(str(c) in self.facts for c in cited) else "")
+            why = self._bad(line, *(n for n, _ in job.data["chats"])) or ("근거를 대지 않음" if got.get("kind") == "question" and not any(str(c) in self.facts for c in cited) else "")
             if not why and not await self._verified(line, text):
                 why = "정보에 없는 말"
             self.brain.checked(role, not why)

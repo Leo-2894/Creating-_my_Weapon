@@ -1,6 +1,7 @@
 """시간을 빠르게 돌리는 이벤트 루프. 할 일이 없으면 기다리지 않고 다음 예약 시각으로 건너뛴다."""
 import asyncio
 import copy
+import logging
 import selectors
 
 from ailive import persona, script
@@ -9,6 +10,7 @@ from ailive.brain import Brain, Money
 from ailive.fake import FakeVoice, fake_brain
 from ailive.show import Show
 
+logging.getLogger("ailive").setLevel(logging.ERROR)  # 고장 시험이 많아 경고는 줄인다
 CARDS = persona.cards()
 MUG = {"id": "p1", "name": "구름 머그컵", "price": 12000, "stock": 30, "photos": [], "model": None, "blanks": [],
        "info": "도자기로 만들었다.\n용량은 350ml이다.\n식기세척기에 넣을 수 있다.\n색은 하늘색과 흰색 두 가지다."}

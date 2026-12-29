@@ -43,8 +43,6 @@ class Money:
         p = self.cfg["models"][role]
         usd = ((tokens_in - cached) * p["in"] + cached * p["cached"] + out * p["out"]) / 1e6
         self.usd += usd
-        if not self.path:
-            self.total += usd
         self.calls[role] = self.calls.get(role, 0) + 1
         t = self.tokens.setdefault(role, [0, 0, 0])
         for i, n in enumerate((tokens_in, cached, out)):
@@ -54,6 +52,9 @@ class Money:
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": p["name"], "in": tokens_in, "cached": cached,
                                     "out": out, "usd": round(usd, 7), "s": round(took, 2), "note": note}, ensure_ascii=False) + "\n")
+            self._count()
+        else:
+            self.total += usd
         return usd
 
     def per_hour(self, now):

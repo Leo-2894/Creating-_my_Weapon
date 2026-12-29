@@ -18,6 +18,7 @@ DENY = re.compile(r"써\s?보(?:지|진|질)|못\s?(?:써|먹|발|입|마|신)|�
 BOAST = re.compile(r"1\s?위|일\s?위|최저가|최고의?|유일한?|100\s?%\s?(?:안전|만족|보장)|완벽|절대|무조건|보장|효능|치료|낫게|의사도?\s?추천|국내\s?최초|세계\s?최초")
 HUMAN = re.compile(r"(?:저는?|제가|살구는?)\s?(?:진짜\s?|정말\s?)?(?:사람(?:이에요|입니다|이랍니다|이죠)|인간(?:이에요|입니다))")
 MEASURE = ("원", "ml", "g", "cm", "%")
+TITLES = ("손", "사장", "선생", "판매자", "부모", "어머", "아버", "형", "누", "언니", "스", "해", "달", "별", "왕", "주인", "고객", "이웃")
 COUNTS = ("개", "명", "가지", "회", "번째", "분", "잔", "컵", "초", "통", "병", "세트", "상자", "박스", "장", "묶음")
 
 
@@ -52,11 +53,11 @@ def sentences(text):
     return [s for s in re.split(r"(?<=[.!?~])\s+", text.strip()) if s]
 
 
-def problems(text, facts, card, allowed=()):
-    """말하면 안 되는 까닭의 목록. facts: 근거로 삼을 수 있는 글, allowed: 근거에 없어도 되는 수가 든 글(남은 수량, 산 개수)."""
+def problems(text, facts, card, names=()):
+    """말하면 안 되는 까닭의 목록. facts: 근거로 삼을 수 있는 글, names: 불러도 되는 닉네임."""
     out, source = [], "\n".join(facts)
-    known = [n for f in (*facts, *allowed) for n in read(f)]
-    for n in read(text):
+    known = [n for f in facts for n in read(f)]
+    for n in read(re.sub("|".join(re.escape(f"{x}님") for x in names if x) or r"(?!)", "", text)):  # '100원님'의 수는 보지 않는다
         if n.unit in ("", *COUNTS) and n.same in (1, 2) or n.unit == "번째":
             continue  # '하나만', '두 분', '첫 번째'
         if n.same != n.same and n.unit not in MEASURE or text[n.start:n.end] == "하루":
@@ -74,6 +75,11 @@ def problems(text, facts, card, allowed=()):
     if m := HUMAN.search(text):
         out.append(f"사람인 척하는 말: {m[0]}")
     out += [f"카드가 금지한 말: {w}" for w in card["never"] if w in text]
+    if "○" in text:
+        out.append("이름이 빠짐")
+    for m in re.finditer(r"([가-힣A-Za-z0-9_-]+)님", text):
+        if m[1] not in TITLES and not any(x and x.split()[-1] == m[1] for x in names):
+            out.append(f"없는 손님을 부름: {m[0]}")
     if dirty(text):
         out.append("욕")
     if not re.search(r"[가-힣]", text):

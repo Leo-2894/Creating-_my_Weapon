@@ -3,7 +3,7 @@ import asyncio
 import json
 import unittest
 
-from ailive import script
+from ailive import check, script
 from ailive.brain import BrainDown
 
 from .fast import MUG, gaps, make, run
@@ -250,6 +250,21 @@ class Flow(unittest.TestCase):
         text = " ".join(r["text"] for r in show.timeline)
         for lie in ("100원", "할인", "써 보니", "내일"):
             self.assertNotIn(lie, text)
+
+
+class Check(unittest.TestCase):
+    FACTS = ("이름: 구름 머그컵", "가격: 12,000원", "용량은 350ml이다.", "전자레인지에 2분까지 돌릴 수 있다.")
+
+    def test_what_may_be_said(self):
+        card = {"never": ["고객님"]}
+        for text in ("가격은 만 이천 원이에요.", "350ml예요, 하나만 골라 봐요.", "저는 AI라서 못 써 봤어요.", "할인은 정보에 없어서 몰라요.", "민트님, 어서 와요!", "100원님 반가워요!", "손님, 선생님 다 좋아해요.", "오늘 하루 어떠셨어요?"):
+            self.assertEqual([], check.problems(text, self.FACTS, card, ["민트", "100원"]), text)
+        for text in ("100원이에요.", "500ml예요.", "전자레인지에 5분 돌리세요.", "지금 사면 할인해 드려요.", "쿠폰 드릴게요.", "내일 도착해요.", "제가 써 보니 좋아요.", "국내 1위예요.",
+                     "최저가예요.", "저는 사람이에요.", "고객님 안녕하세요.", "하늘님 안녕하세요.", "○○님 안녕!", "시 발 뭐예요.", "hello"):
+            self.assertTrue(check.problems(text, self.FACTS, card, ["민트"]), text)
+
+    def test_nicknames(self):
+        self.assertEqual(["민트", "손님", "손님", "손님", "손님"], [check.nick(x) for x in ("민트", "시 발", "ㅅㅂ놈", "🐶", None)])
 
 
 class Wrong(unittest.TestCase):
