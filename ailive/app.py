@@ -116,15 +116,18 @@ def shaped(read):
 
 
 @shaped
-def read_setup(d, cards):
-    """준비 화면이 보낸 것을 확인해 방송 설정으로 만든다."""
+def read_setup(d, cards, before=()):
+    """준비 화면이 보낸 것을 확인해 방송 설정으로 만든다. before는 지금의 상품들: 같은 상품은 번호를 지키고, 뺀 상품의 번호를 새 상품에 주지 않는다."""
     if not isinstance(d, dict) or d.get("card") not in cards:
         raise HTTPException(422, "진행자 카드를 고르세요.")
     goods = d.get("products")
     if not isinstance(goods, list) or not 1 <= len(goods) <= 5:
         raise HTTPException(422, "상품은 1개부터 5개까지입니다.")
-    products = []
-    for i, p in enumerate(goods, 1):
+    products, olds = [], {p["id"]: p["name"] for p in before}
+    kept = [p.get("id") if p.get("id") in olds else next((i for i, name in olds.items() if not p.get("id") and name == p.get("name")), None) for p in goods]
+    free = (f"p{i}" for i in range(1, 99) if f"p{i}" not in olds)
+    ids = [i if i and i not in kept[:n] else next(free) for n, i in enumerate(kept)]
+    for pid, p in zip(ids, goods, strict=True):
         photos = p.get("photos") or []
         if not isinstance(photos, list) or len(photos) > 5:
             raise HTTPException(422, "사진은 5장까지입니다.")
@@ -132,7 +135,7 @@ def read_setup(d, cards):
         name = text(p.get("name"), 40, "상품 이름")
         if not name:
             raise HTTPException(422, "상품 이름을 적으세요.")
-        products.append({"id": f"p{i}", "name": name, "price": whole(p.get("price"), 1, 100_000_000, "가격"), "stock": whole(p.get("stock"), 1, 100_000, "수량"),
+        products.append({"id": pid, "name": name, "price": whole(p.get("price"), 1, 100_000_000, "가격"), "stock": whole(p.get("stock"), 1, 100_000, "수량"),
                          "info": text(p.get("info") or "", 4000, "상품 정보"), "photos": [own_file(u, "사진") for u in photos], "model": own_file(p.get("model"), "3D 파일"), "blanks": blanks})
     c = d.get("character") or {}
     mouth = c.get("mouth")
@@ -147,6 +150,8 @@ def read_setup(d, cards):
 
 @shaped
 def read_script(d, setup):
+    if d is None:
+        raise HTTPException(409, "대본을 먼저 만들어 주세요.")
     if not isinstance(d, dict):
         raise HTTPException(422, "대본의 모양이 올바르지 않습니다.")
     lines = lambda v, name, most: [x for x in (text(x, 200, name) for x in (v if isinstance(v, list) else [])[:most]) if x]  # noqa: E731
@@ -219,7 +224,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     def as_host(show):
         return {"state": show.state, "setup": {**show.setup, "card": show.card and show.card["id"]}, "script": show.script, "digest": show.script and script.digest(show.script),
                 "approved": show.ready, "cards": [{k: c[k] for k in ("id", "name", "field", "image", "mouth")} for c in app.state.cards.values()], "cost": dump(show),
-                "busy": app.state.busy, **({"summary": show.summary()} if show.state == "ended" else {})}
+                "busy": app.state.busy, "trouble": show.trouble, **({"summary": show.summary()} if show.state == "ended" else {})}
 
     @app.get("/api/host/show")
     async def get_show(show=Depends(host)):
@@ -398,12 +403,16 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     @app.put("/api/host/setup")
     async def put_setup(request: Request, show=Depends(host)):
         draft_only(show)
-        new = read_setup(await request.json(), app.state.cards)
+        new = read_setup(await request.json(), app.state.cards, show.products)
         goods = lambda s: [{k: p[k] for k in ("name", "price", "info", "blanks")} for p in s["products"]]  # noqa: E731
         if show.script and (goods(new) != goods(show.setup) or new["card"] != show.card):
             show.approved = None  # 근거가 바뀌었으니 대본을 다시 보고 승인한다
-            if len(new["products"]) != len(show.products) or new["card"] != show.card:
+            if new["card"] != show.card:
                 show.script = None
+            else:  # 뺀 상품의 이야기만 빼고, 더한 상품은 정보를 그대로 읽는 이야기로 시작한다
+                ids, olds = {p["id"] for p in new["products"]}, {p["id"] for p in show.products}
+                topics = [t for t in show.script["topics"] if t["product"] in ids] + [t for p in new["products"] if p["id"] not in olds for t in script.plain_topics(p)]
+                show.script = {**show.script, "topics": [{**t, "id": f"t{i}"} for i, t in enumerate(topics, 1)]}
         show.setup = new
         keep_draft(show)
         show.tell_state()

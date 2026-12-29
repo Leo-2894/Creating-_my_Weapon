@@ -52,6 +52,68 @@ class Flow(unittest.TestCase):
         self.assertTrue({t["id"] for t in show.script["topics"] if t["must"]} <= said)
         self.assertEqual("close", show.timeline[-1]["kind"])
 
+    def test_must_stories_when_the_chat_never_stops(self):
+        cam = {**MUG, "id": "p2", "name": "옛날 카메라 모형", "price": 45000, "info": "높이는 32cm이다.\n나무 삼각대가 붙어 있다."}
+        asks = ("용량이 얼마나 돼요?", "전자파는 괜찮아요?", "색은 뭐가 있어요?", "반가워요", "높이는요?")
+
+        async def go(every):
+            show, _ = await make(products=[MUG, cam])
+            show.start()
+            i = 0
+            while show.state != "ended":
+                await asyncio.sleep(every)
+                show.chat(f"손님{i}", f"{i}번 {asks[i % 5]}")
+                i += 1
+            return show
+        for every in (3, 5, 8):
+            show = run(go(every))
+            must = {t["id"] for t in show.script["topics"] if t["must"]}
+            self.assertEqual(2, len(must))
+            self.assertEqual(set(), must - {r["topic"] for r in show.timeline}, f"{every}초마다")
+            self.assertGreater(len(spoken(show, "answer", "chat")), 15)
+            self.assertLess(max(gaps(show)), 3)
+
+    def test_must_stories_and_every_question(self):
+        async def go():
+            show, _ = await make()
+            show.start()
+            asked = []
+            while show.state != "ended":
+                await asyncio.sleep(5)
+                q = f"{len(asked)}번 용량이 얼마나 돼요?"
+                if show.state == "live" and show.ask("손님", q, f"w{len(asked)}") is None:
+                    asked.append(q)
+            return show, asked
+        show, asked = run(go())
+        self.assertGreater(len(asked), 40)
+        self.assertEqual(asked, [m["ask"]["text"] for m in show.out if m["t"] == "say" and m["ask"]])
+        self.assertEqual(set(), {t["id"] for t in show.script["topics"] if t["must"]} - {r["topic"] for r in show.timeline if r["at"] < 300})
+        self.assertLess(max(gaps(show)), 3)
+
+    def test_no_closing_words(self):
+        async def go():
+            show, _ = await make()
+            show.script["close"] = []
+            with self.assertRaisesRegex(ValueError, "닫는 말"):
+                show.approve(script.digest(show.script))
+            show.approved = script.digest(show.script)  # 전에 승인해 둔 대본이라도 끝까지 간다
+            show.start()
+            await until(show)
+            return show
+        self.assertGreater(run(go()).timeline[-1]["at"], 270)
+
+    def test_host_is_told_why_it_stopped(self):
+        async def go():
+            show, _ = await make()
+            show.start()
+            await speaking(show)
+            show.moves = None
+            await until(show)
+            return show
+        with self.assertLogs("ailive", "ERROR"):
+            show = run(go())
+        self.assertIn("AttributeError", show.trouble)
+
     def test_forty_minutes_repeats_must_in_other_words(self):
         async def go():
             show, _ = await make(minutes=40)
@@ -143,6 +205,22 @@ class Flow(unittest.TestCase):
         self.assertIn("상품 정보에 없어서 지금은 모르겠어요", spoken(show, "answer")[0])
         self.assertEqual(["전자파는 괜찮아요?"], show.summary()["unanswered"])
         self.assertEqual(({}, []), (show.guests, show.chats))
+
+    def test_every_unknown_is_kept(self):
+        async def dont_know(model, messages, limit):
+            if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                return '{"kind": "question", "known": false}', (1, 0, 1)
+            return await fake_brain(model, messages, limit)
+
+        async def go():
+            show, _ = await make(dont_know)
+            show.start()
+            await speaking(show)
+            show.chat("민트", "보증 기간 설명해 주세요")
+            await asyncio.sleep(30)
+            show.finish()
+            return show
+        self.assertEqual(["보증 기간 설명해 주세요"], run(go()).summary()["unanswered"])
 
     def test_same_questions_are_answered_once(self):
         async def go():
@@ -765,6 +843,10 @@ class Check(unittest.TestCase):
 
     def test_nicknames(self):
         self.assertEqual(["민트", "손님", "손님", "손님", "손님"], [check.nick(x) for x in ("민트", "시 발", "ㅅㅂ놈", "🐶", None)])
+        for x in "씹새 씹년 씹할 십새 시벌 씨벌 씨부럴 씨불 개년 개놈 창놈 좃 조까 지럴 병쉰 빙신 개색 개쉐 개쉑 새꺄 쌔끼 미친넘 니애비 니미 엿먹".split():
+            self.assertEqual("손님", check.nick(f"{x}이"), x)
+        for x in ("시벨리우스", "조카사랑", "엿장수", "빙수", "개나리"):
+            self.assertEqual(x, check.nick(x))
 
 
 class Wrong(unittest.TestCase):

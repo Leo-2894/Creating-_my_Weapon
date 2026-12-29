@@ -115,6 +115,8 @@ def errors(script, card, products):
     out, by_id = [], {p["id"]: p for p in products}
     if not any("AI" in x for x in script["open"][:2]):
         out.append("여는 말의 처음 두 줄 안에 'AI'라고 밝혀야 합니다.")
+    if not script["close"]:
+        out.append("닫는 말을 한 줄은 적어야 합니다.")
     if not script["topics"] or not any(t["must"] for t in script["topics"]):
         out.append("꼭 할 이야기가 하나는 있어야 합니다.")
     for t in script["topics"]:

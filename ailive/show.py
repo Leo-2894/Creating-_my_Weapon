@@ -81,8 +81,10 @@ class Show:
         self.jobs, self.queue, self.said, self.timeline, self.chats, self.sales = [], [], [], [], [], []
         self.guests = {}  # 닉네임 → 있었던 일. 방송이 끝나면 지운다
         self.unanswered, self.current, self.held = [], None, None
+        self.trouble = None  # 방송이 저절로 멈춘 까닭
         self.tasks, self.runner = set(), None
-        self.told = {}  # 이야기 번호 → 말한 시각들
+        self.told = {}  # 이야기 번호 → 끝까지 말한 시각들
+        self.turn = True  # 꼭 할 이야기가 밀렸을 때 채팅에 답할 차례인가
         self.lines_of = {}  # 이야기 번호 → 그때 한 말
         self.warned = set()
         self.chats_in_row, self.thanked_at, self.last_chat, self.nudged_at = 0, -1e9, 0.0, -1e9
@@ -105,7 +107,9 @@ class Show:
 
     def approve(self, digest):
         """진행자가 본 대본과 지금 대본이 같을 때만 승인한다."""
-        if self.state != "draft" or not self.script or digest != script.digest(self.script):
+        if not self.script:
+            raise ValueError("대본을 먼저 만들어 주세요.")
+        if self.state != "draft" or digest != script.digest(self.script):
             raise ValueError("대본이 바뀌었습니다. 다시 읽고 승인하세요.")
         if wrong := script.errors(self.script, self.card, self.products):
             raise ValueError("\n".join(wrong))
@@ -508,7 +512,7 @@ class Show:
             return None
         if final is None and not must and got.get("kind") != "question" and not QUESTION.search(text):
             return None  # 인사와 잡담에 "모르겠어요"라고 하지 않는다. 할 말이 없으면 넘긴다
-        self._missed(text, sure=must)
+        self._missed(text, sure=True)
         return Say(job.kind, self.lines.line("unknown"), "sad", "unknown", p["id"])
 
     def _drop(self, job):
@@ -517,17 +521,22 @@ class Show:
         self.wake.set()
 
     # ---- 대본을 미리 말로 만들기 ----
+    def _due(self):
+        """(이번 10분 안에 아직 다 말하지 않은 꼭 할 이야기, 남은 시간이 모자란가)"""
+        now, every = self.now(), self.cfg["must_every_s"]
+        block = self.started + (now - self.started) // every * every
+        due = [t for t in self.script["topics"] if t["must"] and (self.product(t["product"]) or {}).get("stock") and not any(x >= block for x in self.told.get(t["id"], []))]
+        return due, bool(due) and min(block + every, self.end_at) - now < 45 * len(due) + 30
+
     def _order(self):
         """다음에 할 이야기. 꼭 할 이야기는 10분마다 다시 하고, 끝나기 전에 모두 한다."""
-        now, every = self.now(), self.cfg["must_every_s"]
         waiting = {s.topic for s in self.queue}
         topics = [t for t in self.script["topics"] if (self.product(t["product"]) or {}).get("stock") and t["id"] not in waiting]
         if not topics:
             return None
-        block = self.started + (now - self.started) // every * every
-        left = min(block + every, self.end_at) - now
-        due = [t for t in topics if t["must"] and not any(x >= block for x in self.told.get(t["id"], []))]
-        if due and (left < 45 * len(due) + 30 or not self.told):
+        due, short = self._due()
+        due = [t for t in due if t["id"] not in waiting]
+        if due and (short or not self.told and not self.queue):
             return due[0]
         if self.spun and (about := [t for t in topics if t["product"] == self.spun]):  # 많이 돌려 본 상품을 이어서 설명한다
             self.spun = None
@@ -541,7 +550,7 @@ class Show:
         says = []
         try:
             guests = {k: v["한 말"][-1] for k, v in list(self.guests.items())[-3:] if v["한 말"]}
-            count = sum(map(len, self.told.values())) + len(self.queue)
+            count = sum(map(len, self.told.values())) + len({s.topic for s in self.queue})
             got, role = await self.brain.ask(self.system, persona.story(topic, p, self.said[-5:] + [s.text for s in self.queue], before[-4:], ANGLES[count % len(ANGLES)],
                                                                          self.lines.examples(("장난", "질문 답", "조용할 때"), 3), guests), limit=420, note="이야기")
             given = got.get("says") if isinstance(got.get("says"), list) else []
@@ -582,7 +591,6 @@ class Show:
             self.extra = await self._voice(self._plain_next())
         elif self.state == "live" and len(self.queue) < self.cfg["ahead"] and (topic := self._order()):
             says = await self._story(topic)
-            self.told.setdefault(topic["id"], []).append(self.now())
             self.lines_of.setdefault(topic["id"], []).extend(s.text for s in says)
             for s in says:
                 self.queue.append(await self._voice(s))
@@ -601,7 +609,8 @@ class Show:
             making = [self._spawn(self._voice(s)) for s in closing]
             for s in opens:
                 await self._say(s)
-            await asyncio.wait(making, timeout=self.cfg["wait_urgent_s"])
+            if making:
+                await asyncio.wait(making, timeout=self.cfg["wait_urgent_s"])
             closing = [s if s.id else self._silent(replace(s)) for s in closing]
             length = sum(s.ms + self.cfg["gap_ms"] for s in closing) / 1000
             while self.now() < self.end_at - length and any(p["stock"] for p in self.products):
@@ -614,8 +623,9 @@ class Show:
             self.finish()
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as e:
             log.exception("방송이 멈췄다")
+            self.trouble = f"오류가 나서 방송이 끝났습니다({type(e).__name__}). 자세한 까닭은 서버를 켠 창에 있습니다."
             self.finish()
 
     async def _next(self):
@@ -628,6 +638,7 @@ class Show:
     def _best(self):
         """지금 말할 수 있는 일 가운데 가장 앞선 것. 더 급한 일을 만드는 중이면 '기다림'."""
         now, story_over = self.now(), not self.queue or self.queue[0].first
+        hold = bool(self.queue) and not self.turn and not self.last_call and self._due()[1]  # 시간이 모자라면 꼭 할 이야기 하나에 답 하나씩만 한다
         for j in [j for j in self.jobs if j.kind == "chat" and now - j.at > TOO_OLD_S]:
             j.task.cancel()
             self.jobs.remove(j)
@@ -648,6 +659,8 @@ class Show:
                 continue
             if j.kind == "answer" and j is not head:
                 continue  # 뒤의 답이 먼저 되어도 받은 순서를 지킨다
+            if hold and j.kind not in URGENT:
+                continue
             if j.kind in AFTER_STORY and (not story_over or j.kind == "chat" and self.chats_in_row >= 2):
                 continue
             if j.say:
@@ -672,6 +685,7 @@ class Show:
                     continue
                 self.jobs.remove(best)
                 self.chats_in_row = self.chats_in_row + 1 if best.kind == "chat" else 0
+                self.turn = self.turn and best.kind in URGENT
                 if best.kind == "thanks":
                     self.thanked_at = self.now()
                     best.task.cancel()
@@ -743,6 +757,9 @@ class Show:
             self.current = None
         self.said.append(s.text)
         self.telling = None
+        if s.last and s.topic:
+            self.told.setdefault(s.topic, []).append(self.now())
+            self.turn = True
 
     @property
     def card(self):
