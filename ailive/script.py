@@ -22,6 +22,12 @@ def from_info(value, info):
     return bool(words) and all(w in info or w[:-1] in info and len(w) > 2 for w in words)
 
 
+def blanks_of(product, found=None):
+    """정보에 없는 것의 빈칸. 진행자가 이미 채운 것은 남긴다. found: 모델이 정보에서 찾았다는 값"""
+    kept = {b["label"]: b["value"] for b in product.get("blanks", []) if b["value"].strip()}
+    return [{"label": f, "value": kept.get(f, "")} for f in FIELDS if f in kept or not from_info(str((found or {}).get(f) or ""), product.get("info", ""))]
+
+
 def digest(script):
     return hashlib.sha256(json.dumps(script, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -102,9 +108,7 @@ async def write(brain, card, products, minutes):
     blanks = {}
     for p in products:
         found = fields.get(p["id"]) if isinstance(fields.get(p["id"]), dict) else {}
-        kept = {b["label"]: b["value"] for b in p.get("blanks", []) if b["value"].strip()}
-        blanks[p["id"]] = [{"label": f, "value": kept.get(f, "")} for f in FIELDS
-                           if f in kept or not from_info(str(found.get(f) or ""), p.get("info", ""))]
+        blanks[p["id"]] = blanks_of(p, found)
     topics = got.get("topics") if isinstance(got.get("topics"), list) else []
     lines = card["lines"]
     return {"open": list(lines["open"]), "topics": clean(card, products, topics), "close": list(lines["close"])}, blanks, used

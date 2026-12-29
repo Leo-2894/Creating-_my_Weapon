@@ -526,11 +526,11 @@ class Show:
         now, every = self.now(), self.cfg["must_every_s"]
         block = self.started + (now - self.started) // every * every
         due = [t for t in self.script["topics"] if t["must"] and (self.product(t["product"]) or {}).get("stock") and not any(x >= block for x in self.told.get(t["id"], []))]
-        return due, bool(due) and min(block + every, self.end_at) - now < 45 * len(due) + 30
+        return due, bool(due) and min(block + every, self.end_at) - now < 60 * len(due) + 30
 
     def _order(self):
         """다음에 할 이야기. 꼭 할 이야기는 10분마다 다시 하고, 끝나기 전에 모두 한다."""
-        waiting = {s.topic for s in self.queue}
+        waiting = {s.topic for s in self.queue} | {self.telling and self.telling.topic}  # 말하는 중인 것도 곧 다 한 이야기다
         topics = [t for t in self.script["topics"] if (self.product(t["product"]) or {}).get("stock") and t["id"] not in waiting]
         if not topics:
             return None
@@ -543,6 +543,27 @@ class Show:
             return min(about, key=lambda t: self.told.get(t["id"], [0])[-1])
         fresh = [t for t in topics if t["id"] not in self.told]
         return fresh[0] if fresh else due[0] if due else min(topics, key=lambda t: self.told[t["id"]][-1])
+
+    def _near(self):
+        """바로 앞에 한 두 이야기, 지금 하는 것, 줄에 있는 것, 곧 할 꼭 할 이야기."""
+        return {*sorted(self.told, key=lambda t: self.told[t][-1])[-2:], self.telling and self.telling.topic, *(s.topic for s in self.queue), *(t["id"] for t in self._due()[0])}
+
+    def _better_plain(self):
+        """대신할 말이 방금 한 이야기와 겹치고, 겹치지 않는 다른 이야기가 있는가."""
+        near = self._near()
+        return self.extra.topic in near and any(t["id"] not in near and self.product(t["product"])["stock"] for t in self.script["topics"])
+
+    def _make_room(self):
+        """시간이 모자라면 꼭 할 이야기보다 앞에 있는, 아직 시작하지 않은 다른 이야기를 줄에서 뺀다. 나중에 다시 고를 수 있다."""
+        due, short = self._due()
+        if not short:
+            return
+        due, line = {t["id"] for t in due}, [s.topic for s in self.queue]
+        ahead = line if due - {*line, self.telling and self.telling.topic} else line[:max((i for i, t in enumerate(line) if t in due), default=0)]
+        out = ({s.topic for s in self.queue if s.first} & {*ahead}) - due
+        for s in [s for s in self.queue if s.topic in out]:
+            self.queue.remove(s)
+            self.lines_of[s.topic].remove(s.text)  # 하지 않은 말이다
 
     async def _story(self, topic):
         """이야기 하나를 한마디 묶음들로. AI가 안 되면 승인된 문장으로."""
@@ -587,7 +608,9 @@ class Show:
     async def _write_some(self):
         if self.last_call:
             await asyncio.sleep(1)
-        elif self.state == "live" and self.extra is None:
+            return
+        self._make_room()
+        if self.state == "live" and (self.extra is None or self._better_plain()):
             self.extra = await self._voice(self._plain_next())
         elif self.state == "live" and len(self.queue) < self.cfg["ahead"] and (topic := self._order()):
             says = await self._story(topic)
@@ -719,7 +742,9 @@ class Show:
     def _plain_next(self):
         """승인된 문장을 차례로 하나씩."""
         topics = [t for t in self.script["topics"] if self.product(t["product"])["stock"]] or self.script["topics"]
-        topic = min(topics, key=lambda t: self.plain_at.get(t["id"], 0))
+        near = self._near()
+        # 곧 할 이야기와 겹치지 않게, 덜 쓴 것 가운데 조금 전에 한 것부터 고른다
+        topic = min([t for t in reversed(topics) if t["id"] not in near] or topics, key=lambda t: (self.plain_at.get(t["id"], 0), -self.told.get(t["id"], [0])[-1]))
         n = self.plain_at[topic["id"]] = self.plain_at.get(topic["id"], 0) + 1
         s = self._plain(topic)[(n - 1) % len(topic["lines"])]
         s.topic = topic["id"]

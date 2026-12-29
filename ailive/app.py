@@ -123,8 +123,8 @@ def read_setup(d, cards, before=()):
     goods = d.get("products")
     if not isinstance(goods, list) or not 1 <= len(goods) <= 5:
         raise HTTPException(422, "상품은 1개부터 5개까지입니다.")
-    products, olds = [], {p["id"]: p["name"] for p in before}
-    kept = [p.get("id") if p.get("id") in olds else next((i for i, name in olds.items() if not p.get("id") and name == p.get("name")), None) for p in goods]
+    products, olds = [], {p["id"] for p in before}
+    kept = [p.get("id") if p.get("id") in olds else None for p in goods]  # 번호가 없으면 이름이 같아도 새 상품이다
     free = (f"p{i}" for i in range(1, 99) if f"p{i}" not in olds)
     ids = [i if i and i not in kept[:n] else next(free) for n, i in enumerate(kept)]
     for pid, p in zip(ids, goods, strict=True):
@@ -411,7 +411,10 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                 show.script = None
             else:  # 뺀 상품의 이야기만 빼고, 더한 상품은 정보를 그대로 읽는 이야기로 시작한다
                 ids, olds = {p["id"] for p in new["products"]}, {p["id"] for p in show.products}
-                topics = [t for t in show.script["topics"] if t["product"] in ids] + [t for p in new["products"] if p["id"] not in olds for t in script.plain_topics(p)]
+                added = [p for p in new["products"] if p["id"] not in olds]
+                for p in added:
+                    p["blanks"] = script.blanks_of(p)
+                topics = [t for t in show.script["topics"] if t["product"] in ids] + [t for p in added for t in script.plain_topics(p)]
                 show.script = {**show.script, "topics": [{**t, "id": f"t{i}"} for i, t in enumerate(topics, 1)]}
         show.setup = new
         keep_draft(show)
