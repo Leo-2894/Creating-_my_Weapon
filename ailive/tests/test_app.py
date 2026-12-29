@@ -117,6 +117,8 @@ class Server(unittest.TestCase):
         loose = up()  # 어느 상품에도 넣지 않은 사진
         self.web.put("/api/host/setup", headers=KEY, json={**SETUP, "products": [{**good, "from": made["saved"]}]})
         self.web.app.state.show.product("p1")["stock"] = 1  # 방송에서 팔렸다
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError):  # Windows에서 보내는 중인 파일
+            files.clear(keep={"없음"})
         self.assertEqual(200, self.web.post("/api/host/new", headers=KEY).status_code)
         self.assertEqual((200, 404), (self.web.get(good["photos"][0]).status_code, self.web.get(loose).status_code))
         again = Goods().all()  # 껐다 켠 것처럼 파일에서 다시 읽는다

@@ -183,7 +183,7 @@ function drawButtons(now) {
   const wait = asking ? 0 : left('chat');
   put('send', asking ? '질문 보내기' : wait ? `보내기 ${wait}초` : '보내기', wait > 0);
 }
-$('buy').onclick = () => { $('no').textContent = ''; link.send({ t: 'buy', nick: nick(), product: product().id, qty: Number($('qty').value) }); };
+$('buy').onclick = () => { $('no').textContent = link.send({ t: 'buy', nick: nick(), product: product().id, qty: Number($('qty').value) }) ? '' : '방송에 다시 잇는 중이에요. 잠시 뒤에 다시 눌러 주세요.'; };
 
 (function frame() {
   const now = link.now();

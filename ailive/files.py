@@ -86,4 +86,7 @@ def clear(folder=None, keep=()):
         shutil.rmtree(folder, ignore_errors=True)
     for path in folder.glob("*"):
         if path.name not in keep:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:  # Windows에서는 보내는 중인 파일을 지울 수 없다. 남아도 쓰이지 않는다
+                pass

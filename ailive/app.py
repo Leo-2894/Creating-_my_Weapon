@@ -347,6 +347,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             except (KeyError, TypeError, ValueError) as e:
                 raise HTTPException(422, "입 위치가 올바르지 않습니다.") from e
         a.change(key, name, d["on"] if isinstance(d.get("on"), bool) else None, mouth)
+        if mouth and a.work.get(key, {}).get(name) != "만드는 중":
+            a.work.get(key, {}).pop(name, None)  # 입의 자리를 손으로 정했다
         show.tell_state()
         return await avatars_now(show)
 

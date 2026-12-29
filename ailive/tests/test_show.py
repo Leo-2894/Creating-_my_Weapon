@@ -751,8 +751,31 @@ class Asked(unittest.TestCase):
         self.assertTrue(said[0].startswith("민트님, 바다님, "), said[0])
         self.assertEqual([1, 0], [w["ahead"] for m in turns if m["to"] == "구름" for w in m["waiting"]])
         self.assertTrue(check.same_ask("이거 용량이 얼마예요?", "용량은 얼마나 돼요"))
-        for a, b in (("250ml 맞아요?", "350ml 맞아요?"), ("이거 돼요?", "있나요?"), ("식기세척기 돼요?", "식기건조기 돼요?")):
+        for a, b in (("250ml 맞아요?", "350ml 맞아요?"), ("이거 돼요?", "있나요?"), ("식기세척기 돼요?", "식기건조기 돼요?"), ("얼마예요?", "얼마나 있어요?"),
+                     ("얼마나 해요?", "얼마나 있어요?"), ("흰색 말고 하늘색 있어요?", "하늘색 말고 흰색 있어요?")):
             self.assertFalse(check.same_ask(a, b), a)
+        self.assertTrue(check.same_ask("얼마예요?", "얼마나 해요"))
+
+    def test_unchecked_answer_is_not_called_unknown(self):
+        """확인하는 모델만 끊겨도 정보에 있는 것을 "정보에 없다"고 하지 않는다. 남은 수량이 답이 아닌 질문에 수량을 말하지 않는다."""
+        async def no_check(model, messages, limit):
+            if "확인하는 사람" in messages[0]["content"]:
+                raise RuntimeError
+            return await fake_brain(model, messages, limit)
+
+        async def go(brain, *asks):
+            show, out = await make(brain)
+            show.start()
+            await speaking(show)
+            for i, text in enumerate(asks):
+                show.ask(f"손님{i}", text, f"w{i}")
+            await asyncio.sleep(90)
+            return spoken(show, "answer")
+        said = run(go(no_check, "하늘색 머그컵 있어요?"))
+        self.assertEqual(1, len(said))
+        self.assertFalse(any(x.split("{")[0] in said[0] for x in CARDS["salgu"]["lines"]["unknown"]), said)
+        for text in run(go(fake_brain, "품절되면 재입고 돼요?", "한 사람이 살 수 있는 수량 제한 있어요?")):
+            self.assertNotRegex(text, r"30개")
 
     def test_stock_answer_is_fresh(self):
         async def go():

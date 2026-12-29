@@ -100,8 +100,10 @@ class Astra:
                     if code == 0:
                         return read(folder)
                     said = folder / "log.txt"
-                    if said.exists() and "hit your usage limit" in said.read_text("utf-8", "replace"):
+                    why = said.read_text("utf-8", "replace") if said.exists() else ""
+                    if "hit your usage limit" in why:
                         raise AstraDown("ChatGPT 요금제의 사용량 한도에 닿았습니다. 한도가 풀린 뒤에 다시 만들어 주세요.")
+                    log.warning("Codex가 %s로 끝남: %s", code, why[-300:].strip())
                 except TimeoutError as e:
                     raise AstraDown("Astra가 제시간에 답하지 않았습니다.") from e
                 except (OSError, ValueError) as e:

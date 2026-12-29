@@ -5,7 +5,7 @@ export function createLink(url, on, { key = null } = {}) {
   let best = null; // 가장 빨리 돌아온 핑 { rtt, offset, at }
   let wait = 500;
   const local = () => performance.now();
-  const send = (m) => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
+  const send = (m) => { const ok = ws?.readyState === 1; if (ok) ws.send(JSON.stringify(m)); return ok; }; // 끊긴 동안 보낸 것은 버리고 false
   const ping = () => send({ t: 'ping', c: local() });
 
   function open() {

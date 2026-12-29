@@ -155,10 +155,11 @@ class Avatars:
         path = self._path(key) / "info.json"
         try:
             return json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError) as e:  # 처음이거나 망가졌다. 원본 그림으로 이어 간다
-            if path.exists():
-                log.warning("캐릭터의 기록을 읽지 못함: %s", type(e).__name__)
-            return {"poses": {}, "body": None}
+        except FileNotFoundError:
+            pass
+        except ValueError:  # 망가졌다. 원본 그림으로 이어 간다. 그 밖의 읽기 오류는 던진다: 빈 기록을 저장하면 만든 그림을 잃는다
+            log.warning("캐릭터의 기록이 망가짐")
+        return {"poses": {}, "body": None}
 
     def _keep(self, key, info):
         folder = self._path(key)
@@ -348,9 +349,15 @@ class Avatars:
         try:
             if done:
                 await self.find_mouths(key, done)
-        finally:
             for name in done:  # 입의 자리까지 찾아야 끝난 것이다
                 work.pop(name, None)
+        except Exception as e:
+            if not isinstance(e, AstraDown):
+                log.exception("입의 자리를 찾지 못함")
+            work.update(dict.fromkeys(done, f"입의 자리를 찾지 못했습니다. 그림에서 입을 눌러 정해 주세요. {e if isinstance(e, AstraDown) else ''}".strip()))
+        finally:
+            for name in [n for n in done if work.get(n) == "만드는 중"]:
+                work.pop(name)
 
     async def _make(self, key, name):
         base = self.base(key)
@@ -377,10 +384,11 @@ class Avatars:
             x, bottom = feet(np.asarray(made)[..., 3] > 128)
             if first:
                 made.save(self._path(key) / "stand.webp", "WEBP", quality=90)
-                self._keep(key, {**self.info(key), "cut": True})
-            return {"file": file, "mouth": None, "on": True, "same": same, "foot": [round(x / WIDE, 4), round((bottom + 1) / TALL, 4)]}
-        got = await asyncio.to_thread(finish)
-        info = self.info(key)
+            return first, {"file": file, "mouth": None, "on": True, "same": same, "foot": [round(x / WIDE, 4), round((bottom + 1) / TALL, 4)]}
+        first, got = await asyncio.to_thread(finish)
+        info = self.info(key)  # 기록은 한 스레드에서만 고친다
+        if first:
+            info["cut"] = True
         old = info["poses"].get(name)
         info["poses"][name] = got
         self._keep(key, info)
@@ -403,12 +411,12 @@ class Avatars:
             got = await self.astra.write(f"첨부한 그림은 같은 캐릭터의 윗부분이다. 순서대로 파일 이름은 {', '.join(images)}이다. 그림마다 입(다문 입술 선)의 가운데 자리 x, y와 입의 너비 width, 입 선이 기운 각도 tilt(도, 시계 방향이 양수)를 적어라. "
                                          "x와 width는 그림 가로 길이에 대한 비율, y는 세로 길이에 대한 비율(0~1)이다. name은 파일 이름이다. 도구를 쓰지 말고 눈으로 보고 답하라.", SPOTS, images)
             spots = {str(p["name"]).removesuffix(".png"): p for p in got["pictures"]}
-        except (AstraDown, KeyError, TypeError):
-            return
+        except (KeyError, TypeError) as e:
+            raise AstraDown("Astra가 쓸 수 있는 것을 만들지 못했습니다.") from e
         info = self.info(key)
         for n in names:
             p = spots.get(n)
-            if p and all(0 < p[k] < 1 for k in ("x", "y", "width")) and p["width"] < 0.3:
+            if p and all(isinstance(p.get(k), (int, float)) for k in ("x", "y", "width", "tilt")) and all(0 < p[k] < 1 for k in ("x", "y", "width")) and p["width"] < 0.3:
                 spot = {"x": round(p["x"], 4), "y": round(p["y"] * FACE_TALL / TALL, 4), "size": round(p["width"], 4), "tilt": max(-40, min(40, round(p["tilt"], 1)))}
                 if n == "stand":
                     info["stand"] = spot

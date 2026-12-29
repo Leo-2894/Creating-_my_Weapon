@@ -54,6 +54,7 @@ class FakeCodex:
         self.motion = MOTION
         self.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.WHEN]
         self.voice = {"voice": "M5", "why": "차분한 인상이다."}
+        self.blind = False  # 입의 자리를 찾지 못한다
 
     async def __call__(self, args, folder, timeout):
         if args[0] == "login":
@@ -69,6 +70,8 @@ class FakeCodex:
         if "read-only" in args:
             shape = json.loads((folder / "schema.json").read_text("utf-8"))["properties"]
             spot = {"x": 0.5, "y": 0.5, "width": 0.1, "height": 0.05, "tilt": 3}
+            if self.blind and "pictures" in shape:
+                return 1
             pictures = {"pictures": [{"name": n, **spot} for n in self.asked[-1] if n.endswith(".png")]}
             motions = {"motions": self.many if "face.png" in self.asked[-1] else [self.motion]}
             answer = self.voice if "voice" in shape else pictures if "pictures" in shape else motions if "motions" in shape else dict.fromkeys(("mouth", "left", "right"), spot)
@@ -319,6 +322,24 @@ class Studio(unittest.TestCase):
         (Path(self.dir.name) / "avatar" / key / "info.json").write_text("{}x", "utf-8")
         with self.assertLogs("ailive"):
             self.assertEqual({}, avatars.look({"image": image, "mouth": None})["poses"])
+
+    def test_missing_mouth_is_told_and_the_picture_is_kept(self):
+        key, _ = self.saved()
+        self.codex.blind = True
+        with self.assertLogs("ailive"):
+            one = self.poses(key, ["idle"])
+        self.assertIn("입을 눌러", one["work"]["idle"])
+        self.assertIsNone(one["poses"]["idle"]["mouth"])
+        self.ask("PUT", f"avatars/{key}/poses/idle", json={"mouth": {"x": 0.1, "y": 0.2, "size": 0.03, "tilt": 0}})
+        self.assertEqual({}, next(a for a in self.ask("GET", "avatars")["saved"] if a["key"] == key)["work"])
+
+    def test_record_that_cannot_be_read_now_is_not_emptied(self):
+        key, _ = self.saved()
+        self.poses(key, ["idle"])
+        avatars = self.web.app.state.avatars
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError), self.assertRaises(PermissionError):
+            avatars.set_voice(key, "F3")
+        self.assertIn("idle", avatars.info(key)["poses"])
 
     def test_failed_pose_keeps_the_others_and_the_limit_holds(self):
         key, _ = self.saved()

@@ -308,6 +308,7 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
       why, // 뼈를 움직이지 못하는 까닭. 움직일 수 있으면 빈 글
       arms: arms.length > 0,
       needsFace: Boolean(bones.head) && !can('open'), // 입의 자리를 찾아야 하는가
+      get hasFace() { return can('open') || stickers.length > 0; },
       get fps() { return fps; },
       draw(p, now) {
         const t = performance.now();

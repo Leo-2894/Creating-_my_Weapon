@@ -46,8 +46,10 @@ const pickCard = (id) => { const c = show.cards.find((x) => x.id === id); return
 
 async function load() {
   try {
-    ({ goods: catalog } = await api('GET', 'goods'));
+    let trouble = '';
+    catalog = await api('GET', 'goods').then((d) => d.goods, () => { trouble = '상품 목록을 읽지 못했습니다. 목록 없이도 방송은 할 수 있습니다.'; return []; });
     take(await api('GET', 'show'));
+    if (trouble) alertUser(trouble);
     api('GET', 'avatars').then((s) => { studio = s; drawCharacter(); }).catch((e) => alertUser(e.message)); // 늦어도 방송 조작은 바로 할 수 있다
     sessionStorage.setItem('ailive-key', key);
     $('login').hidden = true;
@@ -350,7 +352,7 @@ async function bring(f) {
   const source = crypto.subtle ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('') : null;
   studio = await api('GET', 'avatars');
   let note = '전에 넣은 파일입니다. 만들어 둔 것을 씁니다.';
-  let image = studio.saved.find((a) => a.source && a.source === source)?.image;
+  let image = studio.saved.find((a) => a.source && a.source === source && (!body || a.body))?.image;
   try {
     if (!image) {
       const made = body && await (await import('./core/model.mjs')).shrinkBody(f, tell);
@@ -364,6 +366,7 @@ async function bring(f) {
   } catch (e) { tell(''); throw e; }
   studio = await api('GET', 'avatars');
   form.character = { image, mouth: null, kind: body ? '3d' : '2d' };
+  agreed = false;
   changed();
   drawCharacter();
   tell(note);
@@ -392,7 +395,8 @@ async function findFace(id) {
   try {
     studio = await api('PUT', `avatars/${id}/face`, await preview.body.photo());
     drawCharacter();
-    tell('');
+    await preview.ready();
+    tell(preview.body && !preview.body.hasFace ? '찾은 자리가 얼굴에 닿지 않아 입을 붙이지 못했습니다. 고갯짓과 자막으로 말합니다.' : '');
   } catch (e) { tell(`입의 자리를 찾지 못했습니다. 고갯짓과 자막으로 말합니다. ${e.message}`); }
 }
 $('charFile').onchange = act(async () => {
@@ -417,6 +421,7 @@ $('mouthTry').onclick = tryMouth;
 $('savedOnes').onchange = () => {
   const a = studio.saved.find((x) => x.image === $('savedOnes').value);
   form.character = a ? { image: a.image, mouth: null, kind: a.body ? '3d' : '2d' } : pickCard(form.card);
+  agreed = false;
   changed();
   drawCharacter();
 };

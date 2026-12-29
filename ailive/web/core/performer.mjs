@@ -52,7 +52,7 @@ export function createPerformer(box, { onKind = () => {} } = {}) {
       const view = await createBody(solidBox, url, c.body.face, { onSlow: () => fail('3D가 느려 2D로 바꿨습니다.') });
       if (solid !== mine) { view.dispose(); return; }
       mine.view = view;
-      use3d(true, view.why && `${view.why} 몸 전체를 움직이는 간단한 모션으로 방송합니다.`);
+      use3d(true, view.why ? `${view.why} 몸 전체를 움직이는 간단한 모션으로 방송합니다.` : view.arms ? '' : '팔이 접힌 모양이거나 손 뼈가 없어, 상품을 팔 대신 몸과 고개로 가리킵니다.');
       view.resize();
     } catch (e) { fail(`3D를 읽지 못해 2D로 보입니다. ${e.message}`); }
   }

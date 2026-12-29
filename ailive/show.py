@@ -26,7 +26,7 @@ MOST_WAITING = 3  # 반응을 기다리는 일반 채팅의 수. 넘으면 반�
 TOO_OLD_S = 90  # 이보다 오래된 일반 채팅에는 반응하지 않는다
 THINK_AHEAD = 3  # 미리 답을 만들어 둘 질문의 수. 질문이 몰려도 대본을 만들 차례가 온다
 WHO = "○○"  # 정해 둔 문장에서 부를 이름이 들어갈 자리
-STOCK = re.compile(r"재고|품절|매진|수량|(?:아직|지금)[^.!?]{0,8}살 수|몇 개[^.!?]{0,4}남")
+STOCK = re.compile(r"^(?!.*(?:제한|재입고|다시 들어|들어오|한 사람|한 명|1인|최대)).*(?:재고|품절|매진|수량|(?:아직|지금)[^.!?]{0,8}살 수|몇 개[^.!?]{0,4}남)")
 PRICE = re.compile(r"^(?!.*(?:높이|길이|크기|무게|용량|두께|너비|폭|지름|시간|전력|요금|배송)).*(?:가격|얼마예|얼마에|얼마야|얼마인|비싸|비싼|깎|최저가|\d\s*원)")
 QUESTION = re.compile(r"\?|나요|까요|가요|얼마|뭐|뭘|무슨|무엇|어디|언제|몇|어떻|어때|되나|돼요|인지|알려")
 
@@ -489,8 +489,10 @@ class Show:
             heard = "\n".join([*guest["한 말"], text])
             why = self._bad(line, *(n for n, _ in job.data["chats"]), heard=heard, fresh=not must and got.get("kind") != "question") or ("근거를 대지 않음" if got.get("kind") == "question" and not any(str(c) in self.facts for c in cited) else "")
             seen = None if why else await self._verified(line, text)
-            if why or seen is not None:
-                self.brain.checked(role, not why and seen)
+            if not why and seen is None:  # 확인할 모델이 끊겼다. "정보에 없다"고 하면 거짓말이 된다
+                down = True
+                break
+            self.brain.checked(role, not why and seen)
             why = why or ("" if seen else "정보에 없는 말")
             if not why:
                 final = line
