@@ -412,7 +412,7 @@ class Avatars:
                                          "x와 width는 그림 가로 길이에 대한 비율, y는 세로 길이에 대한 비율(0~1)이다. name은 파일 이름이다. 도구를 쓰지 말고 눈으로 보고 답하라.", SPOTS, images)
             spots = {str(p["name"]).removesuffix(".png"): p for p in got["pictures"]}
         except (KeyError, TypeError) as e:
-            raise AstraDown("Astra가 쓸 수 있는 것을 만들지 못했습니다.") from e
+            raise AstraDown("Codex가 쓸 수 있는 것을 만들지 못했습니다.") from e
         info = self.info(key)
         for n in names:
             p = spots.get(n)

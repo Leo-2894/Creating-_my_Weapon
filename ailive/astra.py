@@ -84,7 +84,7 @@ class Astra:
             raise AstraDown("Codex가 깔려 있지 않습니다.")
         subprocess.Popen([exe, "login"], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
 
-    async def _ask(self, sandbox, prompt, images, read, extra=()):
+    async def _ask(self, model, sandbox, prompt, images, read, extra=()):
         """빈 폴더에 필요한 그림만 넣고 부른다. read(폴더)가 결과를 읽는다."""
         async with self.gate:
             folder = Path(tempfile.gettempdir()) / f"ailive-{uuid.uuid4().hex[:12]}"
@@ -92,7 +92,7 @@ class Astra:
             try:
                 for name, data in images.items():
                     (folder / name).write_bytes(data)
-                args = ["exec", "-m", self.cfg["model"], "-s", sandbox, "--skip-git-repo-check", "-C", str(folder), *extra(folder)]
+                args = ["exec", "-m", model, "-s", sandbox, "--skip-git-repo-check", "-C", str(folder), *extra(folder)]
                 for name in images:
                     args += ["-i", name]
                 try:
@@ -105,19 +105,19 @@ class Astra:
                         raise AstraDown("ChatGPT 요금제의 사용량 한도에 닿았습니다. 한도가 풀린 뒤에 다시 만들어 주세요.")
                     log.warning("Codex가 %s로 끝남: %s", code, why[-300:].strip())
                 except TimeoutError as e:
-                    raise AstraDown("Astra가 제시간에 답하지 않았습니다.") from e
+                    raise AstraDown("Codex가 제시간에 답하지 않았습니다.") from e
                 except (OSError, ValueError) as e:
                     said = folder / "said.txt"
-                    log.warning("Astra의 결과를 읽지 못함(%s): %s", type(e).__name__, said.read_text("utf-8", "replace")[:300] if said.exists() else "")
-                    raise AstraDown("Astra가 쓸 수 있는 것을 만들지 못했습니다.") from e
+                    log.warning("Codex의 결과를 읽지 못함(%s): %s", type(e).__name__, said.read_text("utf-8", "replace")[:300] if said.exists() else "")
+                    raise AstraDown("Codex가 쓸 수 있는 것을 만들지 못했습니다.") from e
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
-        raise AstraDown("Astra를 부르지 못했습니다." if await self.ready() else "로그인 필요")
+        raise AstraDown("Codex를 부르지 못했습니다." if await self.ready() else "로그인 필요")
 
     async def draw(self, name, base, prompt):
         """그림 한 장(PNG)."""
         self._count(name)
-        return await self._ask("workspace-write", prompt + "\n만든 파일을 현재 폴더에 out.png로 저장하고, 저장한 경로만 답하라.", {"base.png": base},
+        return await self._ask(self.cfg["draw_model"], "workspace-write", prompt + "\n만든 파일을 현재 폴더에 out.png로 저장하고, 저장한 경로만 답하라.", {"base.png": base},
                                lambda folder: (folder / "out.png").read_bytes(), lambda folder: ("-o", "said.txt"))
 
     async def write(self, prompt, schema, images=None):
@@ -125,4 +125,4 @@ class Astra:
         def extra(folder):
             (folder / "schema.json").write_text(json.dumps(schema), "utf-8")
             return ["--output-schema", "schema.json", "-o", "answer.json"]
-        return await self._ask("read-only", prompt, images or {}, lambda folder: json.loads((folder / "answer.json").read_text("utf-8")), extra)
+        return await self._ask(self.cfg["model"], "read-only", prompt, images or {}, lambda folder: json.loads((folder / "answer.json").read_text("utf-8")), extra)

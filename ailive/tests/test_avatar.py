@@ -55,11 +55,13 @@ class FakeCodex:
         self.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.WHEN]
         self.voice = {"voice": "M5", "why": "차분한 인상이다."}
         self.blind = False  # 입의 자리를 찾지 못한다
+        self.models = set()  # (샌드박스, 부른 모델)
 
     async def __call__(self, args, folder, timeout):
         if args[0] == "login":
             return 0 if self.logged_in else 1
-        assert "gpt-6.3-astra" in args and args[-2] == "--"
+        assert args[-2] == "--"
+        self.models.add((args[args.index("-s") + 1], args[args.index("-m") + 1]))
         self.asked.append(sorted(p.name for p in folder.iterdir()))
         self.now += 1
         self.most = max(self.most, self.now)
@@ -181,6 +183,7 @@ class Studio(unittest.TestCase):
         one = self.poses(key, list(avatar.POSES))
         self.assertEqual(set(avatar.POSES), set(one["poses"]))
         self.assertEqual(3, self.codex.most)
+        self.assertEqual({("workspace-write", "gpt-6.2-sol"), ("read-only", "gpt-6.3-astra")}, self.codex.models)  # 그림만 다른 모델이 그린다
         self.assertEqual(9, self.astra.used)
         self.assertEqual(["base.png"], self.codex.asked[0])  # 필요한 그림만 넘긴다
         for p in one["poses"].values():
