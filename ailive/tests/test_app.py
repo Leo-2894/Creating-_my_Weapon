@@ -124,6 +124,18 @@ class Server(unittest.TestCase):
         again = Goods().all()  # 껐다 켠 것처럼 파일에서 다시 읽는다
         self.assertEqual((10, 5, 5000), (len(again), again[0]["stock"], again[0]["price"]))
 
+    def test_only_the_script_on_the_screen_goes_on_air(self):
+        self.web.put("/api/host/setup", headers=KEY, json=SETUP)
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        seen = do("script").json()
+        long = {**seen["script"], "topics": [{**seen["script"]["topics"][0], "lines": [f"{i}번째 줄이에요." for i in range(9)]}]}
+        got = self.web.put("/api/host/script", headers=KEY, json=long)
+        self.assertEqual((422, True), (got.status_code, "8줄" in got.json()["detail"]))  # 말없이 자르지 않는다
+        new = self.web.put("/api/host/script", headers=KEY, json={**seen["script"], "open": ["안녕하세요, AI 진행자예요."]}).json()
+        do("approve", {"digest": new["digest"]})  # 다른 탭에서 고쳐 승인했다
+        self.assertEqual(409, do("start", {"digest": seen["digest"]}).status_code)
+        self.assertEqual(200, do("start", {"digest": new["digest"]}).status_code)
+
     def test_prepare_approve_start(self):
         put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d)  # noqa: E731
         good = SETUP["products"][0]

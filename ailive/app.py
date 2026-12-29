@@ -160,7 +160,12 @@ def read_script(d, setup):
         raise HTTPException(409, "대본을 먼저 만들어 주세요.")
     if not isinstance(d, dict):
         raise HTTPException(422, "대본의 모양이 올바르지 않습니다.")
-    lines = lambda v, name, most: [x for x in (text(x, 200, name) for x in (v if isinstance(v, list) else [])[:most]) if x]  # noqa: E731
+
+    def lines(v, name, most):
+        out = [x for x in (text(x, 200, name) for x in (v if isinstance(v, list) else [])) if x]
+        if len(out) > most:  # 말없이 자르면 진행자가 읽은 것과 다른 대본이 된다
+            raise HTTPException(422, f"{name}은 한 칸에 {most}줄까지입니다.")
+        return out
     topics = d.get("topics")
     if not isinstance(topics, list) or len(topics) > 60:
         raise HTTPException(422, "이야기 목록이 올바르지 않습니다.")
@@ -525,7 +530,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         return as_host(show)
 
     @app.post("/api/host/{order}")
-    async def command(order: str, show=Depends(host)):
+    async def command(order: str, request: Request, show=Depends(host)):
         if order == "new":  # 방송과 올린 그림을 지운다
             if show.state in ("live", "paused"):
                 show.finish()
@@ -535,6 +540,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             saved.unlink(missing_ok=True)
             show.tell_state()
             return as_host(show)
+        if order == "start" and await request.body() and (await request.json()).get("digest") != script.digest(show.script or {}):
+            raise HTTPException(409, "대본이 바뀌었습니다. 다시 읽고 승인하세요.")
         if order == "start" and making:
             raise HTTPException(409, "자세를 만드는 중입니다. 다 만든 뒤 시작하세요.")
         do = {"start": show.start, "pause": show.pause, "resume": show.resume, "end": show.finish}.get(order)

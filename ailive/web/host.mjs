@@ -133,9 +133,10 @@ $('findVoice').onclick = act(async () => {
 });
 $('voice').onchange = act(async () => {
   const a = mine();
-  if (a) studio = await api('PUT', `avatars/${a.key}/voice`, { name: $('voice').value });
-  form.character.voice = a ? null : $('voice').value;
-  drawCharacter();
+  try {
+    if (a) studio = await api('PUT', `avatars/${a.key}/voice`, { name: $('voice').value });
+    form.character.voice = a ? null : $('voice').value;
+  } finally { drawCharacter(); } // 저장하지 못했으면 방송에 나갈 목소리로 되돌려 보인다
 });
 let sample = null;
 $('hear').onclick = act(async () => {
@@ -223,8 +224,9 @@ function goodForm(p, redraw, views) {
   }));
   const file = el('input', { type: 'file', multiple: true, accept: 'image/png,image/webp,image/jpeg' });
   file.onchange = act(async () => {
-    for (const f of [...file.files].slice(0, 5 - p.photos.length)) { const u = await hold(() => put(f, 'photo')); if (u) p.photos.push(u); }
-    redraw();
+    try {
+      for (const f of [...file.files].slice(0, 5 - p.photos.length)) { const u = await hold(() => put(f, 'photo')); if (u) p.photos.push(u); }
+    } finally { redraw(); } // 하나가 안 되어도 들어간 것은 보인다
   });
   return el('div', { className: 'good' },
     el('div', { className: 'nums' }, field('상품 이름', p.name, (v) => { p.name = v; }, { maxLength: 40 }), field('가격(원)', p.price || '', (v) => { p.price = v; }, { type: 'number', min: 1 }), field('수량', p.stock, (v) => { p.stock = v; }, { type: 'number', min: 1 })),
@@ -297,9 +299,7 @@ function solid(p, redraw, views) {
   const box = el('div', {}, el('label', {}, '3D 파일(GLB 1개, 50MB까지, 없어도 됩니다)', file), info);
   file.onchange = act(async () => {
     if (!file.files[0]) return;
-    const url = await hold(() => put(file.files[0], 'model', (x) => { info.textContent = x; })).finally(() => { info.textContent = ''; });
-    if (url) p.model = url;
-    redraw();
+    try { p.model = await hold(() => put(file.files[0], 'model', (x) => { info.textContent = x; })) ?? p.model; } finally { redraw(); }
   });
   if (p.model) {
     const view = el('div', { className: 'solid' });
@@ -354,10 +354,11 @@ async function saveSetup() {
   const [mine, old] = [lines, new Set(show.setup.products.map((p) => p.id))];
   const data = await api('PUT', 'setup', form);
   take(data);
-  if (!mine || !data.script) return false;
+  if (!mine) return false;
   const ids = new Set(data.setup.products.map((p) => p.id));
-  const added = data.script.topics.filter((t) => !old.has(t.product));
+  const added = (data.script?.topics ?? []).filter((t) => !old.has(t.product));
   lines = { ...mine, topics: [...mine.topics.filter((t) => ids.has(t.product)), ...added] };
+  if (JSON.stringify(lines) !== JSON.stringify(data.script)) changed(); // 서버가 승인했다는 것은 서버의 대본이다. 보이는 대본이 다르면 승인한 것이 아니다
   drawScript();
   return added.length > 0;
 }
@@ -448,9 +449,10 @@ $('savedOnes').onchange = () => {
 };
 $('dropSaved').onclick = act(async () => {
   if (!confirm('이 캐릭터와 만든 자세, 3D 파일을 지울까요? 다시 만들려면 그림을 또 써야 합니다.')) return;
-  await api('DELETE', `avatars/${mine().key}`);
+  const { key: id } = mine();
+  await api('DELETE', `avatars/${id}`);
   form.character = pickCard(form.card);
-  studio = await api('GET', 'avatars');
+  studio.saved = studio.saved.filter((a) => a.key !== id);
   changed();
   drawCharacter();
 });
@@ -510,9 +512,9 @@ $('write').onclick = act(async () => {
   $('writing').textContent = 'AI가 상품 정보를 읽고 대본을 쓰고 있어요. 30초쯤 걸려요. 그동안 준비 칸은 잠가 둡니다.';
   try {
     await locked(async () => {
-      lines = null;
       await saveSetup();
-      const data = await api('POST', 'script');
+      changed();
+      const data = await api('POST', 'script'); // 실패하면 고치던 대본이 그대로 남는다
       take(data);
       $('writing').textContent = data.by_ai ? '다 썼어요. 위의 노란 빈칸과 아래 대본을 확인하세요.' : 'AI를 부르지 못해 상품 정보를 그대로 읽는 대본을 만들었어요.';
     }, true);
@@ -521,13 +523,19 @@ $('write').onclick = act(async () => {
 $('approve').onclick = act(() => locked(async () => {
   if (!lines) throw new Error('대본을 먼저 만들어 주세요.');
   const added = await saveSetup();
+  changed(); // 끝까지 가야 승인한 것이다
   const data = await api('PUT', 'script', lines);
   if (data.errors.length) { alertUser(`고쳐야 승인할 수 있습니다.\n${data.errors.join('\n')}`); return; }
   if (added) { take(data); alertUser('더한 상품의 이야기를 대본 끝에 붙이고, 정보에 없는 것을 노란 빈칸으로 남겼습니다. 읽고 다시 승인하세요.'); return; }
   take(await api('POST', 'approve', { digest: data.digest }));
 }));
-for (const [id, order, ask] of [['start', 'start'], ['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {
-  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; const go = async () => { if (order === 'start') await saveSetup(); take(await api('POST', order)); }; await (order === 'start' ? locked(go) : go()); });
+$('start').onclick = act(() => locked(async () => {
+  await saveSetup();
+  if (!show.approved) throw new Error('보이는 대본을 승인해야 시작할 수 있습니다. 읽고 다시 승인하세요.');
+  take(await api('POST', 'start', { digest: show.digest }));
+}));
+for (const [id, order, ask] of [['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {
+  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; take(await api('POST', order)); });
 }
 
 (function frame() { const now = performance.now(); preview.draw(trying, now); requestAnimationFrame(frame); })();
