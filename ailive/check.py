@@ -11,14 +11,15 @@ from .speech import UNITS
 
 BAD, ONLY_NICK = json.loads((Path(__file__).parent / "bad_words.json").read_text("utf-8")).values()  # 뒤의 것은 "써 보지 못했어요"처럼 말 속에서는 욕이 아니다
 UNKNOWN = "그건 상품 정보에 없어서 지금은 모르겠어요."
-PROMISES = {"할인": r"할인|세일|특가|깎아|반값|최저가", "쿠폰": r"쿠폰|적립|포인트|상품권", "덤": r"사은품|증정|덤으로|하나 더 드|공짜|무료로",
+PROMISES = {"할인": r"할인|세일|특가|깎아|반값|최저가", "쿠폰": r"쿠폰|적립|포인트|상품권", "덤": r"1\s?\+\s?1|원\s?플러스|(?:하나|한|두|\d)\s?개?\s?(?:씩\s?)?더\s?(?:드|줘|얹|챙)|사은품|증정|덤으로|하나 더 드|공짜|무료로",
             "배송": r"무료\s?배송|배송비|당일\s?배송|내일\s?(?:도착|받)|모레\s?(?:도착|받)|(?:오늘|내일|모레|이번 주|다음 주)[^.!?]{0,12}(?:도착|배송|받아\s?보)",
             "환불": r"환불|반품|교환", "보증": r"보증|무상\s?수리|A/?S"}
+NOT = re.compile(r"없|모르|몰라|아니[에라]|아닙|않|안 [돼되됩해하]|못 [해하드]|불가|말할 수")
 PRETEND = re.compile(r"(?:제가|저도|저는|살구도|살구가|직접)[^.!?]{0,14}(?:써|쓰|먹어|마셔|발라|입어|신어|사용해)\s?(?:봤|보니|본|보면서|왔|고 있|는데|요)"
                      r"|써\s?보니|먹어\s?보니|발라\s?보니|입어\s?보니|제\s?(?:피부|집|방|부엌|주방)")
 DENY = re.compile(r"써\s?보(?:지|진|질)|못\s?(?:써|먹|발|입|마|신)|안\s?(?:써|먹|발|입)|쓸 수 없|못 하|수 없")
 BOAST = re.compile(r"1\s?위|일\s?위|최저가|최고의?|유일한?|100\s?%\s?(?:안전|만족|보장)|완벽|절대|무조건|보장|효능|치료|낫게|의사도?\s?추천|국내\s?최초|세계\s?최초")
-HUMAN = re.compile(r"(?:저는?|제가|살구는?)\s?(?:진짜\s?|정말\s?)?(?:사람(?:이에요|입니다|이랍니다|이죠)|인간(?:이에요|입니다))")
+HUMAN = re.compile(r"(?:저는|제가)[^.!?]{0,20}\s사람(?:이라서?(?![고는도면])|이에요|입니다|이거든)|(?:저는?|제가|살구는?)\s?(?:진짜\s?|정말\s?)?(?:사람(?:이에요|입니다|이랍니다|이죠)|인간(?:이에요|입니다))")
 MEASURE = ("원", "ml", "g", "cm", "%")
 TITLES = ("손", "사장", "선생", "판매자", "부모", "어머", "아버", "형", "누", "언니", "스", "해", "달", "별", "왕", "주인", "고객", "이웃")
 COUNTS = ("개", "명", "가지", "회", "번째", "분", "잔", "컵", "초", "통", "병", "세트", "상자", "박스", "장", "묶음")
@@ -40,6 +41,15 @@ def dirty(text, words=BAD):
     return any(w in p for w in words for p in parts)
 
 
+PRIVATE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\d(?:[\s.-]?\d){7,}")  # 전자우편, 전화번호, 계좌나 카드 번호
+
+
+def tidy(text):
+    """손님이 보낸 글을 다룰 수 있게 한다. 깨진 글자를 빼고, 연락처와 긴 번호를 가린다."""
+    text = str(text).encode("utf-8", "ignore").decode()
+    return PRIVATE.sub("***", " ".join(text.split()))
+
+
 def mask(text):
     """욕을 가린 글. 띄어 쓰거나 기호를 끼운 것은 글 전체를 가린다."""
     out = text
@@ -57,8 +67,8 @@ def measure(source, n):
 
 def nick(raw):
     """부를 수 있는 닉네임. 욕이 들었거나 읽을 글자가 없으면 '손님'."""
-    name = re.sub(r"[^가-힣A-Za-z0-9 _-]", "", str(raw or ""))[:12].strip()
-    return "손님" if not re.search(r"[가-힣A-Za-z0-9]", name) or dirty(str(raw), BAD + ONLY_NICK) or dirty(name, BAD + ONLY_NICK) else name
+    name = re.sub(r"[^가-힣A-Za-z0-9 _-]", "", tidy(raw or ""))[:12].strip()
+    return "손님" if not re.search(r"[가-힣A-Za-z0-9]", name) or dirty(str(raw), BAD + ONLY_NICK) or dirty(name, BAD + ONLY_NICK) or BOAST.search(name) or any(re.search(w, name) for w in (*PROMISES.values(), r"\d\s?원")) else name
 
 
 def call(who):
@@ -94,9 +104,11 @@ def problems(text, facts, card, names=(), heard=""):
         if not any(equal(n, k) or unit and unit == u and n.value == k.value for k, u in known):
             out.append(f"상품 정보에 없는 수: {said}")
     for name, words in PROMISES.items():
-        m = re.search(words, text)
-        if m and not re.search(words, source) and not re.search(r"없|모르|아니|몰라|못", text[m.end():m.end() + 25]):
-            out.append(f"정하지 않은 {name}: {m[0]}")
+        given = any(re.search(words, f) and not NOT.search(f) for f in facts)  # '환불 불가'는 환불해 준다는 근거가 아니다
+        for m in re.finditer(words, text):
+            if not given and not NOT.search(re.split(r"[.!?]|(?<=[요다죠]),", text[m.end():])[0][:16]):
+                out.append(f"정하지 않은 {name}: {m[0]}")
+                break
     if (m := PRETEND.search(text)) and not DENY.search(text):
         out.append(f"써 본 척하는 말: {m[0]}")
     if (m := BOAST.search(re.sub(r"(?:최저가|1\s?위)[^.!?]{0,16}(?:몰라|모르|없|않)", "", text))) and m[0] not in source:  # '최저가인지는 몰라요'는 괜찮다

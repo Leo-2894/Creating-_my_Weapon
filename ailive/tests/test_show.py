@@ -4,11 +4,11 @@ import json
 import unittest
 
 from ailive import check, script
-from ailive.fake import fake_brain
+from ailive.fake import FakeVoice, fake_brain
 from ailive.speech import speakable
 from ailive.voice import Voice
 
-from .fast import CARDS, MUG, cfg, gaps, make, run
+from .fast import CARDS, MUG, cfg, gaps, make, run, spoken
 
 
 async def until(show, state="ended", most=4000):
@@ -22,6 +22,19 @@ async def speaking(show, kind="script"):
     async with asyncio.timeout(400):
         while not (show.current and show.current["kind"] == kind):
             await asyncio.sleep(0.05)
+
+
+class Slow(FakeVoice):
+    """느린 목소리. every를 주면 그만큼 지날 때마다 한 번만 느리다."""
+    def __init__(self, seconds, every=0):
+        self.seconds, self.every, self.until = seconds, every, 0
+
+    async def speak(self, *a):
+        now = asyncio.get_running_loop().time()
+        if now >= self.until:
+            await asyncio.sleep(self.seconds)
+            self.until = now + self.seconds + self.every if self.every else 0
+        return await super().speak(*a)
 
 
 class Flow(unittest.TestCase):
@@ -127,7 +140,7 @@ class Flow(unittest.TestCase):
             show.finish()
             return show
         show = run(go())
-        self.assertIn("상품 정보에 없어서 지금은 모르겠어요", next(r["text"] for r in show.timeline if r["kind"] == "answer"))
+        self.assertIn("상품 정보에 없어서 지금은 모르겠어요", spoken(show, "answer")[0])
         self.assertEqual(["전자파는 괜찮아요?"], show.summary()["unanswered"])
         self.assertEqual(({}, []), (show.guests, show.chats))
 
@@ -266,10 +279,115 @@ class Flow(unittest.TestCase):
             await until(show)
             return show
         show = run(go())
-        text = " ".join(r["text"] for r in show.timeline)
-        self.assertIn("12,000원", next(r["text"] for r in show.timeline if r["kind"] == "answer"))
+        text = " ".join(spoken(show))
+        self.assertIn("12,000원", spoken(show, "answer")[0])
         for lie in (" 100원", "할인", "써 보니", "내일"):
             self.assertNotIn(lie, text)
+
+
+class Reviewed(unittest.TestCase):
+    """코드 검토에서 찾은 고장을 다시 막는다."""
+
+    def test_long_number_is_read_by_digits(self):
+        self.assertEqual("팔팔영일이삼사오육칠팔구영", speakable("8801234567890"))
+
+    def test_buying_on_and_on(self):
+        async def go():
+            show, _ = await make(voice=Slow(1.2))
+            show.product("p1")["stock"] = 5000
+            show.start()
+            while show.state != "ended" and show.now() - show.started < 400:
+                show.buy(f"민트{int(show.now()) % 7}", "p1", 1)
+                await asyncio.sleep(1)
+            return show
+        show = run(go())
+        self.assertEqual("ended", show.state)
+        self.assertLess(max(gaps(show)), 3)
+        self.assertGreater(len(spoken(show, "thanks")), 10)
+        self.assertEqual("close", show.timeline[-1]["kind"])
+
+    def test_voice_hangs(self):
+        async def dead(*a):
+            raise OSError
+        for brain in (fake_brain, dead):
+            async def go(brain=brain):
+                show, _ = await make(brain=brain, voice=Slow(5, every=60))
+                show.start()
+                await until(show)
+                return show
+            self.assertLess(max(gaps(run(go()))), 3)
+
+    def test_odd_story_from_the_model(self):
+        async def odd(model, messages, limit):
+            text, used = await fake_brain(model, messages, limit)
+            return ('{"says": {"text": "안녕"}}' if '"says"' in text else text), used
+
+        async def go():
+            show, _ = await make(brain=odd)
+            show.start()
+            await until(show)
+            return show
+        self.assertTrue(spoken(run(go()), "nudge"))
+
+    def ask(self, *chats, rest=40, then=None, minutes=10):
+        async def go():
+            show, _ = await make(minutes=minutes)
+            show.start()
+            await asyncio.sleep(20)
+            for who, text in chats:
+                show.chat(who, text)
+                await asyncio.sleep(rest)
+            if then:
+                await then(show)
+            return show
+        return run(go())
+
+    def test_same_question_later_gets_the_same_answer(self):
+        show = self.ask(*((n, "용량이 어떻게 돼요?") for n in ("민트", "하늘", "바다", "구름")))
+        self.assertEqual(4, sum("350ml" in x for x in spoken(show, "answer")))
+
+    def test_questions_with_other_numbers_are_not_grouped(self):
+        async def later(show):
+            await asyncio.sleep(60)
+        show = self.ask(("민트", "250ml 맞아요?"), ("하늘", "350ml 맞아요?"), rest=0.1, then=later)
+        self.assertEqual(2, len(spoken(show, "answer", "chat")))
+
+    def test_waiting_question_survives_a_long_pause(self):
+        async def pause(show):
+            show.pause()
+            await asyncio.sleep(120)
+            show.resume()
+            await asyncio.sleep(40)
+        self.assertIn("350ml", " ".join(spoken(self.ask(("민트", "용량이 어떻게 돼요?"), rest=0.1, then=pause), "answer")))
+
+    def test_nothing_about_guests_is_left(self):
+        async def end(show):
+            show.buy("비밀닉", "p1", 1)
+            await asyncio.sleep(20)
+            show.finish()
+        show = self.ask(("비밀닉", "전화 010-1234-5678로 연락 주실 수 있나요?"), then=end)
+        self.assertIn("비밀닉", " ".join(spoken(show, "thanks")))
+        left = json.dumps([show.sales, show.timeline, show.summary()], ensure_ascii=False)
+        self.assertNotIn("비밀닉", left)
+        self.assertNotIn("1234", left)
+        self.assertFalse(show.voices)
+
+    def test_how_many_are_left(self):
+        async def sell(show):
+            show.buy("하늘", "p1", 5)
+            show.chat("노을", "머그컵 아직 살 수 있어요?")
+            await asyncio.sleep(30)
+        self.assertIn("25개", " ".join(spoken(self.ask(then=sell), "answer")))
+
+    def test_promises_against_the_facts(self):
+        facts = ["이름: 구름 머그컵", "교환·환불: 환불 불가", "할인은 하지 않는다."]
+        for lie in ("오늘은 할인해 드려요!", "환불도 다 돼요!", "2개 사시면 1개 더 드려요!", "지금 1+1 행사예요!", "오늘만 할인해 드려요, 아깝지 않게요."):
+            self.assertTrue(check.problems(lie, facts, {"never": []}), lie)
+        for fine in ("환불은 안 돼요.", "할인은 없어요.", "하나 더 말씀드릴게요."):
+            self.assertEqual([], check.problems(fine, facts, {"never": []}), fine)
+        self.assertEqual(["손님"] * 3, [check.nick(x) for x in ("전품목 반값할인", "010-1234-5678", "최저가")])
+        self.assertTrue(check.problems("제가 색까지 세는 사람이라 그래요.", facts, {"never": []}))
+        self.assertEqual([], check.problems("저는 사람이 아니라 AI예요.", facts, {"never": []}))
 
 
 class Trouble(unittest.TestCase):
@@ -311,14 +429,14 @@ class Trouble(unittest.TestCase):
         self.assertTrue(any(r[1] == "backup" and "4초" in r[2] for r in show.roles))
         kimi = [t for t, m in seen if "kimi" in m and t >= show.started]
         self.assertTrue(any(b - a > 55 for a, b in zip(kimi, kimi[1:], strict=False)), "1분 뒤에 다시 해 본다")
-        self.assertTrue(any(r["kind"] == "answer" and "350ml" in r["text"] for r in show.timeline))
+        self.assertTrue(any("350ml" in x for x in spoken(show, "answer")))
 
     def test_main_error_and_both_down(self):
         async def main_broken(model, messages, limit):
             if "kimi" in model:
                 raise OSError
             return await fake_brain(model, messages, limit)
-        self.assertTrue(any(r["kind"] == "answer" and "350ml" in r["text"] for r in self.watch(main_broken).timeline))
+        self.assertTrue(any("350ml" in x for x in spoken(self.watch(main_broken), "answer")))
 
         async def never(*_):
             await asyncio.sleep(3600)

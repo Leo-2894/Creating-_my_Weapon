@@ -31,6 +31,7 @@ class Voice:
         self.tts, self.styles = None, {}
         self.pool = ThreadPoolExecutor(2, thread_name_prefix="voice")
         self.down_until = 0.0
+        self.turn = asyncio.Semaphore(2)  # 차례를 기다린 시간은 고장으로 세지 않는다
 
     @property
     def ok(self):
@@ -75,9 +76,11 @@ class Voice:
     async def speak(self, text, name="F1", speed=1.05):
         """(소리, 길이 ms, 입 모양). 만들지 못하면 소리는 None이다."""
         if self.ok:
-            job = asyncio.get_running_loop().run_in_executor(self.pool, self._make, text, name, speed)
             try:
-                return await asyncio.wait_for(job, self.cfg["timeout_s"])
+                async with self.turn:
+                    if self.ok:
+                        job = asyncio.get_running_loop().run_in_executor(self.pool, self._make, text, name, speed)
+                        return await asyncio.wait_for(job, self.cfg["timeout_s"])
             except Exception as e:  # noqa: BLE001
                 self._broken(e)
         ms = guess_ms(text)

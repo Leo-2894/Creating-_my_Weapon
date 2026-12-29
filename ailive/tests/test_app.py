@@ -3,6 +3,7 @@ import io
 import json
 import struct
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -97,6 +98,16 @@ class Server(unittest.TestCase):
             while (m := ws.receive_json())["t"] != "no":
                 pass
             self.assertIn("10개까지", m["why"])
+            time.sleep(0.8)  # 연달아 보내면 막힌다
+            ws.send_json({"t": "chat", "nick": "민트\ud800", "text": "hi \ud800"})  # 깨진 글자가 모두의 화면을 멈추지 않는다
+            ws.send_json({"t": "ping", "c": "아님"})
+            ws.send_json({"t": "ping", "c": 1})
+            while (m := ws.receive_json())["t"] != "chat":
+                pass
+            self.assertEqual(("민트", "hi"), (m["nick"], m["text"]))
+            while (m := ws.receive_json())["t"] != "pong":
+                pass
+            self.assertEqual(1, m["c"])
         self.assertEqual("ended", do("end").json()["state"])
         self.assertEqual("draft", do("new").json()["state"])
         self.assertFalse((Path(self.dir.name) / "media").exists())

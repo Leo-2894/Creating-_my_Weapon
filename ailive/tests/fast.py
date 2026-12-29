@@ -51,7 +51,13 @@ async def make(brain=fake_brain, voice=None, minutes=5, products=None, card="sal
     show.setup = {"card": CARDS[card], "minutes": minutes, "spin_people": 5, "character": {"image": None, "mouth": None}, "products": copy.deepcopy(products or [MUG])}
     show.script, _, _ = await script.write(show.brain, show.card, show.products, minutes)
     show.approve(script.digest(show.script))
+    show.out = out
     return show, out
+
+
+def spoken(show, *kinds):
+    """시청자가 들은 말. 끝난 방송의 기록에서는 손님에게 한 말이 지워진다."""
+    return [m["text"] for m in show.out if m["t"] == "say" and (not kinds or m["kind"] in kinds)]
 
 
 def gaps(show):

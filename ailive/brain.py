@@ -130,12 +130,14 @@ class Brain:
         loop, began = asyncio.get_running_loop(), asyncio.get_running_loop().time()
         if self.money.spent():
             raise BrainDown("금액 한도")
+        called = False
         try:
             async with self.gate, asyncio.timeout(timeout):  # 차례를 기다린 시간은 고장으로 세지 않는다
+                called = True
                 text, used = await self.call(self.cfg["models"][role]["name"], messages, limit)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
+        except BaseException as e:  # 취소한 것도 센다. 차례를 기다리다 취소된 것은 부르지 않았으므로 빼놓는다
+            if isinstance(e, asyncio.CancelledError) and not called:
+                raise
             # 답을 받지 못해도 요금은 나올 수 있으므로 넉넉히 센다: 넣은 글 두 글자에 한 토큰, 답은 한도의 절반
             self.money.add(role, loop.time() - began, sum(len(m["content"]) for m in messages) // 2, 0, limit // 2, note + " 실패")
             raise

@@ -227,7 +227,7 @@ $('approve').onclick = act(async () => {
   take(await api('POST', 'approve', { digest: data.digest }));
 });
 for (const [id, order, ask] of [['start', 'start'], ['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {
-  $(id).onclick = act(async () => { if (!ask || confirm(ask)) take(await api('POST', order)); });
+  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; if (order === 'start') await saveSetup(); take(await api('POST', order)); });
 }
 
 (function frame() { const now = performance.now(); preview.draw(pose(trying, now)); requestAnimationFrame(frame); })();

@@ -62,7 +62,7 @@ class Hub:
 def text(value, most, name):
     if not isinstance(value, str) or len(value) > most:
         raise HTTPException(422, f"{name}이(가) 없거나 너무 깁니다.")
-    return value.strip()
+    return value.encode("utf-8", "ignore").decode().strip()
 
 
 def whole(value, low, high, name):
@@ -329,7 +329,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                 if not isinstance(m, dict):
                     continue
                 kind, now = m.get("t"), show.now()
-                if kind == "ping":
+                if kind == "ping" and isinstance(m.get("c"), int | float):
                     line.put_nowait(json.dumps({"t": "pong", "c": m.get("c"), "s": show.stamp()}))
                 elif kind == "host" and secrets.compare_digest(str(m.get("key")).encode(), key.encode()):
                     hub.lines[sock] = (line, "host")

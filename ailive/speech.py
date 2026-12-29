@@ -53,6 +53,8 @@ UNITS = {"ml": "밀리리터", "l": "리터", "kg": "킬로그램", "g": "그램
 def sino(n):
     if n == 0:
         return "영"
+    if n >= 10**12:  # 바코드 같은 긴 번호는 한 글자씩 읽는다
+        return "".join(SINO[int(d)] for d in str(n))
     out = ""
     for big, name in ((10**8, "억"), (10**4, "만"), (1, "")):
         part, n = n // big, n % big
