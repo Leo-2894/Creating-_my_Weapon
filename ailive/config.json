@@ -13,6 +13,7 @@
   "usd_per_hour": 3,
   "usd_per_show": 5,
   "voice": {"threads": 4, "steps": 8, "timeout_s": 5, "retry_s": 60},
+  "astra": {"model": "gpt-6.3-astra", "parallel": 3, "timeout_s": 420, "max_images": 40},
   "gap_ms": 350,
   "ahead": 2,
   "wait_urgent_s": 2,

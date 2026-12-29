@@ -6,7 +6,6 @@ import re
 from dataclasses import dataclass, field
 
 FACES = ("neutral", "relaxed", "happy", "surprised", "sad")
-MOTIONS = ("idle", "greet", "show", "nod", "think", "bow")
 VIEWS = ("front", "back", "turn")
 
 
@@ -15,7 +14,7 @@ class Say:
     kind: str  # open, script, answer, chat, thanks, stock, spin, nudge, close
     text: str
     face: str = "neutral"
-    motion: str = "idle"
+    motion: str | None = None  # 모션 번호(AI가 고름)나 상황(코드가 정함). 말할 때 하나로 정해진다
     product: str | None = None
     view: str = "front"
     topic: str | None = None
@@ -30,12 +29,12 @@ class Say:
 
     def __post_init__(self):
         self.face = self.face if self.face in FACES else "neutral"
-        self.motion = self.motion if self.motion in MOTIONS else "idle"
+        self.motion = self.motion if isinstance(self.motion, str) else None
         self.view = self.view if self.view in VIEWS else "front"
 
-    def bundle(self, at):
-        """화면에 넘기는 모양. at: 말하기 시작하는 서버 시각(ms)."""
-        return {"v": 0, "id": self.id, "kind": self.kind, "text": self.text, "face": self.face, "motion": self.motion,
+    def bundle(self, at, move):
+        """화면에 넘기는 모양. at: 말하기 시작하는 서버 시각(ms), move: 이번에 할 모션(LC-99)."""
+        return {"v": 0, "id": self.id, "kind": self.kind, "text": self.text, "face": self.face, "motion": move["id"], "when": move["when"], "moves": {"flat": move["flat"], "solid": move["solid"]},
                 "product": self.product, "view": self.view, "reply": self.reply, "at": round(at), "ms": self.ms,
                 "voice": f"/voice/{self.id}" if self.audio else None, "mouth": self.mouth}
 

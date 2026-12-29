@@ -1,8 +1,7 @@
 // 준비 화면. 진행자의 열쇠는 이 탭에만 두고, 주소에서는 바로 지운다.
-import { createCharacter } from './core/character.mjs';
 import { shrinkImage } from './core/image.mjs';
 import { createLink } from './core/link.mjs';
-import { pose } from './core/stage.mjs';
+import { createPerformer } from './core/performer.mjs';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -15,7 +14,8 @@ let show = null; // 서버가 준 방송
 let form = null; // 고치고 있는 준비 내용
 let lines = null; // 고치고 있는 대본
 let link = null;
-const preview = createCharacter($('preview'));
+const preview = (window.__performer = createPerformer($('preview'), { onKind: (kind, why) => { if (why) $('bodyInfo').textContent = why; } }));
+let studio = null; // 저장한 캐릭터, 자세, 모션, 로그인 상태
 let trying = null;
 
 const alertUser = (text) => { $('alert').textContent = text ?? ''; $('alert').hidden = !text; };
@@ -42,10 +42,11 @@ function take(data) {
   lines = structuredClone(data.script);
   draw();
 }
-const pickCard = (id) => { const c = show.cards.find((x) => x.id === id); return { image: c.image, mouth: c.mouth }; };
+const pickCard = (id) => { const c = show.cards.find((x) => x.id === id); return { image: c.image, mouth: c.mouth, kind: '2d' }; };
 
 async function load() {
   try {
+    studio = await api('GET', 'avatars');
     take(await api('GET', 'show'));
     sessionStorage.setItem('ailive-key', key);
     $('login').hidden = true;
@@ -85,7 +86,59 @@ function draw() {
   drawGoods();
   drawScript();
 }
-function drawCharacter() { preview.set(form.character); $('mouthSize').value = form.character.mouth?.size ?? 0.12; }
+const mine = () => studio.saved.find((a) => a.image === form.character.image); // 지금 고른 저장한 캐릭터
+function drawCharacter() {
+  $('mouthSize').value = form.character.mouth?.size ?? 0.12;
+  const a = mine();
+  const poses = Object.fromEntries(Object.entries(a?.poses ?? {}).filter(([, p]) => p.on).map(([n, p]) => [n, { url: p.url, mouth: p.mouth }]));
+  preview.set({ ...form.character, poses, body: a?.body && { url: `/avatar/${a.key}/${a.body.file}`, face: a.body.face } });
+  drawStudio(a);
+}
+function drawStudio(a) {
+  const { names, login, used, most, motions, whens } = studio;
+  const doing = Object.values(a?.work ?? {}).filter((x) => x === '만드는 중').length;
+  $('login2').hidden = login;
+  $('savedOnes').replaceChildren(el('option', { value: '', textContent: '고르지 않음', selected: !a }), ...studio.saved.map((x, i) => el('option', { value: x.image, textContent: `캐릭터 ${studio.saved.length - i} (자세 ${Object.keys(x.poses).length}장${x.body ? ', 3D' : ''})`, selected: x === a })));
+  $('dropSaved').hidden = !a;
+  for (const r of document.getElementsByName('kind')) { r.checked = r.value === (form.character.kind ?? '2d'); r.disabled = r.value === '3d' && !a?.body; }
+  const missing = Object.keys(names).filter((n) => !a?.poses[n]);
+  $('makePoses').textContent = missing.length ? `자세 ${missing.length}장 만들기` : '자세를 모두 만들었습니다';
+  $('makePoses').disabled = !login || !missing.length || doing > 0;
+  $('making').textContent = `${doing ? `만드는 중: ${doing}장 남음(한 장에 1~2분, 동시에 3장). ` : ''}지금까지 만든 그림 ${used}장, 한도 ${most}장`;
+  $('poses').replaceChildren(...(a ? Object.entries(names).map(([n, label]) => {
+    const [p, work] = [a.poses[n], a.work[n]];
+    const shot = el('div', { className: `shot${p && !p.on ? ' off' : ''}` }, ...(p ? [el('img', { src: p.url, alt: `${label} 자세` })] : [work ?? '없음']));
+    if (p?.mouth) shot.append(Object.assign(el('i'), { style: `left:${p.mouth.x * 100}%;top:${p.mouth.y * 100}%` }));
+    if (p) shot.onclick = act(async (e) => {
+      const box = shot.getBoundingClientRect();
+      await changePose(a, n, { mouth: { x: (e.clientX - box.left) / box.width, y: (e.clientY - box.top) / box.height, size: p.mouth?.size ?? 0.025, tilt: p.mouth?.tilt ?? 0 } });
+    });
+    const again = el('button', { type: 'button', textContent: p ? '다시 만들기' : '만들기', disabled: !login || work === '만드는 중' });
+    again.onclick = act(() => make(a.key, [n]));
+    const off = el('button', { type: 'button', textContent: p?.on ? '빼기' : '넣기', hidden: !p });
+    off.onclick = act(() => changePose(a, n, { on: !p.on }));
+    return el('figure', {}, shot, el('b', { textContent: label }), ...(p && work ? [el('small', { textContent: work })] : []), el('div', { className: 'bar' }, again, off));
+  }) : []));
+  const old = $('motions').value;
+  $('motions').replaceChildren(...Object.entries(whens).map(([w, label]) => el('optgroup', { label }, ...motions.filter((m) => m.when === w).map((m) => el('option', { value: m.id, textContent: `${m.name}${m.own ? ' (직접 만듦)' : ''}` })))));
+  if (motions.some((m) => m.id === old)) $('motions').value = old;
+  drawMotion();
+  if (doing && !watching) watching = setTimeout(async () => { watching = null; try { studio = await api('GET', 'avatars'); drawCharacter(); } catch (e) { alertUser(e.message); } }, 2500);
+}
+let watching = null;
+const chosen = () => studio.motions.find((m) => m.id === $('motions').value);
+function drawMotion() { $('dropMotion').hidden = !chosen()?.own; }
+async function make(id, poses) { studio = await api('POST', `avatars/${id}/poses`, { names: poses }); drawCharacter(); }
+async function changePose(a, name, change) { studio = await api('PUT', `avatars/${a.key}/poses/${name}`, change); drawCharacter(); }
+// 고른 그림을 저장한 캐릭터로 바꾼다. 이미 저장한 것이면 그대로 쓴다.
+async function keepCharacter() {
+  if (!mine()) {
+    form.character.image = (await api('POST', 'avatars', { image: form.character.image })).image;
+    studio = await api('GET', 'avatars');
+    changed();
+  }
+  return mine().key;
+}
 
 function field(label, value, set, props = {}) {
   const input = el(props.rows ? 'textarea' : 'input', { value, ...props });
@@ -187,12 +240,14 @@ $('charFile').onchange = act(async () => {
   const [f] = $('charFile').files;
   const url = f && await put(f, 'character');
   if (!url) return;
-  form.character = { image: url, mouth: null };
+  form.character = { image: url, mouth: null, kind: '2d' };
+  studio = await api('GET', 'avatars');
   $('charInfo').textContent = notes.get(url);
   changed();
   drawCharacter();
 });
 $('preview').onclick = (e) => {
+  if (preview.kind === '3d' || Object.keys(mine()?.poses ?? {}).length) return; // 자세마다 아래에서 정한다
   const img = $('preview').querySelector('img').getBoundingClientRect();
   const [x, y] = [(e.clientX - img.left) / img.width, (e.clientY - img.top) / img.height];
   if (x < 0 || x > 1 || y < 0 || y > 1) return;
@@ -201,10 +256,72 @@ $('preview').onclick = (e) => {
   drawCharacter();
   tryMouth();
 };
-$('mouthSize').oninput = () => { if (!form.character.mouth) return; form.character.mouth.size = Number($('mouthSize').value); changed(); preview.set(form.character); tryMouth(); };
+$('mouthSize').oninput = () => { if (!form.character.mouth) return; form.character.mouth.size = Number($('mouthSize').value); changed(); drawCharacter(); tryMouth(); };
 $('mouthOff').onclick = () => { form.character.mouth = null; changed(); drawCharacter(); };
-function tryMouth() { trying = { at: performance.now(), ms: 3000, motion: 'greet', face: 'happy', mouth: '0473625140'.repeat(6) }; }
+function tryMouth() { trying = { at: performance.now(), ms: 3000, face: 'happy', mouth: '0473625140'.repeat(6), moves: chosen() }; }
 $('mouthTry').onclick = tryMouth;
+$('savedOnes').onchange = () => {
+  const a = studio.saved.find((x) => x.image === $('savedOnes').value);
+  form.character = a ? { image: a.image, mouth: null, kind: a.body ? '3d' : '2d' } : pickCard(form.card);
+  changed();
+  drawCharacter();
+};
+$('dropSaved').onclick = act(async () => {
+  if (!confirm('이 캐릭터와 만든 자세, 3D 파일을 지울까요? 다시 만들려면 그림을 또 써야 합니다.')) return;
+  await api('DELETE', `avatars/${mine().key}`);
+  form.character = pickCard(form.card);
+  studio = await api('GET', 'avatars');
+  changed();
+  drawCharacter();
+});
+for (const r of document.getElementsByName('kind')) r.onchange = () => { form.character.kind = r.value; changed(); drawCharacter(); };
+$('openLogin').onclick = act(async () => {
+  await api('POST', 'login');
+  $('login2').append(' 열린 창에서 로그인한 뒤 이 화면으로 돌아오세요.');
+});
+window.addEventListener('focus', async () => { if (studio && !studio.login) try { studio = await api('GET', 'avatars'); drawCharacter(); } catch { /* 다음에 다시 본다 */ } });
+$('makePoses').onclick = act(async () => {
+  const id = await keepCharacter();
+  await make(id, Object.keys(studio.names).filter((n) => !mine().poses[n]));
+});
+$('bodyFile').onchange = act(async () => {
+  const [f] = $('bodyFile').files;
+  if (!f) return;
+  const tell = (x) => { $('bodyInfo').textContent = x; };
+  try {
+    if (f.size > 50 * 1048576) throw new Error('50MB보다 큰 파일은 넣을 수 없습니다.');
+    const made = await (await import('./core/model.mjs')).shrinkBody(f, tell);
+    const id = await keepCharacter();
+    studio = await api('PUT', `avatars/${id}/body`, made.blob);
+    const said = `${size(made.from.bytes)}, 면 ${made.from.tris.toLocaleString('ko-KR')}개 → ${size(made.to.bytes)}, 면 ${made.to.tris.toLocaleString('ko-KR')}개 (${(made.ms / 1000).toFixed(1)}초)${made.why ? `\n${made.why}` : ''}`;
+    form.character.kind = '3d';
+    changed();
+    drawCharacter();
+    await preview.ready();
+    if (!preview.body) return;
+    tell(`${said}\n얼굴에서 입의 자리를 찾는 중(30초쯤)`);
+    try {
+      studio = await api('PUT', `avatars/${id}/face`, await preview.body.photo());
+      drawCharacter();
+      tell(said);
+    } catch (e) { tell(`${said}\n입의 자리를 찾지 못했습니다. 고갯짓과 자막으로 말합니다. ${e.message}`); }
+  } catch (e) { tell(''); throw e; } finally { $('bodyFile').value = ''; }
+});
+$('motions').onchange = drawMotion;
+$('tryMotion').onclick = () => { trying = { at: performance.now(), ms: 6000, face: 'neutral', mouth: '0473625140'.repeat(12), moves: chosen() }; };
+$('dropMotion').onclick = act(async () => { studio = await api('DELETE', `motions/${chosen().id}`); drawCharacter(); });
+$('wishForm').onsubmit = act(async (e) => {
+  e.preventDefault();
+  $('wishing').textContent = '모션을 만드는 중(30초쯤)';
+  try {
+    studio = await api('POST', 'motions', { wish: $('wish').value });
+    drawCharacter();
+    $('motions').value = studio.made;
+    drawMotion();
+    $('tryMotion').click();
+    $('wish').value = '';
+  } finally { $('wishing').textContent = ''; }
+});
 $('minutes').oninput = () => { form.minutes = Number($('minutes').value); };
 $('spin').oninput = () => { form.spin_people = Number($('spin').value); };
 $('addGoods').onclick = () => { form.products.push(EMPTY()); changed(); drawGoods(); };
@@ -230,5 +347,5 @@ for (const [id, order, ask] of [['start', 'start'], ['pause', 'pause'], ['resume
   $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; if (order === 'start') await saveSetup(); take(await api('POST', order)); });
 }
 
-(function frame() { const now = performance.now(); preview.draw(pose(trying, now)); requestAnimationFrame(frame); })();
+(function frame() { const now = performance.now(); preview.draw(trying, now); requestAnimationFrame(frame); })();
 load();

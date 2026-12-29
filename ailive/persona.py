@@ -3,7 +3,8 @@ import json
 import random
 from pathlib import Path
 
-from .speech import FACES, MOTIONS
+from .motion import WHEN
+from .speech import FACES
 
 CARDS = Path(__file__).parent / "cards"
 
@@ -41,8 +42,9 @@ class Lines:
         return out
 
 
-def system(card, facts):
+def system(card, facts, motions):
     """방송 내내 바뀌지 않는 앞부분. 같은 글이라 캐시 요금을 받는다. facts: {번호: 글}."""
+    moves = {w: ", ".join(f"{m['id']}({m['name']})" for m in motions if m["when"] == w) for w in WHEN}
     return f"""너는 라이브 방송에서 물건을 파는 AI 진행자 "{card['name']}"이다. 지금 소리 내어 할 말만 만든다.
 
 성격: {card['personality']}
@@ -60,7 +62,8 @@ def system(card, facts):
 - 두 문장 이내, 90자 이내. 이모지, 괄호, 따옴표를 쓰지 않는다. 말하듯이 쓴다.
 - 닉네임은 넘겨받은 것만 부른다. 없으면 여러분이라고 한다. 예문의 ○○은 그 손님의 닉네임 자리다.
 - 말투 예문은 분위기만 참고하고 그대로 쓰지 않는다. 이미 한 말과 같은 농담을 되풀이하지 않는다.
-- face는 {'/'.join(FACES)}, motion은 {'/'.join(MOTIONS)} 가운데 하나다.
+- face는 {'/'.join(FACES)} 가운데 하나다. motion은 아래에서 말의 내용에 가장 맞는 것의 영어 번호다. 방금 쓴 것은 피한다.
+{chr(10).join(f'  {WHEN[w]}: {v}' for w, v in moves.items() if v)}
 JSON만 낸다."""
 
 

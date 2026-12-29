@@ -1,8 +1,7 @@
 // 시청 화면. 소식을 받아 그리기만 한다. 방송의 상태는 서버에만 있다.
-import { createCharacter } from './core/character.mjs';
 import { createLink } from './core/link.mjs';
 import { createPlayer } from './core/player.mjs';
-import { pose } from './core/stage.mjs';
+import { createPerformer } from './core/performer.mjs';
 
 const $ = (id) => document.getElementById(id);
 const won = (n) => `${n.toLocaleString('ko-KR')}원`;
@@ -18,7 +17,7 @@ const started = (window.__started = []); // 소리를 내기 시작한 서버 �
 
 const link = createLink(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`, hear);
 const player = createPlayer(link.now, { log: (x) => started.push({ ...x, wall: Date.now() + x.at - link.now() }) });
-const character = createCharacter($('character'));
+const performer = (window.__performer = createPerformer($('character')));
 const product = () => show?.products.find((p) => p.id === (picked ?? say?.product)) ?? show?.products[0];
 
 function hear(m) {
@@ -69,7 +68,7 @@ function toast(text) {
 function drawState() {
   const { state, card, products } = show;
   $('title').textContent = card && products.length ? `${card}의 라이브: ${products.map((p) => p.name).join(', ')}` : '방송 준비 중';
-  character.set(show.character);
+  performer.set(show.character);
   const text = { draft: '방송을 준비하고 있어요. 이 화면을 열어 두면 시작할 때 바로 보여요.', live: '방송 중이에요!', paused: '잠깐 쉬는 중이에요. 곧 돌아올게요.', ended: '방송이 끝났어요. 함께해 주셔서 고마워요!' }[state];
   $('coverText').textContent = text;
   $('enter').hidden = player.unlocked || state === 'ended';
@@ -100,7 +99,7 @@ function drawGoods() {
   $('photo').hidden = !src;
   if (src && !$('photo').src.endsWith(src)) $('photo').src = src;
   $('photo').alt = `${p.name} 사진`;
-  $('photo').classList.toggle('show', live && say?.motion === 'show');
+  $('photo').classList.toggle('show', live && say?.moves.flat.some((s) => s.pose === 'show'));
   $('thumbs').replaceChildren(...(p.photos.length + !flat > 1 ? [...(flat ? [] : [null]), ...p.photos].map((u, n) => {
     const i = flat ? n : n - 1;
     const b = el('button', u ? undefined : '3D');
@@ -162,7 +161,7 @@ $('buy').onclick = () => { $('no').textContent = ''; link.send({ t: 'buy', nick:
 
 (function frame() {
   const now = link.now();
-  character.draw(pose(say, now));
+  performer.draw(say, now);
   const on = say && show?.state === 'live' && now >= say.at - 50;
   const text = on ? say.text : '';
   if ($('caption').textContent !== text && (on || !say)) $('caption').textContent = text;

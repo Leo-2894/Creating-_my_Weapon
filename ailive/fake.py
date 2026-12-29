@@ -25,13 +25,13 @@ async def fake_brain(model, messages, limit):
         if re.search(r"뒷면|돌려", said["말"]):
             return json.dumps({"kind": "view", "view": "back", "known": True}), used
         if "?" not in said["말"] and not found:
-            return json.dumps({"kind": "chat", "known": True, "text": f"{said['닉네임']}님 반가워요! {TAILS[turn[0] % 8]}.", "face": "happy", "motion": "greet"}, ensure_ascii=False), used
+            return json.dumps({"kind": "chat", "known": True, "text": f"{said['닉네임']}님 반가워요! {TAILS[turn[0] % 8]}.", "face": "happy"}, ensure_ascii=False), used
         if not found:
             return json.dumps({"kind": "question", "known": False}), used
-        return json.dumps({"kind": "question", "known": True, "facts": [found[0]], "text": f"{said['닉네임']}님, 정보에 이렇게 적혀 있어요. {found[1].rstrip('.')}.", "face": "happy", "motion": "nod"},
+        return json.dumps({"kind": "question", "known": True, "facts": [found[0]], "text": f"{said['닉네임']}님, 정보에 이렇게 적혀 있어요. {found[1].rstrip('.')}.", "face": "happy"},
                           ensure_ascii=False), used
     lines = json.loads(re.search(r"승인된 대본: (.+)", user)[1])
-    says = [{"text": f"{x.rstrip('.!')}. {TAILS[(turn[0] + i) % 8]}.", "face": "happy", "motion": "show"} for i, x in enumerate(lines[:3])]
+    says = [{"text": f"{x.rstrip('.!')}. {TAILS[(turn[0] + i) % 8]}.", "face": "happy"} for i, x in enumerate(lines[:3])]
     return json.dumps({"says": says}, ensure_ascii=False), used
 
 
