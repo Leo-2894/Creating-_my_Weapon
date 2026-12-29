@@ -453,6 +453,10 @@ class Show:
         self._missed(job.data["chats"][0][1], sure=True)
         return Say(job.kind, self.lines.line("cannot"), "sad", "unknown", job.data["shown"])
 
+    def _how_many(self, job, p):
+        job.data["left"] = (p, p["stock"])
+        return Say(job.kind, self.lines.line("low" if p["stock"] else "soldout", item=p["name"], item_i=with_josa(p["name"], "이가"), n=p["stock"]), "neutral", "low", p["id"])
+
     async def _think(self, job):
         """답 하나. 이름은 부르지 않는다. 일반 채팅에 할 말이 없으면 None."""
         who, text = job.data["chats"][0]
@@ -493,7 +497,7 @@ class Show:
             return Say(job.kind, rest or final, got.get("face"), got.get("motion"), p["id"])
         if STOCK.search(text):
             p = next((x for x in self.products if x["name"] in text or x["name"].split()[-1] in text), p)
-            return Say(job.kind, self.lines.line("low" if p["stock"] else "soldout", item=p["name"], item_i=with_josa(p["name"], "이가"), n=p["stock"]), "neutral", "low", p["id"])
+            return self._how_many(job, p)
         if final is None and PRICE.search(text):  # 값은 AI 없이도 코드가 답한다
             p = next((x for x in self.products if x["name"] in text), p)
             return Say(job.kind, self.lines.line("price", who=WHO, item=p["name"], price=f"{p['price']:,}원"), "neutral", "price", p["id"])
@@ -660,6 +664,11 @@ class Show:
                 if best.kind == "stock" and best.data["left"] != self.product(best.data["product"])["stock"]:
                     best.say = None  # 말하기 전에 수량이 또 바뀌었다
                     best.task = self._spawn(best.data["make"]())
+                    continue
+                if best.kind in ("answer", "chat") and (left := best.data.get("left")) and left[0]["stock"] != left[1]:  # 답을 만든 뒤에 팔렸다
+                    best.task.cancel()
+                    best.say, best.data["named"], best.data["base"] = None, 0, self._how_many(best, left[0])
+                    best.task = self._spawn(self._name(best))
                     continue
                 self.jobs.remove(best)
                 self.chats_in_row = self.chats_in_row + 1 if best.kind == "chat" else 0

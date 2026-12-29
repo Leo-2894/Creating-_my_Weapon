@@ -619,6 +619,21 @@ class Asked(unittest.TestCase):
         for a, b in (("250ml 맞아요?", "350ml 맞아요?"), ("이거 돼요?", "있나요?"), ("식기세척기 돼요?", "식기건조기 돼요?")):
             self.assertFalse(check.same_ask(a, b), a)
 
+    def test_stock_answer_is_fresh(self):
+        async def go():
+            show, _ = await make()
+            show.start()
+            await speaking(show)
+            show.ask("민트", "용량 알려 주세요")
+            show.ask("하늘", "몇 개 남았어요?")
+            await asyncio.sleep(2)
+            show.buy("구름", "p1", 7)
+            await asyncio.sleep(60)
+            return spoken(show, "answer")
+        said = run(go())
+        self.assertEqual(2, len(said))
+        self.assertIn("23개", said[1])
+
     def test_last_minute(self):
         async def go():
             show, _ = await make()
