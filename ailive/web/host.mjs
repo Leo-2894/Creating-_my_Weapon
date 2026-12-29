@@ -14,11 +14,12 @@ let show = null; // 서버가 준 방송
 let form = null; // 고치고 있는 준비 내용
 let lines = null; // 고치고 있는 대본
 let link = null;
-const preview = (window.__performer = createPerformer($('preview'), { onKind: (kind, why) => { if (why) $('bodyInfo').textContent = why; } }));
+const preview = (window.__performer = createPerformer($('preview'), { onKind: (kind, why) => { $('bodyInfo').textContent = why; } }));
 let studio = { saved: [], names: {}, login: true, used: 0, most: 0, motions: [], whens: {} }; // 저장한 캐릭터, 자세, 모션, 로그인 상태
 let trying = null;
+let catalog = []; // 상품 목록
 
-const alertUser = (text) => { $('alert').textContent = text ?? ''; $('alert').hidden = !text; };
+const alertUser = (text) => { $('alert').textContent = $('editorAlert').textContent = text ?? ''; $('alert').hidden = !text; };
 
 async function api(method, path, body) {
   const raw = body instanceof Blob;
@@ -30,6 +31,18 @@ async function api(method, path, body) {
 // 누른 일을 하고, 잘못되면 까닭을 보여 준다.
 const act = (fn) => async (e) => { alertUser(); try { await fn(e); } catch (err) { alertUser(err.message); if (err.status === 403) login(); } };
 
+// 올리는 중이면 저장하지 않고, 저장하고 대본을 쓰는 동안은 준비 칸을 잠근다. 둘이 겹치면 진행자가 넣은 것이 말없이 사라진다.
+let uploading = 0;
+async function hold(fn) { uploading += 1; try { return await fn(); } finally { uploading -= 1; } }
+function settled() { if (uploading) throw new Error('파일을 올리는 중입니다. 다 올린 뒤에 다시 눌러 주세요.'); }
+async function locked(fn, writing = false) {
+  settled();
+  const [was, all] = [document.activeElement, [$('write'), $('script'), ...[...$('draft').children].filter((x) => !x.contains($('write')))]];
+  const lock = (on) => { $('draft').classList.toggle('writing', on && writing); all.forEach((x) => { x.inert = on; }); };
+  lock(true);
+  try { return await fn(); } finally { lock(false); was?.focus({ preventScroll: true }); }
+}
+
 function login() { $('login').hidden = false; $('app').hidden = true; }
 $('loginForm').onsubmit = (e) => { e.preventDefault(); key = $('key').value.trim(); load(); };
 
@@ -38,7 +51,6 @@ function take(data) {
   form = structuredClone(data.setup);
   form.card ??= data.cards[0].id;
   form.character ??= pickCard(form.card);
-  if (!form.products.length) form.products = [EMPTY()];
   lines = structuredClone(data.script);
   draw();
 }
@@ -46,7 +58,10 @@ const pickCard = (id) => { const c = show.cards.find((x) => x.id === id); return
 
 async function load() {
   try {
+    let trouble = '';
+    catalog = await api('GET', 'goods').then((d) => d.goods, () => { trouble = '상품 목록을 읽지 못했습니다. 목록 없이도 방송은 할 수 있습니다.'; return []; });
     take(await api('GET', 'show'));
+    if (trouble) alertUser(trouble);
     api('GET', 'avatars').then((s) => { studio = s; drawCharacter(); }).catch((e) => alertUser(e.message)); // 늦어도 방송 조작은 바로 할 수 있다
     sessionStorage.setItem('ailive-key', key);
     $('login').hidden = true;
@@ -94,20 +109,64 @@ function drawCharacter() {
   const poses = Object.fromEntries(Object.entries(a?.poses ?? {}).filter(([, p]) => p.on).map(([n, p]) => [n, { url: p.url, mouth: p.mouth }]));
   if (a && Object.keys(poses).length) poses.base = a.stand;
   preview.set({ ...form.character, poses, body: a?.body && { url: `/avatar/${a.key}/${a.body.file}`, face: a.body.face } });
+  drawVoice(a);
   drawStudio(a);
 }
+// 진행자가 고른 것 → 캐릭터를 보고 고른 것 → 카드의 목소리. 골라야 하면 빈 글.
+function voiceNow(a) { return form.character.voice ?? (a?.voice ? a.voice.name ?? '' : show.cards.find((c) => c.id === form.card).voice); }
+function drawVoice(a) {
+  const name = voiceNow(a);
+  $('voice').replaceChildren(...(name ? [] : [el('option', { value: '', textContent: '골라 주세요', selected: true, disabled: true })]), ...Object.entries(show.voices).map(([k, v]) => el('option', { value: k, textContent: `${k} (${v})`, selected: k === name })));
+  $('hear').disabled = !name;
+  const finding = a?.work.voice === '만드는 중';
+  $('findVoice').disabled = !studio.login || finding;
+  const failed = !finding && a?.work.voice ? `목소리를 고르지 못했습니다. ${a.work.voice} ` : '';
+  $('voiceWhy').textContent = failed + (finding ? '캐릭터에 맞는 목소리를 고르는 중(30초쯤)' : form.character.voice || a?.voice?.by === 'host' ? '직접 고른 목소리입니다.'
+    : a?.voice ? (a.voice.name ? `캐릭터를 보고 고른 목소리입니다. ${a.voice.why}` : `어떤 목소리가 맞을지 알기 어렵습니다. 들어 보고 골라 주세요. ${a.voice.why}`) : '진행자 카드의 목소리입니다.');
+}
+let agreed = false; // 그림을 보내도 되는지는 새 파일마다 한 번 묻는다
+const SEND = '캐릭터 그림을 OpenAI로 보냅니다. ChatGPT 요금제의 사용량을 씁니다.';
+const agree = () => (agreed ||= confirm(`${SEND}\n보낼까요?`));
+$('findVoice').onclick = act(async () => {
+  if (!agree()) return;
+  await make(await keepCharacter(), ['voice']); // 고르지 못하면 직접 고른 목소리가 남는다
+});
+$('voice').onchange = act(async () => {
+  const a = mine();
+  try {
+    if (a) studio = await api('PUT', `avatars/${a.key}/voice`, { name: $('voice').value });
+    form.character.voice = a ? null : $('voice').value;
+  } finally { drawCharacter(); } // 저장하지 못했으면 방송에 나갈 목소리로 되돌려 보인다
+});
+let sample = null;
+$('hear').onclick = act(async () => {
+  sample?.pause();
+  const res = await fetch(`/api/host/voices/${voiceNow(mine())}`, { headers: { 'X-Host-Key': key } });
+  if (!res.ok) throw new Error((await res.json()).detail);
+  sample = new Audio(URL.createObjectURL(await res.blob()));
+  sample.onended = () => URL.revokeObjectURL(sample.src);
+  await sample.play();
+});
 function drawStudio(a) {
-  const { names, login, used, most, motions, whens } = studio;
-  const doing = Object.values(a?.work ?? {}).filter((x) => x === '만드는 중').length;
-  $('flatMouth').hidden = Object.keys(a?.poses ?? {}).length > 0; // 자세마다 입의 자리가 따로 있다
+  const { names, login, used, most, whens } = studio;
+  const work = a?.work ?? {};
+  const [doing, busy] = [Object.keys(names).filter((n) => work[n] === '만드는 중').length, Object.values(work).includes('만드는 중')];
+  const bare = form.character.kind === '3d' && !Object.keys(a?.poses ?? {}).length; // 3D만 있으면 자세 그림은 없어도 된다
+  $('poses').hidden = $('makePoses').hidden = bare;
+  $('flatMouth').hidden = bare || Object.keys(a?.poses ?? {}).length > 0; // 자세마다 입의 자리가 따로 있다
   $('login2').hidden = login;
   $('savedOnes').replaceChildren(el('option', { value: '', textContent: '고르지 않음', selected: !a }), ...studio.saved.map((x, i) => el('option', { value: x.image, textContent: `캐릭터 ${studio.saved.length - i} (자세 ${Object.keys(x.poses).length}장${x.body ? ', 3D' : ''})`, selected: x === a })));
   $('dropSaved').hidden = !a;
   for (const r of document.getElementsByName('kind')) { r.checked = r.value === (form.character.kind ?? '2d'); r.disabled = r.value === '3d' && !a?.body; }
-  const missing = Object.keys(names).filter((n) => !a?.poses[n]);
+  const missing = lacking(a).filter((n) => names[n]);
   $('makePoses').textContent = missing.length ? `자세 ${missing.length}장 만들기` : '자세를 모두 만들었습니다';
   $('makePoses').disabled = !login || !missing.length || doing > 0;
-  $('making').textContent = `${doing ? `만드는 중: ${doing}장 남음(한 장에 1~2분, 동시에 3장). ` : ''}지금까지 만든 그림 ${used}장, 한도 ${most}장`;
+  $('making').textContent = [
+    doing && `자세 만드는 중: ${doing}장 남음(한 장에 1~2분, 동시에 3장).`, work.motions === '만드는 중' && '모션 만드는 중(1~3분).', work.voice === '만드는 중' && '목소리 고르는 중.',
+    a && !busy && a.motions.length && '이 캐릭터의 모션을 만들었습니다. 아래에서 움직여 보세요.',
+    work.motions && work.motions !== '만드는 중' && `이 캐릭터의 모션을 만들지 못해 기본 모션으로 방송합니다. ${work.motions}`, `오늘 만든 그림 ${used}장, 하루 한도 ${most}장`].filter(Boolean).join('\n');
+  $('makeMotions').textContent = a?.motions.length ? '모션 다시 만들기' : '이 캐릭터의 모션 만들기';
+  $('makeMotions').disabled = !login || work.motions === '만드는 중';
   $('poses').replaceChildren(...(a ? Object.entries(names).map(([n, label]) => {
     const [p, work] = [a.poses[n], a.work[n]];
     const shot = el('div', { className: `shot${p && !p.on ? ' off' : ''}` }, ...(p ? [el('img', { src: p.url, alt: `${label} 자세` })] : [work ?? '없음']));
@@ -123,77 +182,132 @@ function drawStudio(a) {
     return el('figure', {}, shot, el('b', { textContent: label }), ...(p && work ? [el('small', { textContent: work })] : []), el('div', { className: 'bar' }, again, off));
   }) : []));
   const old = $('motions').value;
-  $('motions').replaceChildren(...Object.entries(whens).map(([w, label]) => el('optgroup', { label }, ...motions.filter((m) => m.when === w).map((m) => el('option', { value: m.id, textContent: `${m.name}${m.own ? ' (직접 만듦)' : ''}` })))));
-  if (motions.some((m) => m.id === old)) $('motions').value = old;
+  $('motions').replaceChildren(...Object.entries(whens).map(([w, label]) => el('optgroup', { label }, ...every().filter((m) => m.when === w).map((m) => el('option', { value: m.id, textContent: `${m.name}${m.own ? ' (직접 만듦)' : a?.motions.includes(m) ? ' (이 캐릭터)' : ''}` })))));
+  if (every().some((m) => m.id === old)) $('motions').value = old;
   drawMotion();
-  if (doing && !watching) watching = setTimeout(async () => { watching = null; try { studio = await api('GET', 'avatars'); drawCharacter(); } catch (e) { alertUser(e.message); } }, 2500);
+  if (busy && !watching) watching = setTimeout(async () => { watching = null; try { studio = await api('GET', 'avatars'); drawCharacter(); } catch (e) { alertUser(e.message); } }, 2500);
 }
 let watching = null;
-const chosen = () => studio.motions.find((m) => m.id === $('motions').value);
+const every = () => [...(mine()?.motions ?? []), ...studio.motions]; // 이 캐릭터의 모션이 먼저다
+const chosen = () => every().find((m) => m.id === $('motions').value);
 function drawMotion() { $('dropMotion').hidden = !chosen()?.own; }
-async function make(id, poses) { studio = await api('POST', `avatars/${id}/poses`, { names: poses }); drawCharacter(); }
+async function make(id, what) { studio = await api('POST', `avatars/${id}/poses`, { names: what }); drawCharacter(); }
+// 이 캐릭터에 아직 없는 것
+function lacking(a) { return [...(form.character.kind === '3d' ? [] : Object.keys(studio.names).filter((n) => !a?.poses[n])), ...(a?.motions.length ? [] : ['motions']), ...(a?.voice ? [] : ['voice'])]; }
 async function changePose(a, name, change) { studio = await api('PUT', `avatars/${a.key}/poses/${name}`, change); drawCharacter(); }
-// 고른 그림을 저장한 캐릭터로 바꾼다. 이미 저장한 것이면 그대로 쓴다.
-async function keepCharacter() {
+// 고른 그림을 저장한 캐릭터로 바꾼다. 이미 저장한 것이면 그대로 쓴다. 직접 고른 목소리도 함께 저장한다.
+const keepCharacter = () => hold(async () => {
   if (!mine()) {
     form.character.image = (await api('POST', 'avatars', { image: form.character.image })).image;
     studio = await api('GET', 'avatars');
     changed();
   }
-  return mine().key;
-}
+  const [{ key: id }, name] = [mine(), form.character.voice];
+  if (name) {
+    studio = await api('PUT', `avatars/${id}/voice`, { name });
+    form.character.voice = null;
+  }
+  return id;
+});
 
 function field(label, value, set, props = {}) {
   const input = el(props.rows ? 'textarea' : 'input', { value, ...props });
   input.oninput = () => { set(props.type === 'number' ? Number(input.value) : input.value); changed(); };
   return el('label', {}, label, input);
 }
+// 상품 하나를 고치는 칸들. redraw는 사진과 3D가 바뀌었을 때, views는 켜 둔 3D 미리 보기.
+function goodForm(p, redraw, views) {
+  const photos = el('div', { className: 'photos' }, ...p.photos.map((u, n) => {
+    const drop = el('button', { textContent: '빼기', type: 'button' });
+    drop.onclick = () => { p.photos.splice(n, 1); redraw(); };
+    return el('figure', {}, el('img', { src: u, alt: `사진 ${n + 1}` }), el('figcaption', { textContent: notes.get(u) ?? '' }), drop);
+  }));
+  const file = el('input', { type: 'file', multiple: true, accept: 'image/png,image/webp,image/jpeg' });
+  file.onchange = act(async () => {
+    try {
+      for (const f of [...file.files].slice(0, 5 - p.photos.length)) { const u = await hold(() => put(f, 'photo')); if (u) p.photos.push(u); }
+    } finally { redraw(); } // 하나가 안 되어도 들어간 것은 보인다
+  });
+  return el('div', { className: 'good' },
+    el('div', { className: 'nums' }, field('상품 이름', p.name, (v) => { p.name = v; }, { maxLength: 40 }), field('가격(원)', p.price || '', (v) => { p.price = v; }, { type: 'number', min: 1 }), field('수량', p.stock, (v) => { p.stock = v; }, { type: 'number', min: 1 })),
+    field('상품 정보(소재, 크기, 쓰는 법처럼 사실만 적으세요)', p.info, (v) => { p.info = v; }, { rows: 5, maxLength: 4000 }),
+    el('label', {}, '사진 1~5장(20MB까지)', file), photos, solid(p, redraw, views));
+}
+const views = { show: [], edit: [] };
+const clear = (list) => list.splice(0).forEach((v) => v.dispose());
 function drawGoods() {
-  previews.forEach((v) => v.dispose());
-  previews = [];
+  drawCatalog();
+  clear(views.show);
   $('goods').replaceChildren(...form.products.map((p, i) => {
-    const photos = el('div', { className: 'photos' }, ...p.photos.map((u, n) => {
-      const drop = el('button', { textContent: '빼기', type: 'button' });
-      drop.onclick = () => { p.photos.splice(n, 1); changed(); drawGoods(); };
-      return el('figure', {}, el('img', { src: u, alt: `사진 ${n + 1}` }), el('figcaption', { textContent: notes.get(u) ?? '' }), drop);
-    }));
-    const file = el('input', { type: 'file', multiple: true, accept: 'image/png,image/webp,image/jpeg' });
-    file.onchange = act(async () => {
-      for (const f of [...file.files].slice(0, 5 - p.photos.length)) { const u = await put(f, 'photo'); if (u) p.photos.push(u); }
-      changed();
-      drawGoods();
-    });
-    const box = el('div', { className: 'good' },
-      el('div', { className: 'nums' }, field('상품 이름', p.name, (v) => { p.name = v; }, { maxLength: 40 }), field('가격(원)', p.price || '', (v) => { p.price = v; }, { type: 'number', min: 1 }), field('수량', p.stock, (v) => { p.stock = v; }, { type: 'number', min: 1 })),
-      field('상품 정보(소재, 크기, 쓰는 법처럼 사실만 적으세요)', p.info, (v) => { p.info = v; }, { rows: 5, maxLength: 4000 }),
-      el('label', {}, '사진 1~5장(20MB까지)', file), photos, solid(p));
+    const box = goodForm(p, () => { changed(); drawGoods(); }, views.show);
     if (p.blanks.length) box.append(el('div', {}, el('b', { textContent: '정보에 없는 것: 알면 채우고, 모르면 비워 두세요. 비워 두면 AI가 모른다고 답합니다.' }), el('div', { className: 'blanks' }, ...p.blanks.map((b) => field(b.label, b.value, (v) => { b.value = v; }, { maxLength: 200 })))));
-    if (form.products.length > 1) { const drop = el('button', { textContent: '이 상품 빼기', type: 'button' }); drop.onclick = () => { form.products.splice(i, 1); changed(); drawGoods(); }; box.append(drop); }
+    const drop = el('button', { textContent: '이 상품 빼기', type: 'button' });
+    drop.onclick = () => { form.products.splice(i, 1); changed(); drawGoods(); };
+    box.append(drop);
     return box;
   }));
-  $('addGoods').hidden = form.products.length >= 5;
 }
+const copyOf = ({ id, field: _, ...g }) => ({ ...structuredClone(g), from: id });
+function drawCatalog() {
+  const full = form.products.length >= 5;
+  $('picked').textContent = `${form.products.length}개 고름(5개까지)`;
+  $('catalog').replaceChildren(...catalog.map((g) => {
+    const at = form.products.findIndex((p) => p.from === g.id);
+    const pick = el('button', { type: 'button', textContent: at < 0 ? '방송에 넣기' : '방송에서 빼기', disabled: at < 0 && full, className: at < 0 ? '' : 'main' });
+    pick.onclick = () => { if (at < 0) form.products.push({ ...copyOf(g), blanks: [] }); else form.products.splice(at, 1); changed(); drawGoods(); };
+    const fix = el('button', { type: 'button', textContent: '고치기', ariaLabel: `${g.name} 고치기` });
+    fix.onclick = () => edit(g);
+    const drop = el('button', { type: 'button', textContent: '지우기', ariaLabel: `${g.name} 지우기` });
+    drop.onclick = act(async () => { if (confirm(`'${g.name}'을(를) 목록에서 지울까요? 되돌릴 수 없습니다.`)) { ({ goods: catalog } = await api('DELETE', `goods/${g.id}`)); drawCatalog(); } });
+    return el('figure', { className: at < 0 ? '' : 'on' }, el('img', { src: g.photos[0], alt: '', loading: 'lazy' }), el('b', { textContent: g.name }),
+      el('span', {}, `${g.price.toLocaleString('ko-KR')}원 · ${g.stock}개`), el('small', {}, ...(g.demo ? [el('span', { className: 'demo', textContent: '시연용' }), ` ${g.field}`] : [])), pick, el('div', { className: 'bar' }, fix, drop));
+  }));
+}
+// 목록의 상품을 등록하거나 고치는 창
+let editing = null;
+function edit(g) {
+  editing = { id: g?.id, good: g ? structuredClone(g) : EMPTY() };
+  $('editorTitle').textContent = g ? '상품 고치기' : '새 상품 등록';
+  alertUser();
+  drawEditor();
+  $('editor').showModal();
+}
+function drawEditor() { clear(views.edit); $('editing').replaceChildren(goodForm(editing.good, drawEditor, views.edit)); }
+$('newGood').onclick = () => edit();
+$('cancelGood').onclick = () => $('editor').close();
+$('editor').onclose = () => { clear(views.edit); $('editing').replaceChildren(); alertUser(); };
+$('keepGood').onclick = act(async () => {
+  settled();
+  const { id, good } = editing;
+  const old = catalog.find((g) => g.id === id);
+  const got = await api(id ? 'PUT' : 'POST', id ? `goods/${id}` : 'goods', good);
+  catalog = got.goods;
+  const [now, at] = [catalog.find((g) => g.id === got.saved), form.products.findIndex((p) => p.from === got.saved)];
+  $('editor').close();
+  if (at >= 0) { // 이번 방송에 넣어 둔 상품이면 함께 고친다. 이번 방송에서만 고친 칸은 그대로 둔다
+    const p = form.products[at];
+    for (const k of Object.keys(good)) if (JSON.stringify(p[k]) === JSON.stringify(old[k])) p[k] = structuredClone(now[k]);
+    changed();
+  }
+  drawGoods();
+});
 // 3D 파일 칸. 줄인 것을 바로 돌려 볼 수 있게 보인다.
-let previews = [];
-function solid(p) {
+function solid(p, redraw, views) {
   const file = el('input', { type: 'file', accept: '.glb,model/gltf-binary' });
   const info = el('p', { className: 'info', textContent: notes.get(p.model) ?? '' });
   info.setAttribute('role', 'status');
   const box = el('div', {}, el('label', {}, '3D 파일(GLB 1개, 50MB까지, 없어도 됩니다)', file), info);
   file.onchange = act(async () => {
     if (!file.files[0]) return;
-    const url = await put(file.files[0], 'model', (x) => { info.textContent = x; }).finally(() => { info.textContent = ''; });
-    if (url) p.model = url;
-    changed();
-    drawGoods();
+    try { p.model = await hold(() => put(file.files[0], 'model', (x) => { info.textContent = x; })) ?? p.model; } finally { redraw(); }
   });
   if (p.model) {
     const view = el('div', { className: 'solid' });
     const drop = el('button', { textContent: '3D 빼기', type: 'button' });
-    drop.onclick = () => { p.model = null; changed(); drawGoods(); };
+    drop.onclick = () => { p.model = null; redraw(); };
     box.append(view, drop);
     const url = p.model;
-    import('./core/turntable.mjs').then((m) => m.createTurntable(view, url)).then((v) => { if (view.isConnected) previews.push(v); else v.dispose(); }).catch(() => { view.textContent = '이 브라우저에서는 3D를 미리 볼 수 없습니다.'; });
+    import('./core/turntable.mjs').then((m) => m.createTurntable(view, url)).then((v) => { if (view.isConnected) views.push(v); else v.dispose(); }).catch(() => { view.textContent = '이 브라우저에서는 3D를 미리 볼 수 없습니다.'; });
   }
   return box;
 }
@@ -212,8 +326,8 @@ function drawScript() {
   $('start').disabled = !show.approved;
   $('ready').textContent = show.approved ? '승인했습니다. 시작할 수 있어요.' : '';
 }
-// 고친 것이 있으면 다시 승인해야 한다.
-function changed() { show.approved = false; $('start').disabled = true; $('ready').textContent = ''; }
+// 고친 것이 있으면 다시 승인해야 한다. 상품 목록을 고치는 창은 방송과 상관없다.
+function changed() { if ($('editor').open) return; show.approved = false; $('start').disabled = true; $('ready').textContent = ''; }
 
 // ---- 하는 일 ----
 const notes = new Map(); // 올린 그림의 주소 → 전후 크기
@@ -240,24 +354,77 @@ async function saveSetup() {
   const [mine, old] = [lines, new Set(show.setup.products.map((p) => p.id))];
   const data = await api('PUT', 'setup', form);
   take(data);
-  if (!mine || !data.script) return false;
+  if (!mine) return false;
   const ids = new Set(data.setup.products.map((p) => p.id));
-  const added = data.script.topics.filter((t) => !old.has(t.product));
+  const added = (data.script?.topics ?? []).filter((t) => !old.has(t.product));
   lines = { ...mine, topics: [...mine.topics.filter((t) => ids.has(t.product)), ...added] };
+  if (JSON.stringify(lines) !== JSON.stringify(data.script)) changed(); // 서버가 승인했다는 것은 서버의 대본이다. 보이는 대본이 다르면 승인한 것이 아니다
   drawScript();
   return added.length > 0;
 }
 
 $('card').onchange = () => { if (lines && !confirm('카드를 바꾸면 지금 대본이 지워집니다. 바꿀까요?')) { $('card').value = form.card; return; } form.card = $('card').value; form.character = pickCard(form.card); lines = null; changed(); drawCharacter(); drawScript(); };
-$('charFile').onchange = act(async () => {
-  const [f] = $('charFile').files;
-  const url = f && await put(f, 'character');
-  if (!url) return;
-  form.character = { image: url, mouth: null, kind: '2d' };
-  studio = await api('GET', 'avatars');
-  $('charInfo').textContent = notes.get(url);
+const isBody = (f) => /\.(glb|vrm)$/i.test(f.name);
+// 넣은 파일을 진행자로 쓴다. 한 번 확인받으면 자세, 모션, 목소리를 이어서 만든다. 전에 넣은 파일이면 만들어 둔 것을 쓴다.
+async function bring(f) {
+  const tell = (x) => { $('charInfo').textContent = x; };
+  const body = isBody(f);
+  if (f.size > (body ? 50 : 20) * 1048576) throw new Error(`${body ? 50 : 20}MB보다 큰 파일은 넣을 수 없습니다.`);
+  const source = crypto.subtle ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('') : null;
+  let note = '전에 넣은 파일입니다. 만들어 둔 것을 씁니다.';
+  uploading += 1;
+  try {
+    studio = await api('GET', 'avatars');
+    let image = studio.saved.find((a) => source && (body ? a.body?.source : a.source) === source)?.image;
+    if (!image) {
+      const made = body && await (await import('./core/model.mjs')).shrinkBody(f, tell);
+      const url = await put(body ? new File([await fullPhoto(made.blob)], '정면.png') : f, 'character');
+      if (!url) { tell(''); return; }
+      const got = await api('POST', 'avatars', { image: url, source: body ? null : source });
+      image = got.image;
+      if (body) await api('PUT', `avatars/${got.key}/body${source ? `?source=${source}` : ''}`, made.blob);
+      note = body ? shrunk(made) : notes.get(url) ?? note;
+    }
+    studio = await api('GET', 'avatars');
+    form.character = { image, mouth: null, kind: body ? '3d' : '2d' };
+  } catch (e) { tell(''); throw e; } finally { uploading -= 1; }
+  agreed = false;
   changed();
   drawCharacter();
+  tell(note);
+  const [a, todo] = [mine(), lacking(mine())];
+  await preview.ready();
+  const face = body && preview.body?.needsFace && !a.body.face;
+  if (!todo.length && !face) return;
+  if (!studio.login) { tell(`${note}\n로그인하면 이 캐릭터에 맞는 자세와 모션, 목소리를 만들 수 있습니다. 지금은 기본 모션으로 움직입니다.`); return; }
+  agreed = confirm(`${SEND}\n${body ? '3D 파일은 보내지 않고 정면을 찍은 그림만 보내 모션 10개와 목소리를 만듭니다.' : `자세 그림 ${todo.filter((n) => studio.names[n]).length}장과 모션 10개, 목소리를 만듭니다.`}\n만들까요?`);
+  if (!agreed) return;
+  if (todo.length) await make(a.key, todo);
+  if (face) await findFace(a.key);
+}
+const shrunk = (made) => `${size(made.from.bytes)}, 면 ${made.from.tris.toLocaleString('ko-KR')}개 → ${size(made.to.bytes)}, 면 ${made.to.tris.toLocaleString('ko-KR')}개 (${(made.ms / 1000).toFixed(1)}초)${made.why ? `\n${made.why}` : ''}`;
+// 3D의 온몸을 정면에서 찍은 그림
+async function fullPhoto(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const view = await (await import('./core/body.mjs')).createBody(document.createElement('div'), url);
+    try { return await view.full(); } finally { view.dispose(); }
+  } finally { URL.revokeObjectURL(url); }
+}
+async function findFace(id) {
+  const tell = (x) => { $('bodyInfo').textContent = x; };
+  tell('얼굴에서 입의 자리를 찾는 중(30초쯤)');
+  try {
+    studio = await api('PUT', `avatars/${id}/face`, await preview.body.photo());
+    drawCharacter();
+    await preview.ready();
+    tell(preview.body && !preview.body.hasFace ? '찾은 자리가 얼굴에 닿지 않아 입을 붙이지 못했습니다. 고갯짓과 자막으로 말합니다.' : '');
+  } catch (e) { tell(`입의 자리를 찾지 못했습니다. 고갯짓과 자막으로 말합니다. ${e.message}`); }
+}
+$('charFile').onchange = act(async () => {
+  const [f] = $('charFile').files;
+  $('charFile').value = '';
+  if (f) await bring(f);
 });
 $('preview').onclick = (e) => {
   if (preview.kind === '3d' || Object.keys(mine()?.poses ?? {}).length) return; // 자세마다 아래에서 정한다
@@ -276,14 +443,16 @@ $('mouthTry').onclick = tryMouth;
 $('savedOnes').onchange = () => {
   const a = studio.saved.find((x) => x.image === $('savedOnes').value);
   form.character = a ? { image: a.image, mouth: null, kind: a.body ? '3d' : '2d' } : pickCard(form.card);
+  agreed = false;
   changed();
   drawCharacter();
 };
 $('dropSaved').onclick = act(async () => {
   if (!confirm('이 캐릭터와 만든 자세, 3D 파일을 지울까요? 다시 만들려면 그림을 또 써야 합니다.')) return;
-  await api('DELETE', `avatars/${mine().key}`);
+  const { key: id } = mine();
+  await api('DELETE', `avatars/${id}`);
   form.character = pickCard(form.card);
-  studio = await api('GET', 'avatars');
+  studio.saved = studio.saved.filter((a) => a.key !== id);
   changed();
   drawCharacter();
 });
@@ -295,8 +464,9 @@ $('openLogin').onclick = act(async () => {
 window.addEventListener('focus', async () => { if (!studio.login) try { studio = await api('GET', 'avatars'); drawCharacter(); } catch { /* 다음에 다시 본다 */ } });
 $('makePoses').onclick = act(async () => {
   const id = await keepCharacter();
-  await make(id, Object.keys(studio.names).filter((n) => !mine().poses[n]));
+  if (agree()) await make(id, lacking(mine()));
 });
+$('makeMotions').onclick = act(async () => { if (agree()) await make(await keepCharacter(), ['motions']); });
 $('bodyFile').onchange = act(async () => {
   const [f] = $('bodyFile').files;
   if (!f) return;
@@ -304,21 +474,19 @@ $('bodyFile').onchange = act(async () => {
   try {
     if (f.size > 50 * 1048576) throw new Error('50MB보다 큰 파일은 넣을 수 없습니다.');
     const id = await keepCharacter();
-    const made = await (await import('./core/model.mjs')).shrinkBody(f, tell);
-    studio = await api('PUT', `avatars/${id}/body`, made.blob);
-    const said = `${size(made.from.bytes)}, 면 ${made.from.tris.toLocaleString('ko-KR')}개 → ${size(made.to.bytes)}, 면 ${made.to.tris.toLocaleString('ko-KR')}개 (${(made.ms / 1000).toFixed(1)}초)${made.why ? `\n${made.why}` : ''}`;
+    const made = await hold(async () => {
+      const m = await (await import('./core/model.mjs')).shrinkBody(f, tell);
+      studio = await api('PUT', `avatars/${id}/body`, m.blob);
+      return m;
+    });
+    const said = shrunk(made);
     if (mine()?.key !== id) { drawCharacter(); tell(`${said}\n그사이 다른 캐릭터를 골랐습니다. 저장한 캐릭터에서 다시 고르세요.`); return; }
     form.character.kind = '3d';
     changed();
     drawCharacter();
     await preview.ready();
-    if (!preview.body) return;
-    tell(`${said}\n얼굴에서 입의 자리를 찾는 중(30초쯤)`);
-    try {
-      studio = await api('PUT', `avatars/${id}/face`, await preview.body.photo());
-      drawCharacter();
-      tell(said);
-    } catch (e) { tell(`${said}\n입의 자리를 찾지 못했습니다. 고갯짓과 자막으로 말합니다. ${e.message}`); }
+    tell(said);
+    if (preview.body?.needsFace && studio.login && agree()) await findFace(id);
   } catch (e) { tell(''); throw e; } finally { $('bodyFile').value = ''; }
 });
 $('motions').onchange = drawMotion;
@@ -338,29 +506,36 @@ $('wishForm').onsubmit = act(async (e) => {
 });
 $('minutes').oninput = () => { form.minutes = Number($('minutes').value); };
 $('spin').oninput = () => { form.spin_people = Number($('spin').value); };
-$('addGoods').onclick = () => { form.products.push(EMPTY()); changed(); drawGoods(); };
 $('write').onclick = act(async () => {
+  settled();
   if (lines && !confirm('지금 대본을 지우고 새로 만들까요?')) return;
-  $('write').disabled = true;
-  $('writing').textContent = 'AI가 상품 정보를 읽고 대본을 쓰고 있어요. 30초쯤 걸려요.';
+  $('writing').textContent = 'AI가 상품 정보를 읽고 대본을 쓰고 있어요. 30초쯤 걸려요. 그동안 준비 칸은 잠가 둡니다.';
   try {
-    lines = null;
-    await saveSetup();
-    const data = await api('POST', 'script');
-    take(data);
-    $('writing').textContent = data.by_ai ? '다 썼어요. 위의 노란 빈칸과 아래 대본을 확인하세요.' : 'AI를 부르지 못해 상품 정보를 그대로 읽는 대본을 만들었어요.';
-  } catch (e) { $('writing').textContent = ''; throw e; } finally { $('write').disabled = false; }
+    await locked(async () => {
+      await saveSetup();
+      changed();
+      const data = await api('POST', 'script'); // 실패하면 고치던 대본이 그대로 남는다
+      take(data);
+      $('writing').textContent = data.by_ai ? '다 썼어요. 위의 노란 빈칸과 아래 대본을 확인하세요.' : 'AI를 부르지 못해 상품 정보를 그대로 읽는 대본을 만들었어요.';
+    }, true);
+  } catch (e) { $('writing').textContent = ''; throw e; }
 });
-$('approve').onclick = act(async () => {
+$('approve').onclick = act(() => locked(async () => {
   if (!lines) throw new Error('대본을 먼저 만들어 주세요.');
   const added = await saveSetup();
+  changed(); // 끝까지 가야 승인한 것이다
   const data = await api('PUT', 'script', lines);
   if (data.errors.length) { alertUser(`고쳐야 승인할 수 있습니다.\n${data.errors.join('\n')}`); return; }
   if (added) { take(data); alertUser('더한 상품의 이야기를 대본 끝에 붙이고, 정보에 없는 것을 노란 빈칸으로 남겼습니다. 읽고 다시 승인하세요.'); return; }
   take(await api('POST', 'approve', { digest: data.digest }));
-});
-for (const [id, order, ask] of [['start', 'start'], ['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {
-  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; if (order === 'start') await saveSetup(); take(await api('POST', order)); });
+}));
+$('start').onclick = act(() => locked(async () => {
+  await saveSetup();
+  if (!show.approved) throw new Error('보이는 대본을 승인해야 시작할 수 있습니다. 읽고 다시 승인하세요.');
+  take(await api('POST', 'start', { digest: show.digest }));
+}));
+for (const [id, order, ask] of [['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {
+  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; take(await api('POST', order)); });
 }
 
 (function frame() { const now = performance.now(); preview.draw(trying, now); requestAnimationFrame(frame); })();

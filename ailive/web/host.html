@@ -21,26 +21,34 @@
   <div id="draft">
     <section class="panel"><h2>1. 진행자</h2>
       <div class="two"><div><label>진행자 카드 <select id="card"></select></label>
-        <label>캐릭터 그림(PNG, WebP, JPG, 20MB까지) <input type="file" id="charFile" accept="image/png,image/webp,image/jpeg"></label>
+        <label>캐릭터 파일(그림 PNG, WebP, JPG는 20MB까지, 3D GLB, VRM은 50MB까지) <input type="file" id="charFile" accept="image/png,image/webp,image/jpeg,.glb,.vrm,model/gltf-binary"></label>
+        <p class="info">넣고 한 번 확인하면 자세와 모션, 목소리까지 이어서 만듭니다.</p>
         <p id="charInfo" class="info"></p>
         <div id="flatMouth"><p>그림에서 <b>입을 한 번 눌러</b> 자리를 정하면 말할 때 입이 움직입니다. 정하지 않아도 됩니다.</p>
         <label>입 크기 <input type="range" id="mouthSize" min="0.02" max="0.4" step="0.01"></label>
         <div class="bar"><button id="mouthOff">입 움직임 끄기</button><button id="mouthTry">움직여 보기</button></div></div></div>
         <div class="character" id="preview"></div></div>
+      <div id="voiceBox"><h3>목소리</h3>
+        <div class="bar"><select id="voice" aria-label="진행자의 목소리"></select><button type="button" id="hear">들어 보기</button><button type="button" id="findVoice">캐릭터에 맞게 고르기</button></div>
+        <p id="voiceWhy" class="info" role="status"></p></div>
       <div id="moving">
         <h3>움직이는 진행자</h3>
         <p id="login2" hidden><b>로그인 필요</b> 그림과 모션을 만들려면 ChatGPT로 로그인해야 합니다. <button type="button" id="openLogin">로그인 창 열기</button></p>
         <div class="bar"><label>저장한 캐릭터 <select id="savedOnes"></select></label><button type="button" id="dropSaved">이 캐릭터 지우기</button>
           <fieldset class="bar"><legend>보일 모습</legend><label><input type="radio" name="kind" value="2d"> 2D</label><label><input type="radio" name="kind" value="3d"> 3D</label></fieldset></div>
-        <div class="bar"><button type="button" id="makePoses" class="main">자세 만들기</button><span id="making" class="info" role="status"></span></div>
+        <div class="bar"><button type="button" id="makePoses" class="main">자세 만들기</button><button type="button" id="makeMotions">모션 만들기</button><span id="making" class="info" role="status"></span></div>
         <div id="poses"></div>
-        <label>3D 진행자 파일(GLB 1개, 50MB까지, 뼈대가 있어야 합니다) <input type="file" id="bodyFile" accept=".glb,model/gltf-binary"></label>
+        <label>지금 캐릭터에 3D 더하기(GLB, VRM 1개, 50MB까지) <input type="file" id="bodyFile" accept=".glb,.vrm,model/gltf-binary"></label>
         <p id="bodyInfo" class="info" role="status"></p>
         <div class="bar"><label>모션 <select id="motions"></select></label><button type="button" id="tryMotion">움직여 보기</button><button type="button" id="dropMotion">이 모션 지우기</button></div>
         <form id="wishForm" class="bar"><input id="wish" maxlength="200" placeholder="예: 신상품을 두 손으로 소개" aria-label="새 모션 설명"><button>새 모션 만들기</button><span id="wishing" class="info" role="status"></span></form>
       </div>
     </section>
-    <section class="panel"><h2>2. 상품</h2><div id="goods"></div><button id="addGoods">상품 더하기</button>
+    <section class="panel"><h2>2. 상품</h2>
+      <div class="bar"><h3>상품 목록</h3><button type="button" id="newGood">새 상품 등록</button><span id="picked" class="info" role="status"></span></div>
+      <div id="catalog"></div>
+      <h3>이번 방송의 상품</h3><p class="info">목록에서 1~5개를 고르세요. 아래에서 고친 것과 팔린 수량은 이번 방송에만 쓰이고, 목록은 그대로입니다.</p>
+      <div id="goods"></div>
       <div class="bar"><label class="short">방송 길이(분) <input type="number" id="minutes" min="5" max="40"></label>
       <label>1분에 몇 명이 돌려 보면 말할까요(시연은 1) <input type="number" id="spin" min="1" max="100"></label></div></section>
     <section class="panel"><h2>3. 대본</h2>
@@ -51,6 +59,8 @@
     <section class="panel"><h2>4. 방송</h2><div class="bar"><button id="approve">대본 승인</button><button id="start" class="main">방송 시작</button><span id="ready"></span></div></section>
   </div>
 </main>
+<dialog id="editor" aria-labelledby="editorTitle"><h2 id="editorTitle"></h2><div id="editing"></div><p id="editorAlert" class="wrong" role="alert"></p>
+  <div class="bar"><button type="button" id="keepGood" class="main">저장</button><button type="button" id="cancelGood">취소</button></div></dialog>
 <script type="importmap">{"imports": {"three": "/web/node_modules/three/build/three.module.js", "three/addons/": "/web/node_modules/three/examples/jsm/", "meshoptimizer/decoder": "/web/node_modules/meshoptimizer/meshopt_decoder.mjs", "meshoptimizer/encoder": "/web/node_modules/meshoptimizer/meshopt_encoder.js", "meshoptimizer/simplifier": "/web/node_modules/meshoptimizer/meshopt_simplifier.js", "@gltf-transform/core": "/web/node_modules/@gltf-transform/core/dist/index.js", "@gltf-transform/extensions": "/web/node_modules/@gltf-transform/extensions/dist/index.js", "@gltf-transform/functions": "/web/node_modules/@gltf-transform/functions/dist/index.js", "property-graph": "/web/node_modules/property-graph/dist/index.mjs", "ktx-parse": "/web/node_modules/ktx-parse/dist/ktx-parse.modern.js", "ndarray": "/web/core/no-pixels.mjs", "ndarray-lanczos": "/web/core/no-pixels.mjs", "ndarray-pixels": "/web/core/no-pixels.mjs"}}</script>
 <script type="module" src="/web/host.mjs"></script>
 </body>

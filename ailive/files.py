@@ -79,5 +79,14 @@ def find(name, folder=None):
     return path, {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "glb": "model/gltf-binary"}[m[1]]
 
 
-def clear(folder=None):
-    shutil.rmtree(folder or DATA / "media", ignore_errors=True)
+def clear(folder=None, keep=()):
+    """올린 파일을 지운다. keep: 상품 목록이 쓰는 이름."""
+    folder = folder or DATA / "media"
+    if not keep:
+        shutil.rmtree(folder, ignore_errors=True)
+    for path in folder.glob("*"):
+        if path.name not in keep:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:  # Windows에서는 보내는 중인 파일을 지울 수 없다. 남아도 쓰이지 않는다
+                pass

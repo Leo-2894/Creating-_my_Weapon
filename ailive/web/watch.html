@@ -12,20 +12,22 @@
   <section class="stage" aria-label="방송 화면">
     <div class="goods"><div id="view"><img id="photo" alt=""><div id="table" hidden></div></div><div id="thumbs"></div></div>
     <div class="character" id="character"></div>
+    <div id="asked" aria-live="polite" hidden><b id="askedWho"></b><p id="askedText"></p></div>
     <p id="caption" aria-live="polite"></p>
     <div id="cover"><p id="coverText">방송을 준비하고 있어요.</p><button class="main" id="enter">소리 켜고 들어가기</button></div>
     <div id="toast" role="status" hidden></div>
   </section>
   <section class="buy" aria-label="상품과 모의 구매">
     <div id="tabs"></div>
-    <div class="row"><div><h2 id="name"></h2><p><b id="price"></b> <span id="stock"></span></p></div>
+    <div class="row"><div><h2 id="name"></h2><span id="demo" class="demo" hidden>시연용 상품</span><p><b id="price"></b> <span id="stock"></span></p></div>
       <label class="qty">수량 <input id="qty" type="number" min="1" max="10" value="1"></label>
       <button class="main" id="buy">모의 구매</button></div>
     <small>실제 결제나 배송은 없습니다.</small>
   </section>
   <aside class="chat" aria-label="채팅">
     <ol id="chats"></ol>
-    <form id="form"><input id="nick" maxlength="12" placeholder="닉네임" aria-label="닉네임" autocomplete="off"><input id="text" maxlength="200" placeholder="궁금한 걸 물어보세요" aria-label="채팅" autocomplete="off"><button class="main">보내기</button></form>
+    <form id="form"><input id="nick" maxlength="12" placeholder="닉네임" aria-label="닉네임" autocomplete="off"><input id="text" maxlength="200" placeholder="하고 싶은 말을 적으세요" aria-label="채팅" autocomplete="off"><button type="button" id="ask">질문하기</button><button class="main" id="send">보내기</button></form>
+    <p id="mine" aria-live="polite"></p>
     <p id="no" role="alert"></p>
   </aside>
 </main>

@@ -80,6 +80,22 @@ def same(a, b):
     return SequenceMatcher(None, plain(a), plain(b)).ratio()
 
 
+COMMON = re.compile(r"인가요|예요|이에요|주세요|궁금해요|혹시|이거|그거|좀|저기요")
+ENDS = (("돼", re.compile(r"돼요|되나요|되죠|될까요")), ("있", re.compile(r"있나요|있어요|있을까요")), ("해", re.compile(r"해요|하나요")))
+HOW_MUCH = re.compile(r"얼마(?:나\s*(?:돼요|되나요|될까요|해요|하나요|인가요)|예요|에요|인가요|죠)")
+
+
+def same_ask(a, b):
+    """한 번에 답해도 되는 같은 질문인가. '하늘색 있어요?'와 '흰색 있어요?'를 묶으면 하나를 버리게 되므로 낱말과 순서가 모두 같아야 한다.
+    띄어쓰기와 문장 끝의 부호만 빼고 본다. 외국 글자, 그림 글자, +, -도 뜻이 있는 글자다."""
+    a, b = (re.sub(r"[?!.~]+(?=\s|$)", "", x.lower()) for x in (a, b))
+
+    def words(text):
+        found = [re.sub(r"(?<=[가-힣])[은는이가을를도]$", "", w) for w in re.findall(r"[가-힣a-z0-9]+|[^가-힣a-z0-9\s]", HOW_MUCH.sub("얼마", text))]
+        return [next((k for k, end in ENDS if end.fullmatch(w)), w) for w in found if not COMMON.fullmatch(w)]
+    return "".join(a.split()) == "".join(b.split()) or bool(words(a)) and words(a) == words(b)
+
+
 def sentences(text):
     return [s for s in re.split(r"(?<=[.!?~])\s+", text.strip()) if s]
 

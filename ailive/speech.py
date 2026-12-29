@@ -21,6 +21,7 @@ class Say:
     first: bool = False  # 이야기의 첫 마디인가
     last: bool = False  # 이야기의 마지막 마디인가
     reply: list = field(default_factory=list)  # 답한 채팅의 번호
+    ask: dict | None = None  # 질문에 답할 때 화면에 띄울 것 {who, text}(LC-101)
     # 목소리를 만든 뒤에 채운다
     id: str = ""
     ms: int = 0
@@ -35,7 +36,7 @@ class Say:
     def bundle(self, at, move):
         """화면에 넘기는 모양. at: 말하기 시작하는 서버 시각(ms), move: 이번에 할 모션(LC-99)."""
         return {"v": 0, "id": self.id, "kind": self.kind, "text": self.text, "face": self.face, "motion": move["id"], "when": move["when"], "moves": {"flat": move["flat"], "solid": move["solid"]},
-                "product": self.product, "view": self.view, "reply": self.reply, "at": round(at), "ms": self.ms,
+                "product": self.product, "view": self.view, "reply": self.reply, "ask": self.ask, "at": round(at), "ms": self.ms,
                 "voice": f"/voice/{self.id}" if self.audio else None, "mouth": self.mouth}
 
 

@@ -47,7 +47,10 @@ def cfg(**change):
 async def make(brain=fake_brain, voice=None, minutes=5, products=None, card="salgu", conf=None, **money):
     """승인까지 마친 방송과 보낸 소식의 목록."""
     conf, out = conf or cfg(), []
-    show = Show(conf, Brain(conf, Money(conf, **money), brain), voice or FakeVoice(), out.append, seed=1)
+
+    def send(m, to=None):
+        out.append(m if to is None else {**m, "to": to})
+    show = Show(conf, Brain(conf, Money(conf, **money), brain), voice or FakeVoice(), send, seed=1)
     show.setup = {"card": CARDS[card], "minutes": minutes, "spin_people": 5, "character": {"image": None, "mouth": None}, "products": copy.deepcopy(products or [MUG])}
     show.script, _, _ = await script.write(show.brain, show.card, show.products, minutes)
     show.approve(script.digest(show.script))
