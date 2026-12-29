@@ -86,11 +86,14 @@ HOW_MUCH = re.compile(r"얼마(?:나\s*(?:돼요|되나요|될까요|해요|하�
 
 
 def same_ask(a, b):
-    """한 번에 답해도 되는 같은 질문인가. '하늘색 있어요?'와 '흰색 있어요?'를 묶으면 하나를 버리게 되므로 낱말과 순서가 모두 같아야 한다."""
+    """한 번에 답해도 되는 같은 질문인가. '하늘색 있어요?'와 '흰색 있어요?'를 묶으면 하나를 버리게 되므로 낱말과 순서가 모두 같아야 한다.
+    띄어쓰기와 문장 끝의 부호만 빼고 본다. 외국 글자, 그림 글자, +, -도 뜻이 있는 글자다."""
+    a, b = (re.sub(r"[?!.~]+(?=\s|$)", "", x.lower()) for x in (a, b))
+
     def words(text):
-        found = [re.sub(r"(?<=[가-힣])[은는이가을를도]$", "", w) for w in re.findall(r"[가-힣A-Za-z0-9]+", HOW_MUCH.sub("얼마", text))]
+        found = [re.sub(r"(?<=[가-힣])[은는이가을를도]$", "", w) for w in re.findall(r"[가-힣a-z0-9]+|[^가-힣a-z0-9\s]", HOW_MUCH.sub("얼마", text))]
         return [next((k for k, end in ENDS if end.fullmatch(w)), w) for w in found if not COMMON.fullmatch(w)]
-    return plain(a) == plain(b) and re.findall(r"\d+", a) == re.findall(r"\d+", b) or bool(words(a)) and words(a) == words(b)
+    return "".join(a.split()) == "".join(b.split()) or bool(words(a)) and words(a) == words(b)
 
 
 def sentences(text):

@@ -756,6 +756,27 @@ class Asked(unittest.TestCase):
             self.assertFalse(check.same_ask(a, b), a)
         self.assertTrue(check.same_ask("얼마예요?", "얼마나 해요"))
 
+    def test_asks_that_differ_only_in_other_letters_are_all_answered(self):
+        """외국 글자, 그림 글자, +, -만 다른 질문을 묶으면 뒤의 것은 답도 없이 사라진다."""
+        texts = ("有红色的吗？", "可以退货吗？", "大きさは？", "色は何ですか？", "영하 -10도에서 돼요?", "영하 10도에서 돼요?", "❤ 색 있어요?", "💙 색 있어요?", "A+ 있어요?", "A 있어요?", "A+ B 있어요?", "A B+ 있어요?", "1.5L 맞아요?", "15L 맞아요?")
+
+        async def go():
+            show, _ = await make()
+            show.start()
+            await speaking(show)
+            for i, text in enumerate(texts):
+                show.ask(f"손{i}", text, f"w{i}")
+            return [show.me(f"w{i}")["waiting"][0]["ahead"] for i in range(len(texts))]
+        self.assertEqual(list(range(len(texts))), run(go()))
+        for a, b in (("소음이 몇 dB이에요?", "소음은 몇 dB이에요?"), ("색 있어요?", "색있어요!!"), ("A+ 있어요", "A+ 있나요~?")):
+            self.assertTrue(check.same_ask(a, b), a)
+
+    def test_card_lines_fit_any_product_name(self):
+        """이름 뒤에 조사를 굳혀 적으면 '토스터은'이 된다. 받침에 맞춘 {item_i}를 쓴다."""
+        for card in CARDS.values():
+            for line in sum(card["lines"].values(), []):
+                self.assertNotRegex(line, r"\{item\}(?:은|는|이|가|을|를|과|와|으로|로|아|야|예요)", card["id"])
+
     def test_unchecked_answer_is_not_called_unknown(self):
         """확인하는 모델만 끊겨도 정보에 있는 것을 "정보에 없다"고 하지 않는다. 남은 수량이 답이 아닌 질문에 수량을 말하지 않는다."""
         async def no_check(model, messages, limit):
