@@ -22,7 +22,7 @@ export function createPlayer(now, { log = () => {} } = {}) {
       u.voice = synth.getVoices().find((v) => v.lang.startsWith('ko')) ?? null;
       u.rate = 1.1;
       synth.speak(u);
-      log({ id: say.id, at: now(), by: 'browser' });
+      log({ id: say.id, due: say.at, at: now(), by: 'browser' });
     }, Math.max(0, say.at - now()));
   }
 
@@ -42,7 +42,7 @@ export function createPlayer(now, { log = () => {} } = {}) {
       const late = (now() - say.at) / 1000; // 늦게 들어왔으면 지금 나오는 데서부터 낸다
       if (late < sound.duration) {
         src.start(ctx.currentTime + Math.max(0, -late), Math.max(0, late));
-        log({ id: say.id, at: now() + Math.max(0, -late) * 1000 - Math.max(0, late) * 1000, by: 'server' });
+        log({ id: say.id, due: say.at, at: now() + Math.max(0, -late) * 1000 - Math.max(0, late) * 1000, by: 'server' });
       }
       playing = src;
     } catch {
