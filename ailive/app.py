@@ -468,7 +468,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     async def put_setup(request: Request, show=Depends(host)):
         draft_only(show)
         new = read_setup(await request.json(), app.state.cards, show.products)
-        goods = lambda s: [{k: p[k] for k in ("name", "price", "info", "blanks")} for p in s["products"]]  # noqa: E731
+        goods = lambda s: [{k: p[k] for k in ("id", "name", "price", "info", "blanks")} for p in s["products"]]  # noqa: E731
         if show.script and (goods(new) != goods(show.setup) or new["card"] != show.card):
             show.approved = None  # 근거가 바뀌었으니 대본을 다시 보고 승인한다
             if new["card"] != show.card:

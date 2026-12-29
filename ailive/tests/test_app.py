@@ -204,6 +204,29 @@ class Server(unittest.TestCase):
         self.assertIn("스테인리스", json.dumps(steel["script"], ensure_ascii=False))
         self.assertFalse(steel["approved"])
 
+    def test_same_product_added_back_gets_its_stories(self):
+        """빈칸이 없는 상품을 빼고 글까지 똑같이 다시 더해도 새 상품이다. 자기 이야기를 갖고 다시 승인받는다."""
+        found = {f: f"{f}은 가나다" for f in script.FIELDS}
+        goods = [{**SETUP["products"][0], "name": f"머그컵 {n}", "info": ". ".join(found.values())} for n in "가나다"]
+
+        async def brain(model, messages, limit):  # 일곱 칸을 모두 정보에서 찾은 답
+            return json.dumps({"fields": {f"p{i}": found for i in range(1, 4)}}, ensure_ascii=False), (1, 0, 1)
+
+        for n, at, to in ((1, 0, 0), (2, 0, 0), (2, 0, 1), (2, 1, 1), (3, 0, 0), (3, 0, 2), (3, 1, 1), (3, 1, 2), (3, 2, 2)):
+            with self.subTest(상품=n, 뺀_자리=at, 더한_자리=to), TestClient(create(brain, FakeVoice(), KEY["X-Host-Key"], usage=None)) as web:
+                call = lambda method, path, d=None: web.request(method, f"/api/host/{path}", headers=KEY, json=d).json()  # noqa: E731
+                call("POST", "new")
+                call("PUT", "setup", {**SETUP, "products": goods[:n]})
+                call("POST", "approve", {"digest": call("POST", "script")["digest"]})
+                kept = call("GET", "show")["setup"]["products"]
+                self.assertEqual([[]] * n, [p["blanks"] for p in kept])
+                self.assertTrue(call("PUT", "setup", {**SETUP, "products": kept})["approved"])  # 그대로 저장하면 승인이 남는다
+                back = {k: v for k, v in kept.pop(at).items() if k != "id"}
+                kept.insert(to, back)
+                now = call("PUT", "setup", {**SETUP, "products": kept})
+                self.assertFalse(now["approved"])
+                self.assertEqual({p["id"] for p in now["setup"]["products"]}, {t["product"] for t in now["script"]["topics"]})
+
 
 if __name__ == "__main__":
     unittest.main()
