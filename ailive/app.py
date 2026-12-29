@@ -329,7 +329,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         draft_only(show)
         a, data = saved_avatar(key), await body_of(request, files.LIMITS["model"], "3D 파일")
         try:
-            await asyncio.to_thread(a.put_body, key, data or None)
+            a.put_body(key, data or None)
         except files.Refused as e:
             raise HTTPException(415, str(e)) from e
         show.tell_state()
@@ -454,6 +454,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             saved.unlink(missing_ok=True)
             show.tell_state()
             return as_host(show)
+        if order == "start" and making:
+            raise HTTPException(409, "자세를 만드는 중입니다. 다 만든 뒤 시작하세요.")
         do = {"start": show.start, "pause": show.pause, "resume": show.resume, "end": show.finish}.get(order)
         if not do:
             raise HTTPException(404, "모르는 명령입니다.")

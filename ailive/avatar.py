@@ -90,8 +90,10 @@ def _corner(x, y):
 
 def anchor(base):
     """원본 캐릭터를 정한 키로 놓은 그림. 다른 자세를 여기에 맞춘다."""
-    top, bottom = np.flatnonzero((np.asarray(base)[..., 3] > 128).any(1))[[0, -1]]
-    return place(base, BODY / (bottom - top + 1))
+    rows = np.flatnonzero((np.asarray(base)[..., 3] > 128).any(1))
+    if not len(rows):
+        raise ValueError("투명한 그림입니다.")
+    return place(base, BODY / (rows[-1] - rows[0] + 1))
 
 
 def fit(image, base):
@@ -141,7 +143,12 @@ class Avatars:
 
     def info(self, key):
         path = self._path(key) / "info.json"
-        return json.loads(path.read_text("utf-8")) if path.exists() else {"poses": {}, "body": None}
+        try:
+            return json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError) as e:  # 처음이거나 망가졌다. 원본 그림으로 이어 간다
+            if path.exists():
+                log.warning("캐릭터의 기록을 읽지 못함: %s", type(e).__name__)
+            return {"poses": {}, "body": None}
 
     def _keep(self, key, info):
         folder = self._path(key)
@@ -154,9 +161,11 @@ class Avatars:
         """캐릭터 그림(파일 내용)의 지문. 처음 보는 그림이면 폴더를 만든다."""
         key = hashlib.sha256(data).hexdigest()[:16]
         if not (self._path(key) / "base.webp").exists():
+            with Image.open(io.BytesIO(data)) as im:
+                stand = anchor(im.convert("RGBA"))  # 쓸 수 없는 그림이면 저장하기 전에 던진다
             self._keep(key, self.info(key))
+            stand.save(self._path(key) / "stand.webp", "WEBP", quality=90)  # 자세 그림과 같은 크기로 놓은 원본
             (self._path(key) / "base.webp").write_bytes(data)
-            anchor(self.base(key)).save(self._path(key) / "stand.webp", "WEBP", quality=90)  # 자세 그림과 같은 크기로 놓은 원본
         return key
 
     def key_of(self, url):
@@ -176,7 +185,7 @@ class Avatars:
         poses = {n: {"url": at + p["file"], "mouth": p["mouth"]} for n, p in info["poses"].items() if p["on"]}
         body = info["body"] and {"url": at + info["body"]["file"], "face": info["body"]["face"]}
         if poses:
-            poses["base"] = {"url": at + "stand.webp", "mouth": self._stand_mouth(key, c.get("mouth"))}
+            poses["base"] = {"url": at + "stand.webp", "mouth": self._stand_mouth(key, c.get("mouth")) or info.get("stand")}
         return {**c, "poses": poses, "body": body, "kind": "3d" if body and c.get("kind") == "3d" else "2d"}
 
     def _stand_mouth(self, key, mouth):
@@ -196,7 +205,7 @@ class Avatars:
             key = path.parent.name
             if self.key_of(f"/avatar/{key}/base.webp"):
                 info = self.info(key)
-                out.append({"key": key, "image": f"/avatar/{key}/base.webp", "work": self.work.get(key, {}), "body": info["body"], "note": info.get("note"),
+                out.append({"key": key, "image": f"/avatar/{key}/base.webp", "work": self.work.get(key, {}), "body": info["body"], "stand": {"url": f"/avatar/{key}/stand.webp", "mouth": info.get("stand")},
                             "poses": {n: {**p, "url": f"/avatar/{key}/{p['file']}"} for n, p in info["poses"].items()}})
         return out
 
@@ -259,7 +268,6 @@ class Avatars:
             try:
                 await self._make(key, name)
                 done.append(name)
-                work.pop(name, None)
             except (AstraDown, ValueError, files.Refused) as e:
                 work[name] = str(e)
             except Exception:
@@ -269,8 +277,12 @@ class Avatars:
                 work[name] = "만들다 멈췄습니다."
                 raise
         await asyncio.gather(*map(one, names))
-        if done:
-            await self.find_mouths(key, done)
+        try:
+            if done:
+                await self.find_mouths(key, done)
+        finally:
+            for name in done:  # 입의 자리까지 찾아야 끝난 것이다
+                work.pop(name, None)
 
     async def _make(self, key, name):
         base = self.base(key)
@@ -305,8 +317,10 @@ class Avatars:
     async def find_mouths(self, key, names):
         """입의 자리를 찾는다. 못 찾으면 비워 두고, 진행자가 눌러 정할 수 있다."""
         info, images = self.info(key), {}
+        if not info.get("stand"):  # 빠진 자세를 대신할 원본의 입도 한 번 찾는다
+            names = [*names, "stand"]
         for n in names:
-            with Image.open(self._path(key) / info["poses"][n]["file"]) as im:
+            with Image.open(self._path(key) / (info["poses"][n]["file"] if n != "stand" else "stand.webp")) as im:
                 flat = Image.new("RGB", im.size, "white")
                 flat.paste(im, mask=im.getchannel("A"))
                 out = io.BytesIO()
@@ -321,8 +335,12 @@ class Avatars:
         info = self.info(key)
         for n in names:
             p = spots.get(n)
-            if p and n in info["poses"] and all(0 < p[k] < 1 for k in ("x", "y", "width")) and p["width"] < 0.3:
-                info["poses"][n]["mouth"] = {"x": round(0.2 + 0.6 * p["x"], 4), "y": round(p["y"] / 3, 4), "size": round(0.6 * p["width"], 4), "tilt": max(-40, min(40, round(p["tilt"], 1)))}
+            if p and all(0 < p[k] < 1 for k in ("x", "y", "width")) and p["width"] < 0.3:
+                spot = {"x": round(0.2 + 0.6 * p["x"], 4), "y": round(p["y"] / 3, 4), "size": round(0.6 * p["width"], 4), "tilt": max(-40, min(40, round(p["tilt"], 1)))}
+                if n == "stand":
+                    info["stand"] = spot
+                elif n in info["poses"] and not info["poses"][n]["mouth"]:  # 그사이 진행자가 정했으면 그대로 둔다
+                    info["poses"][n]["mouth"] = spot
         self._keep(key, info)
 
     def delete(self, key):

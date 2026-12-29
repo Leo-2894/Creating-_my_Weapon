@@ -2,7 +2,7 @@
 
 합성 화장품 라이브 방송 대본을 한 줄씩 AI 판정기에 넣고, 위반 **검토 후보**를 콘솔에 띄우고, 발언별 지연·호출 상태·토큰을 CSV로 남긴다. 결과는 검토 후보이며 법적 위반 판정이 아니다. 범위는 [제품 명세](docs/product/spec.md) 버전 1이다.
 
-AI가 직접 파는 라이브 방송(LC-95~LC-98)은 [ailive/README.md](ailive/README.md)에 따로 있다.
+AI가 직접 파는 라이브 방송(LC-95~LC-100)은 [ailive/README.md](ailive/README.md)에 따로 있다.
 
 ## 실행
 

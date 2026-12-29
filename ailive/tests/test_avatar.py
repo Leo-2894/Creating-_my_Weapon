@@ -109,7 +109,7 @@ class Motions(unittest.TestCase):
         flat, solid = MOTION["flat"][0], MOTION["solid"][0]
         for bad in ({**MOTION, "code": "alert(1)"}, {**MOTION, "when": "춤"}, {**MOTION, "id": "../x"}, {**MOTION, "flat": []}, {**MOTION, "flat": [flat] * 9}, {**MOTION, "flat": [{**flat, "pose": "fly"}]},
                     {**MOTION, "flat": [{**flat, "x": 0.5}]}, {**MOTION, "flat": [{**flat, "tilt": "5"}]}, {**MOTION, "flat": [{**flat, "size": float("nan")}]}, {**MOTION, "solid": [{**solid, "arms": 40}]},
-                    {**MOTION, "solid": [{**solid, "s": 4}] * 3}, {**MOTION, "solid": [{k: v for k, v in solid.items() if k != "nod"}]}, {**MOTION, "solid": [{**solid, "elbow": 1}]}, [], None):
+                    {**MOTION, "id": "thanks"}, {**MOTION, "solid": [{**solid, "s": 4}] * 3}, {**MOTION, "solid": [{k: v for k, v in solid.items() if k != "nod"}]}, {**MOTION, "solid": [{**solid, "elbow": 1}]}, [], None):
             with self.assertRaises(motion.Wrong):
                 motion.read(bad)
 
@@ -216,6 +216,34 @@ class Studio(unittest.TestCase):
                 m = ws.receive_json()
         self.assertTrue(m["moves"]["flat"] and m["moves"]["solid"])
         self.ask("POST", f"avatars/{key}/poses", 409, json={"names": ["bow"]})  # 방송 중에는 그리지 않는다
+
+    def test_no_drawing_during_the_show(self):
+        key, _ = self.saved()
+        self.ask("PUT", "setup", json=SETUP)
+        self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
+        self.ask("POST", f"avatars/{key}/poses", json={"names": ["idle"]})
+        self.ask("POST", "start", 409)
+        self.poses(key, ["idle"])
+        self.ask("POST", "start")
+
+    def test_empty_picture_is_refused_before_drawing(self):
+        url = self.ask("POST", "files/character", content=png(Image.new("RGBA", (40, 40))))["url"]
+        for _ in range(2):
+            self.ask("POST", "avatars", 422, json={"image": url})
+        self.assertEqual([], self.ask("GET", "avatars")["saved"])
+
+    def test_mouth_set_by_hand_stays_and_a_broken_record_is_survived(self):
+        key, image = self.saved()
+        self.poses(key, ["idle"])
+        mouth = {"x": 0.11, "y": 0.22, "size": 0.03, "tilt": 0}
+        self.ask("PUT", f"avatars/{key}/poses/idle", json={"mouth": mouth})
+        avatars = self.web.app.state.avatars
+        asyncio.run(avatars.find_mouths(key, ["idle"]))
+        self.assertEqual(mouth, avatars.info(key)["poses"]["idle"]["mouth"])
+        self.assertTrue(avatars.look({"image": image, "mouth": None})["poses"]["base"]["mouth"])  # 빠진 자세를 대신할 원본에도 입이 있다
+        (Path(self.dir.name) / "avatar" / key / "info.json").write_text("{}x", "utf-8")
+        with self.assertLogs("ailive"):
+            self.assertEqual({}, avatars.look({"image": image, "mouth": None})["poses"])
 
     def test_failed_pose_keeps_the_others_and_the_limit_holds(self):
         key, _ = self.saved()

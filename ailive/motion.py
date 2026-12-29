@@ -45,6 +45,8 @@ def read(d):
         raise Wrong("모션의 항목이 올바르지 않습니다.")
     if not isinstance(d["id"], str) or not re.fullmatch(r"[a-z0-9-]{2,30}", d["id"]):
         raise Wrong("모션 번호가 올바르지 않습니다.")
+    if d["id"] in WHEN:
+        raise Wrong("상황 이름은 모션 번호로 쓸 수 없습니다.")
     if not isinstance(d["name"], str) or not 1 <= len(d["name"].strip()) <= 40:
         raise Wrong("모션 이름은 40자까지입니다.")
     if d["when"] not in WHEN:

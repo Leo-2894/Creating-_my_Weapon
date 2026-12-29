@@ -50,7 +50,7 @@ export function createCharacter(box) {
       const t = performance.now();
       const dt = t - last;
       last = t;
-      const want = [p.pose, 'base', 'idle', ...layers.keys()].find((n) => layers.get(n)?.ready);
+      const want = [p.pose, 'idle', 'base', ...layers.keys()].find((n) => layers.get(n)?.ready);
       if (!want) return;
       if (want !== shown && t - since > IN_MS + OUT_MS) { before = shown; shown = want; since = t; }
       const { tilt, x, y, squash, size } = smooth({ tilt: p.tilt, x: p.x, y: p.y, squash: p.squash, size: p.size }, dt);

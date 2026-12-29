@@ -15,7 +15,7 @@ let form = null; // 고치고 있는 준비 내용
 let lines = null; // 고치고 있는 대본
 let link = null;
 const preview = (window.__performer = createPerformer($('preview'), { onKind: (kind, why) => { if (why) $('bodyInfo').textContent = why; } }));
-let studio = null; // 저장한 캐릭터, 자세, 모션, 로그인 상태
+let studio = { saved: [], names: {}, login: true, used: 0, most: 0, motions: [], whens: {} }; // 저장한 캐릭터, 자세, 모션, 로그인 상태
 let trying = null;
 
 const alertUser = (text) => { $('alert').textContent = text ?? ''; $('alert').hidden = !text; };
@@ -46,8 +46,8 @@ const pickCard = (id) => { const c = show.cards.find((x) => x.id === id); return
 
 async function load() {
   try {
-    studio = await api('GET', 'avatars');
     take(await api('GET', 'show'));
+    api('GET', 'avatars').then((s) => { studio = s; drawCharacter(); }).catch((e) => alertUser(e.message)); // 늦어도 방송 조작은 바로 할 수 있다
     sessionStorage.setItem('ailive-key', key);
     $('login').hidden = true;
     $('app').hidden = false;
@@ -91,12 +91,14 @@ function drawCharacter() {
   $('mouthSize').value = form.character.mouth?.size ?? 0.12;
   const a = mine();
   const poses = Object.fromEntries(Object.entries(a?.poses ?? {}).filter(([, p]) => p.on).map(([n, p]) => [n, { url: p.url, mouth: p.mouth }]));
+  if (a && Object.keys(poses).length) poses.base = a.stand;
   preview.set({ ...form.character, poses, body: a?.body && { url: `/avatar/${a.key}/${a.body.file}`, face: a.body.face } });
   drawStudio(a);
 }
 function drawStudio(a) {
   const { names, login, used, most, motions, whens } = studio;
   const doing = Object.values(a?.work ?? {}).filter((x) => x === '만드는 중').length;
+  $('flatMouth').hidden = Object.keys(a?.poses ?? {}).length > 0; // 자세마다 입의 자리가 따로 있다
   $('login2').hidden = login;
   $('savedOnes').replaceChildren(el('option', { value: '', textContent: '고르지 않음', selected: !a }), ...studio.saved.map((x, i) => el('option', { value: x.image, textContent: `캐릭터 ${studio.saved.length - i} (자세 ${Object.keys(x.poses).length}장${x.body ? ', 3D' : ''})`, selected: x === a })));
   $('dropSaved').hidden = !a;
@@ -279,7 +281,7 @@ $('openLogin').onclick = act(async () => {
   await api('POST', 'login');
   $('login2').append(' 열린 창에서 로그인한 뒤 이 화면으로 돌아오세요.');
 });
-window.addEventListener('focus', async () => { if (studio && !studio.login) try { studio = await api('GET', 'avatars'); drawCharacter(); } catch { /* 다음에 다시 본다 */ } });
+window.addEventListener('focus', async () => { if (!studio.login) try { studio = await api('GET', 'avatars'); drawCharacter(); } catch { /* 다음에 다시 본다 */ } });
 $('makePoses').onclick = act(async () => {
   const id = await keepCharacter();
   await make(id, Object.keys(studio.names).filter((n) => !mine().poses[n]));
@@ -290,10 +292,11 @@ $('bodyFile').onchange = act(async () => {
   const tell = (x) => { $('bodyInfo').textContent = x; };
   try {
     if (f.size > 50 * 1048576) throw new Error('50MB보다 큰 파일은 넣을 수 없습니다.');
-    const made = await (await import('./core/model.mjs')).shrinkBody(f, tell);
     const id = await keepCharacter();
+    const made = await (await import('./core/model.mjs')).shrinkBody(f, tell);
     studio = await api('PUT', `avatars/${id}/body`, made.blob);
     const said = `${size(made.from.bytes)}, 면 ${made.from.tris.toLocaleString('ko-KR')}개 → ${size(made.to.bytes)}, 면 ${made.to.tris.toLocaleString('ko-KR')}개 (${(made.ms / 1000).toFixed(1)}초)${made.why ? `\n${made.why}` : ''}`;
+    if (mine()?.key !== id) { drawCharacter(); tell(`${said}\n그사이 다른 캐릭터를 골랐습니다. 저장한 캐릭터에서 다시 고르세요.`); return; }
     form.character.kind = '3d';
     changed();
     drawCharacter();

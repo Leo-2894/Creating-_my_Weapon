@@ -217,6 +217,7 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
     box.append(renderer.domElement);
     Object.assign(renderer.domElement, { ariaLabel: '3D AI 진행자', role: 'img' });
     watchSize.observe(box);
+    renderer.domElement.addEventListener('webglcontextlost', () => { if (live) onSlow(0); });
     resize();
     const smooth = glide(95);
     const wobble = (now, ms) => Math.sin((2 * Math.PI * now) / ms);

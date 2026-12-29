@@ -9,6 +9,7 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 
 let show = null; // 서버가 보낸 방송의 모습
 let say = null; // 지금 한마디
+let before = null; // 앞의 한마디. 다음 말이 시작될 때까지 그 자세로 있는다
 let picked = null; // 손님이 고른 상품. 없으면 진행자가 말하는 상품
 let shot = null; // 보고 있는 사진. -1이면 3D
 let table = null; // 3D 자리 { url, view }. 만들지 못하면 view가 null
@@ -23,14 +24,14 @@ const product = () => show?.products.find((p) => p.id === (picked ?? say?.produc
 function hear(m) {
   if (m.t === 'state') {
     show = m;
-    say = m.current;
+    [say, before] = [m.current, null];
     drawState();
     $('chats').replaceChildren();
     m.chats.forEach(addChat);
     if (say && !muted) player.play(say); else player.stop();
   } else if (m.t === 'say') {
     if (say?.product !== m.product) shot = null;
-    say = m;
+    [say, before] = [m, say];
     setTimeout(() => { if (say === m && table?.url === product()?.model) table?.view?.show(m.view); }, Math.max(0, m.at - link.now()));
     if (!muted) player.play(m);
     if (['answer', 'chat', 'thanks'].includes(m.kind)) addLine(show.card, m.text, 'ai');
@@ -161,7 +162,7 @@ $('buy').onclick = () => { $('no').textContent = ''; link.send({ t: 'buy', nick:
 
 (function frame() {
   const now = link.now();
-  performer.draw(say, now);
+  performer.draw(before && now < say.at ? before : say, now);
   const on = say && show?.state === 'live' && now >= say.at - 50;
   const text = on ? say.text : '';
   if ($('caption').textContent !== text && (on || !say)) $('caption').textContent = text;
