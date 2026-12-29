@@ -125,6 +125,9 @@ class Flow(unittest.TestCase):
             must = {t["id"] for t in show.script["topics"] if t["must"]}
             self.assertEqual(3, len(must))
             self.assertEqual(set(), must - set(show.told), f"채팅 {chat}초, 구매 {buy}초")
+            got = [r["topic"] for r in show.timeline if r["topic"]]
+            order = [t for t, before in zip(got, [None, *got], strict=False) if t != before]  # 줄이 비어 대신 하는 말도 방금 한 이야기가 아니다
+            self.assertEqual([], [t for i, t in enumerate(order) if t in order[max(0, i - 2):i]], order)
             self.assertLess(max(gaps(show)), 3)
 
     def test_no_closing_words(self):

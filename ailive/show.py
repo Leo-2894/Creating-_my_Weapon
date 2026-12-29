@@ -432,6 +432,15 @@ class Show:
         fresh = [t for t in topics if t["id"] not in self.told]
         return fresh[0] if fresh else due[0] if due else min(topics, key=lambda t: self.told[t["id"]][-1])
 
+    def _near(self):
+        """바로 앞에 한 두 이야기, 지금 하는 것, 줄에 있는 것, 곧 할 꼭 할 이야기."""
+        return {*sorted(self.told, key=lambda t: self.told[t][-1])[-2:], self.telling, *(s.topic for s in self.queue), *(t["id"] for t in self._due()[0])}
+
+    def _better_plain(self):
+        """대신할 말이 방금 한 이야기와 겹치고, 겹치지 않는 다른 이야기가 있는가."""
+        near = self._near()
+        return self.extra.topic in near and any(t["id"] not in near and self.product(t["product"])["stock"] for t in self.script["topics"])
+
     def _make_room(self):
         """시간이 모자라면 꼭 할 이야기보다 앞에 있는, 아직 시작하지 않은 다른 이야기를 줄에서 뺀다. 나중에 다시 고를 수 있다."""
         due, short = self._due()
@@ -486,7 +495,7 @@ class Show:
 
     async def _write_some(self):
         self._make_room()
-        if self.state == "live" and self.extra is None:
+        if self.state == "live" and (self.extra is None or self._better_plain()):
             self.extra = await self._voice(self._plain_next())
         elif self.state == "live" and len(self.queue) < self.cfg["ahead"] and (topic := self._order()):
             says = await self._story(topic)
@@ -600,7 +609,9 @@ class Show:
     def _plain_next(self):
         """승인된 문장을 차례로 하나씩."""
         topics = [t for t in self.script["topics"] if self.product(t["product"])["stock"]] or self.script["topics"]
-        topic = min(topics, key=lambda t: self.plain_at.get(t["id"], 0))
+        near = self._near()
+        # 곧 할 이야기와 겹치지 않게, 덜 쓴 것 가운데 조금 전에 한 것부터 고른다
+        topic = min([t for t in reversed(topics) if t["id"] not in near] or topics, key=lambda t: (self.plain_at.get(t["id"], 0), -self.told.get(t["id"], [0])[-1]))
         n = self.plain_at[topic["id"]] = self.plain_at.get(topic["id"], 0) + 1
         s = self._plain(topic)[(n - 1) % len(topic["lines"])]
         s.topic = topic["id"]
