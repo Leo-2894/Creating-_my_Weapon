@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>방송 준비</title>
+<link rel="icon" href="/art/salgu.webp">
+<link rel="stylesheet" href="/web/base.css"><link rel="stylesheet" href="/web/host.css">
+</head>
+<body>
+<header><h1>AI 라이브 방송 준비</h1><a href="/" target="_blank">시청 화면 열기</a><span id="cost" title="이 방송에 쓴 AI 금액"></span></header>
+<p id="alert" role="alert" hidden></p>
+<section id="login" hidden><h2>진행자 확인</h2><p>서버를 켠 창이 열어 준 주소로 들어오거나, 열쇠를 넣으세요.</p><form id="loginForm"><input id="key" type="password" autocomplete="off" aria-label="열쇠"><button class="main">들어가기</button></form></section>
+<main id="app" hidden>
+  <section id="onair" class="panel" hidden>
+    <h2 id="liveTitle"></h2>
+    <p id="now"></p>
+    <div class="bar"><button id="pause">멈춤</button><button id="resume" class="main">다시 시작</button><button id="stop">방송 끝내기</button><button id="new">방송 지우고 새로 만들기</button></div>
+    <div id="summary"></div>
+  </section>
+  <div id="draft">
+    <section class="panel"><h2>1. 진행자</h2>
+      <div class="two"><div><label>진행자 카드 <select id="card"></select></label>
+        <label>캐릭터 그림(PNG, WebP, JPG, 20MB까지) <input type="file" id="charFile" accept="image/png,image/webp,image/jpeg"></label>
+        <p id="charInfo" class="info"></p>
+        <p>그림에서 <b>입을 한 번 눌러</b> 자리를 정하면 말할 때 입이 움직입니다. 정하지 않아도 됩니다.</p>
+        <label>입 크기 <input type="range" id="mouthSize" min="0.02" max="0.4" step="0.01"></label>
+        <div class="bar"><button id="mouthOff">입 움직임 끄기</button><button id="mouthTry">움직여 보기</button></div></div>
+        <div class="character" id="preview"></div></div>
+    </section>
+    <section class="panel"><h2>2. 상품</h2><div id="goods"></div><button id="addGoods">상품 더하기</button>
+      <label class="short">방송 길이(분) <input type="number" id="minutes" min="5" max="40"></label></section>
+    <section class="panel"><h2>3. 대본</h2>
+      <p>AI가 상품 정보로 할 이야기를 만듭니다. 정보에 없는 것은 빈칸으로 나옵니다. 읽고 고친 뒤 승인하세요.</p>
+      <div class="bar"><button id="write" class="main">대본 만들기</button><span id="writing" role="status"></span></div>
+      <div id="script"></div>
+    </section>
+    <section class="panel"><h2>4. 방송</h2><div class="bar"><button id="approve">대본 승인</button><button id="start" class="main">방송 시작</button><span id="ready"></span></div></section>
+  </div>
+</main>
+<script type="module" src="/web/host.mjs"></script>
+</body>
+</html>

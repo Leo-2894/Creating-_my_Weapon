@@ -1,0 +1,496 @@
+"""함께 보는 방송 하나. 서버에서 한 번만 진행하고, 접속한 모두에게 같은 한마디 묶음을 보낸다(LC-96, LC-97).
+
+한마디가 끝날 때마다 다음 말을 고른다: 수량 알림 → 구매 감사 → 채팅 답 → (하던 이야기가 끝났으면) 돌려 보기, 잡담, 말 걸기 → 대본.
+"""
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass, field
+
+from . import check, persona, script
+from .brain import BrainDown
+from .speech import Say
+
+log = logging.getLogger("ailive")
+RANK = {"stock": 0, "thanks": 1, "answer": 2, "spin": 3, "chat": 4, "nudge": 5}
+AFTER_STORY = ("spin", "chat", "nudge")  # 하던 이야기가 끝난 뒤에 한다
+URGENT = ("stock", "thanks")  # 만드는 중이면 조금 기다렸다가 바로 다음에 말한다
+ANGLES = ("상품을 처음 보는 손님에게 설명한다", "손님에게 가볍게 질문을 던지며 말한다", "쓰는 모습이 그려지게 말한다", "살짝 장난을 섞어 말한다", "중요한 것 하나만 또렷하게 짚어 준다")
+KEEP_VOICES = 60
+
+
+def with_josa(word, pair):
+    """받침에 맞는 조사를 붙인다."""
+    last = word.strip()[-1:] or " "
+    batchim = "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 > 0 or last in "013678LMNRlmnr"
+    return word + pair[0 if batchim else 1]
+
+
+@dataclass
+class Job:
+    """생긴 일 하나에 할 말. say가 채워지면 말할 수 있다."""
+    kind: str
+    at: float
+    say: Say | None = None
+    task: asyncio.Task | None = None
+    data: dict = field(default_factory=dict)
+
+
+class Show:
+    def __init__(self, cfg, brain, voice, send, seed=None):
+        """send(dict): 접속한 모두에게 보낸다."""
+        self.cfg, self.brain, self.voice, self.send, self.seed = cfg, brain, voice, send, seed
+        self.voices = {}  # 한마디 번호 → 소리
+        self.reset()
+
+    def now(self):
+        return asyncio.get_running_loop().time()
+
+    def stamp(self, t=None):
+        """화면과 맞추는 서버 시각(ms)."""
+        return (self.now() if t is None else t) * 1000
+
+    # ---- 준비 ----
+    def reset(self):
+        self.state = "draft"  # draft → live ⇄ paused → ended
+        self.setup = {"card": None, "minutes": 5, "character": None, "products": []}
+        self.script, self.approved = None, None
+        self._clear()
+
+    def _clear(self):
+        self.jobs, self.queue, self.said, self.timeline, self.chats, self.sales = [], [], [], [], [], []
+        self.guests = {}  # 닉네임 → 있었던 일. 방송이 끝나면 지운다
+        self.unanswered, self.current, self.held = [], None, None
+        self.tasks, self.runner = set(), None
+        self.told = {}  # 이야기 번호 → 말한 시각들
+        self.lines_of = {}  # 이야기 번호 → 그때 한 말
+        self.warned = set()
+        self.chats_in_row, self.thanked_at, self.last_chat, self.nudged_at = 0, -1e9, 0.0, -1e9
+        self.started = self.end_at = None
+        self.plain_at = {}
+        self.wake = asyncio.Event()
+        self.skip = asyncio.Event()
+
+    @property
+    def products(self):
+        return self.setup["products"]
+
+    def product(self, pid):
+        return next((p for p in self.products if p["id"] == pid), None)
+
+    def approve(self, digest):
+        """진행자가 본 대본과 지금 대본이 같을 때만 승인한다."""
+        if self.state != "draft" or not self.script or digest != script.digest(self.script):
+            raise ValueError("대본이 바뀌었습니다. 다시 읽고 승인하세요.")
+        if wrong := script.errors(self.script, self.card, self.products):
+            raise ValueError("\n".join(wrong))
+        self.approved = digest
+
+    @property
+    def ready(self):
+        return bool(self.script) and self.approved == script.digest(self.script)
+
+    # ---- 시작, 멈춤, 끝 ----
+    def start(self):
+        if self.state != "draft":
+            raise ValueError("이미 시작한 방송입니다.")
+        if not self.ready:
+            raise ValueError("승인한 대본이 있어야 시작할 수 있습니다.")
+        self._clear()
+        self.lines = persona.Lines(self.card, self.seed)
+        self.facts = {k: v for p in self.products for k, v in script.facts(p).items()}
+        self.system = persona.system(self.card, self.facts)
+        self.state, self.started = "live", self.now()
+        self.last_chat = self.started
+        self.end_at = self.started + self.setup["minutes"] * 60
+        self.brain.money.start(self.started)
+        self.runner = asyncio.create_task(self._run())
+        self._spawn(self._write_ahead())
+        self.tell_state()
+
+    def pause(self):
+        if self.state != "live":
+            raise ValueError("켜져 있는 방송이 아닙니다.")
+        self.state, self.paused_at = "paused", self.now()
+        self.current = None
+        self.skip.set()  # 하던 말을 바로 끊는다
+        self.tell_state()
+
+    def resume(self):
+        if self.state != "paused":
+            raise ValueError("멈춘 방송이 아닙니다.")
+        away = self.now() - self.paused_at
+        self.end_at += away
+        self.last_chat += away
+        self.state = "live"
+        self.wake.set()
+        self.tell_state()
+
+    def finish(self):
+        """진행자가 끝내거나 마치는 말까지 끝났다. 하던 말도 바로 끊는다."""
+        if self.state not in ("live", "paused"):
+            raise ValueError("켜져 있는 방송이 아닙니다.")
+        self.state, self.current = "ended", None
+        for t in [*self.tasks, self.runner]:
+            if t is not asyncio.current_task():
+                t.cancel()
+        self.guests, self.chats, self.jobs, self.queue, self.said = {}, [], [], [], []
+        self.tell_state()
+
+    def summary(self):
+        sold = {}
+        for s in self.sales:
+            row = sold.setdefault(s["product"], {"name": self.product(s["product"])["name"], "qty": 0, "won": 0})
+            row["qty"] += s["qty"]
+            row["won"] += s["qty"] * self.product(s["product"])["price"]
+        return {"sold": list(sold.values()), "unanswered": self.unanswered}
+
+    def view(self):
+        """방금 들어온 사람에게 보내는 지금의 모습."""
+        out = {"t": "state", "state": self.state, "now": self.stamp(), "minutes": self.setup["minutes"], "card": self.card["name"] if self.setup["card"] else None,
+               "character": self.setup["character"], "products": [{k: p.get(k) for k in ("id", "name", "price", "stock", "photos", "model")} for p in self.products],
+               "current": self.current, "chats": self.chats[-50:], "ends": self.stamp(self.end_at) if self.end_at else None}
+        if self.state == "ended":
+            out["summary"] = self.summary()
+        return out
+
+    def tell_state(self):
+        self.send(self.view())
+
+    def _spawn(self, coro):
+        t = asyncio.create_task(coro)
+        self.tasks.add(t)
+
+        def done(t):
+            self.tasks.discard(t)
+            if not t.cancelled() and t.exception():
+                log.error("방송 일이 실패함: %s", type(t.exception()).__name__, exc_info=t.exception())
+        t.add_done_callback(done)
+        return t
+
+    # ---- 손님이 한 일 ----
+    def chat(self, who, text):
+        if self.state != "live" or not (text := " ".join(str(text).split())[:200]):
+            return
+        who, now, dirty = check.nick(who), self.now(), check.dirty(text)
+        msg = {"id": uuid.uuid4().hex[:8], "nick": who, "text": check.mask(text)}
+        self.chats.append(msg)
+        self.send({"t": "chat", **msg})
+        self.last_chat = now
+        if dirty:
+            return  # 욕이 든 말에는 답하지 않는다
+        # 10초 안의 같은 질문은 묶는다
+        for j in self.jobs:
+            if j.kind in ("answer", "chat") and now - j.at < self.cfg["group_s"] and check.same(j.data["chats"][0][1], text) > 0.8:
+                j.data["chats"].append((who, text))
+                j.data["ids"].append(msg["id"])
+                if j.say:
+                    j.say.reply = j.data["ids"]
+                return
+        job = Job("answer", now, data={"chats": [(who, text)], "ids": [msg["id"]]})
+        self.jobs.append(job)
+        job.task = self._spawn(self._answer(job))
+
+    def buy(self, who, pid, qty):
+        """모의 구매. 남은 수량은 여기서만 줄인다."""
+        p = self.product(pid)
+        if self.state != "live" or not p:
+            raise ValueError("지금은 살 수 없습니다.")
+        if type(qty) is not int or not 1 <= qty <= 10:
+            raise ValueError("한 번에 1개부터 10개까지 살 수 있습니다.")
+        if p["stock"] < qty:
+            raise ValueError("다 팔렸습니다." if not p["stock"] else f"{p['stock']}개 남았습니다.")
+        who, now, before = check.nick(who), self.now(), p["stock"]
+        p["stock"] -= qty
+        self.sales.append({"product": pid, "qty": qty, "nick": who})
+        self._guest(who)["산 것"].append(f"{p['name']} {qty}개")
+        self.send({"t": "sale", "nick": who, "product": pid, "name": p["name"], "qty": qty, "stock": p["stock"]})
+        if p["stock"] == 0:
+            self.jobs = [j for j in self.jobs if not (j.kind == "stock" and j.data["product"] == pid)]
+            self._stock(pid, "soldout")
+        elif p["stock"] <= self.cfg["low_stock"] < before:
+            self._stock(pid, "low")
+        job = next((j for j in self.jobs if j.kind == "thanks"), None)
+        if job is None:
+            job = Job("thanks", now, data={"sales": []})
+            self.jobs.append(job)
+        elif job.task:
+            job.task.cancel()  # 함께 부를 사람이 늘었으므로 다시 만든다
+        job.say = None
+        job.data["sales"].append((who, p, qty))
+        job.task = self._spawn(self._thank(job))
+
+    def _guest(self, who):
+        return self.guests.setdefault(who, {"한 말": [], "들은 답": [], "산 것": []})
+
+    # ---- 할 말 만들기 ----
+    async def _voice(self, say):
+        v = self.card["voice"]
+        say.audio, say.ms, say.mouth = await self.voice.speak(say.text, v["name"], v["speed"])
+        say.id = uuid.uuid4().hex[:12]
+        return say
+
+    def _stock(self, pid, line):
+        p = self.product(pid)
+        job = Job("stock", self.now(), data={"product": pid})
+        self.jobs.append(job)
+
+        async def make():
+            left = p["stock"]
+            text = self.lines.line(line, item=p["name"], item_i=with_josa(p["name"], "이가"), n=left)
+            say = Say("stock", text, "surprised" if line == "low" else "happy", "show" if line == "low" else "bow", pid)
+            job.data["left"] = left
+            job.say = await self._voice(say)
+            self.wake.set()
+        job.data["make"] = make
+        job.task = self._spawn(make())
+
+    async def _thank(self, job):
+        sales = job.data["sales"]
+        names = list(dict.fromkeys(f"{w}님" for w, _, _ in sales))
+        who = ", ".join(names[:3]) + (f" 외 {len(names) - 3}분" if len(names) > 3 else "")
+        goods = list(dict.fromkeys(p["name"] for _, p, _ in sales))
+        item = goods[0] if len(goods) == 1 else f"{goods[0]} 등 상품"
+        text = self.lines.line("thanks", who=who, item=item, count=f"{sum(q for _, _, q in sales)}개")
+        job.say = await self._voice(Say("thanks", text, "happy", "bow", sales[-1][1]["id"]))
+        self.wake.set()
+
+    def _bad(self, text, asked=None):
+        """말하면 안 되는 까닭. 없으면 빈 글."""
+        out = check.problems(text, list(self.facts.values()), self.card)
+        return out[0] if out else check.copied(text, self.card, self.said[-60:]) or ""
+
+    async def _verified(self, text, asked=""):
+        """상품 정보에 없는 말을 사실처럼 했는지 예비 모델이 한 번 더 본다. 볼 수 없으면 코드의 확인만으로 넘긴다."""
+        try:
+            got, _ = await self.brain.ask(persona.VERIFY, persona.verify(self.facts.values(), asked, text), limit=80, note="확인", role="backup")
+            return got.get("ok") is not False
+        except BrainDown:
+            return True
+
+    async def _answer(self, job):
+        who, text = job.data["chats"][0]
+        guest = self._guest(who)
+        memory = {"닉네임": who, **{k: v[-3:] for k, v in guest.items() if v}} if any(guest.values()) else "처음 온 손님"
+        shown = self.product((self.current or {}).get("product")) or self.products[0]
+        got, final = None, None
+        for _ in range(2):
+            try:
+                examples = self.lines.examples(("인사", "질문 답", "모르는 질문", "장난", "위로"), 5)
+                got, role = await self.brain.ask(self.system, persona.answer(job.data["chats"][:1], self.said[-4:], memory, examples, shown), note="답")
+            except BrainDown:
+                break
+            line = " ".join(check.sentences(str(got.get("text") or ""))[:2])
+            if got.get("kind") == "skip":
+                self._drop(job)
+                return
+            if got.get("known") is False:
+                final = "unknown"
+                break
+            cited = got.get("facts") if isinstance(got.get("facts"), list) else []
+            why = self._bad(line) or ("근거를 대지 않음" if got.get("kind") == "question" and not any(str(c) in self.facts for c in cited) else "")
+            if not why and not await self._verified(line, text):
+                why = "정보에 없는 말"
+            self.brain.checked(role, not why)
+            if not why:
+                final = line
+                break
+        got = got if isinstance(got, dict) else {}
+        kind = got.get("kind")
+        p = self.product(got.get("product")) or shown
+        if kind == "view":
+            view = got.get("view") if got.get("view") in ("back", "turn") else "turn"
+            job.say = Say("answer", self.lines.line("back", item=p["name"]), "happy", "show", p["id"], view)
+        elif final in (None, "unknown"):
+            if kind == "chat":
+                self._drop(job)  # 잡담은 답하지 않아도 된다
+                return
+            self.unanswered.append(check.mask(text))
+            job.say = Say("answer", f"{who}님, " + self.lines.line("unknown"), "sad", "think", p["id"])
+        else:
+            job.kind = "chat" if kind == "chat" else "answer"
+            job.say = Say(job.kind, final, got.get("face"), got.get("motion"), p["id"])
+        say, job.say = job.say, None
+        say.reply = job.data["ids"]
+        guest["한 말"].append(text)
+        guest["들은 답"].append(say.text)
+        job.say = await self._voice(say)
+        self.wake.set()
+
+    def _drop(self, job):
+        if job in self.jobs:
+            self.jobs.remove(job)
+        self.wake.set()
+
+    # ---- 대본을 미리 말로 만들기 ----
+    def _order(self):
+        """다음에 할 이야기. 꼭 할 이야기는 10분마다 다시 하고, 끝나기 전에 모두 한다."""
+        now, every = self.now(), self.cfg["must_every_s"]
+        waiting = {s.topic for s in self.queue}
+        topics = [t for t in self.script["topics"] if (self.product(t["product"]) or {}).get("stock") and t["id"] not in waiting]
+        if not topics:
+            return None
+        block = self.started + (now - self.started) // every * every
+        left = min(block + every, self.end_at) - now
+        due = [t for t in topics if t["must"] and not any(x >= block for x in self.told.get(t["id"], []))]
+        if due and (left < 45 * len(due) + 30 or not self.told):
+            return due[0]
+        fresh = [t for t in topics if t["id"] not in self.told]
+        return fresh[0] if fresh else due[0] if due else min(topics, key=lambda t: self.told[t["id"]][-1])
+
+    async def _story(self, topic):
+        """이야기 하나를 한마디 묶음들로. AI가 안 되면 승인된 문장으로."""
+        p, before = self.product(topic["product"]), self.lines_of.get(topic["id"], [])
+        says = []
+        try:
+            guests = {k: v["한 말"][-1] for k, v in list(self.guests.items())[-3:] if v["한 말"]}
+            count = sum(map(len, self.told.values())) + len(self.queue)
+            got, role = await self.brain.ask(self.system, persona.story(topic, p, self.said[-5:] + [s.text for s in self.queue], before[-4:], ANGLES[count % len(ANGLES)],
+                                                                         self.lines.examples(("장난", "질문 답", "조용할 때"), 3), guests), limit=420, note="이야기")
+            for s in (got.get("says") or [])[:3]:
+                text = " ".join(check.sentences(str(s.get("text") or ""))[:2])
+                if text and not self._bad(text) and await self._verified(text):
+                    says.append(Say("script", text, s.get("face"), s.get("motion"), p["id"]))
+            self.brain.checked(role, bool(says))
+        except (BrainDown, AttributeError, TypeError):
+            pass
+        price = f"{p['price']:,}원"
+        if topic["must"] and any(price in x for x in topic["lines"]) and not any(price in s.text for s in says):
+            says = []  # 꼭 할 말(가격)이 빠졌다
+        if not says:
+            says = self._plain(topic)
+        says[0].first = says[-1].last = True
+        for s in says:
+            s.topic = topic["id"]
+        return says
+
+    def _plain(self, topic):
+        faces = ("happy", "relaxed", "neutral")
+        return [Say("script", x, faces[i % 3], ("show", "nod", "idle")[i % 3], topic["product"]) for i, x in enumerate(topic["lines"])]
+
+    async def _write_ahead(self):
+        """다음 말을 미리 만들어 둔다."""
+        while self.state in ("live", "paused"):
+            if self.state == "live" and len(self.queue) < self.cfg["ahead"] and (topic := self._order()):
+                says = await self._story(topic)
+                self.told.setdefault(topic["id"], []).append(self.now())
+                self.lines_of.setdefault(topic["id"], []).extend(s.text for s in says)
+                for s in says:
+                    self.queue.append(await self._voice(s))
+                    self.wake.set()
+            else:
+                await asyncio.sleep(0.2)
+
+    # ---- 진행 ----
+    async def _run(self):
+        try:
+            opens = [Say("open", x, "happy", "nod" if i else "greet", self.products[0]["id"], first=True, last=True) for i, x in enumerate(self.script["open"])]
+            await asyncio.gather(*map(self._voice, opens))
+            closing = [Say("close", x, "relaxed", "bow") for x in self.script["close"]]
+            making = [self._spawn(self._voice(s)) for s in closing]
+            for s in opens:
+                await self._say(s)
+            await asyncio.gather(*making)
+            length = sum(s.ms + self.cfg["gap_ms"] for s in closing) / 1000
+            while self.now() < self.end_at - length and any(p["stock"] for p in self.products):
+                await self._say(await self._pick())
+            while any(j.kind in URGENT for j in self.jobs):  # 마지막에 산 사람에게도 인사한다
+                await self._say(await self._pick())
+            for s in closing:
+                await self._say(s)
+            self.finish()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("방송이 멈췄다")
+            self.finish()
+
+    def _best(self):
+        """지금 말할 수 있는 일 가운데 가장 앞선 것. 더 급한 일을 만드는 중이면 '기다림'."""
+        now, story_over = self.now(), not self.queue or self.queue[0].first
+        for j in sorted(self.jobs, key=lambda j: (RANK[j.kind], j.at)):
+            if j.kind == "thanks" and now - self.thanked_at < self.cfg["group_s"] and now < self.end_at - 15 and any(p["stock"] for p in self.products):
+                continue  # 방금 인사했으면 10초 동안 산 사람을 모은다
+            if j.kind in AFTER_STORY and (not story_over or j.kind == "chat" and self.chats_in_row >= 2):
+                continue
+            if j.say:
+                return j
+            if j.kind in URGENT:
+                return "기다림"
+        return None
+
+    async def _pick(self):
+        until = self.now() + self.cfg["wait_urgent_s"]
+        while True:
+            best = self._best()
+            if isinstance(best, Job):
+                if best.kind == "stock" and best.data["left"] != self.product(best.data["product"])["stock"]:
+                    best.say = None  # 말하기 전에 수량이 또 바뀌었다
+                    best.task = self._spawn(best.data["make"]())
+                    continue
+                self.jobs.remove(best)
+                self.chats_in_row = self.chats_in_row + 1 if best.kind == "chat" else 0
+                if best.kind == "thanks":
+                    self.thanked_at = self.now()
+                return best.say
+            if best is None or self.now() >= until:
+                break
+            await self._nap(until - self.now())
+        self.chats_in_row = 0
+        while self.queue:
+            s = self.queue.pop(0)
+            if self.product(s.product)["stock"]:  # 다 팔린 상품은 권하지 않는다
+                return s
+        return await self._spare()
+
+    async def _spare(self):
+        """미리 만든 말이 없다. 승인된 문장으로 이어 간다."""
+        topics = [t for t in self.script["topics"] if self.product(t["product"])["stock"]] or self.script["topics"]
+        topic = min(topics, key=lambda t: self.plain_at.get(t["id"], 0))
+        n = self.plain_at[topic["id"]] = self.plain_at.get(topic["id"], 0) + 1
+        s = self._plain(topic)[(n - 1) % len(topic["lines"])]
+        s.topic = topic["id"]
+        return await self._voice(s)
+
+    async def _nap(self, seconds):
+        """seconds만큼, 또는 새 소식이 올 때까지 기다린다."""
+        self.wake.clear()
+        try:
+            await asyncio.wait_for(self.wake.wait(), max(0.01, seconds))
+        except TimeoutError:
+            pass
+
+    async def _say(self, s):
+        """모두에게 보내고 말이 끝날 때까지 기다린다. 멈추면 끊고, 다시 시작하면 그 말을 처음부터 한다."""
+        while True:
+            while self.state == "paused":
+                await self._nap(3600)
+            self.skip.clear()
+            at = self.now() + self.cfg["gap_ms"] / 1000
+            self.voices[s.id] = s.audio
+            while len(self.voices) > KEEP_VOICES:
+                self.voices.pop(next(iter(self.voices)))
+            self.current = s.bundle(self.stamp(at))
+            self.send({"t": "say", **self.current})
+            row = {"at": round(at - self.started, 2), "s": s.ms / 1000, "kind": s.kind, "topic": s.topic, "text": s.text, "view": s.view}
+            self.timeline.append(row)
+            try:
+                await asyncio.wait_for(self.skip.wait(), at + s.ms / 1000 - self.now())
+            except TimeoutError:
+                break
+            row["cut"] = True
+            self.current = None
+        self.said.append(s.text)
+
+    @property
+    def card(self):
+        return self.setup["card"]
+
+
+def dump(show):
+    """진행자 화면에 보일 금액과 상태."""
+    m, now = show.brain.money, show.now()
+    return {"t": "cost", "usd": round(m.usd, 4), "per_hour": round(m.per_hour(now), 2) if show.state == "live" else None, "calls": m.calls,
+            "tokens": m.tokens, "role": show.brain.role(), "why": show.brain.why, "voice": show.voice.ok, "total": round(m.total, 4)}
+
+

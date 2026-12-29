@@ -1,0 +1,85 @@
+"""서버: 진행자 권한, 올리는 파일의 형식, 방송 준비부터 시작까지(LC-95, LC-96)."""
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from ailive import files
+from ailive.app import create
+from ailive.fake import FakeVoice, fake_brain
+
+KEY = {"X-Host-Key": "열쇠-시험".encode().hex()}
+SETUP = {"card": "salgu", "minutes": 5, "character": {"image": "/art/salgu.webp", "mouth": {"x": 0.5, "y": 0.4, "size": 0.1}},
+         "products": [{"name": "구름 머그컵", "price": 12000, "stock": 10, "info": "도자기로 만들었다. 용량은 350ml이다.", "photos": ["/art/mug.webp"], "blanks": []}]}
+
+
+def picture(kind, size=(40, 30)):
+    out = io.BytesIO()
+    Image.new("RGB", size, "orange").save(out, kind)
+    return out.getvalue()
+
+
+class Server(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.enterContext(mock.patch.object(files, "DATA", Path(self.dir.name)))
+        self.web = self.enterContext(TestClient(create(fake_brain, FakeVoice(), KEY["X-Host-Key"], usage=None)))
+
+    def test_guests_cannot_run_the_show(self):
+        for method, path in (("GET", "show"), ("POST", "start"), ("POST", "pause"), ("POST", "end"), ("POST", "new"), ("PUT", "setup"), ("PUT", "script"), ("POST", "approve"), ("POST", "files/photo")):
+            for headers in ({}, {"X-Host-Key": "틀림".encode().hex()}):
+                self.assertEqual(403, self.web.request(method, f"/api/host/{path}", headers=headers, json={}).status_code, path)
+
+    def test_files_are_checked_by_content(self):
+        send = lambda kind, data: self.web.post(f"/api/host/files/{kind}", headers=KEY, content=data)  # noqa: E731
+        for kind in ("PNG", "JPEG", "WEBP"):
+            r = send("photo", picture(kind))
+            self.assertEqual(200, r.status_code)
+            got = self.web.get(r.json()["url"])
+            self.assertEqual((200, f"image/{kind.lower()}"), (got.status_code, got.headers["content-type"]))
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+        for bad in (svg, b"<html></html>", b"", picture("GIF"), picture("PNG")[:60], b"\x89PNG\r\n\x1a\n" + b"x" * 90):
+            self.assertEqual(415, send("photo", bad).status_code, bad[:20])
+        self.assertEqual(413, send("photo", b"\x89PNG" + b"0" * (20 * files.MB)).status_code)
+        self.assertEqual(3, len(list((Path(self.dir.name) / "media").iterdir())))
+        self.assertEqual(404, self.web.get("/media/..%2Fhost-key").status_code)
+
+    def test_prepare_approve_start(self):
+        put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d)  # noqa: E731
+        good = SETUP["products"][0]
+        for bad in ({**SETUP, "card": "없음"}, {**SETUP, "minutes": 41}, {**SETUP, "products": []}, {**SETUP, "products": [{**good, "price": -1}]},
+                    {**SETUP, "products": [{**good, "photos": ["https://example.com/a.png"]}]}, {**SETUP, "products": [{**good, "name": ""}]}):
+            self.assertEqual(422, put(bad).status_code)
+        self.assertEqual(200, put(SETUP).status_code)
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        self.assertEqual(409, do("start").status_code)
+        made = do("script").json()
+        self.assertIn("배송", [b["label"] for b in made["setup"]["products"][0]["blanks"]])
+        self.assertEqual(409, do("start").status_code)
+        self.assertEqual(200, do("approve", {"digest": made["digest"]}).status_code)
+        # 값이 바뀌면 승인이 풀린다
+        self.assertFalse(put({**SETUP, "products": [{**good, "price": 9000}]}).json()["approved"])
+        put(SETUP)
+        self.assertEqual(200, do("approve", {"digest": do("script").json()["digest"]}).status_code)
+        with self.web.websocket_connect("/ws") as ws:
+            self.assertEqual("draft", ws.receive_json()["state"])
+            self.assertEqual("live", do("start").json()["state"])
+            self.assertEqual("live", ws.receive_json()["state"])
+            say = ws.receive_json()
+            self.assertEqual(("say", "open"), (say["t"], say["kind"]))
+            ws.send_json({"t": "buy", "nick": "민트", "product": "p1", "qty": 99})
+            while (m := ws.receive_json())["t"] != "no":
+                pass
+            self.assertIn("10개까지", m["why"])
+        self.assertEqual("ended", do("end").json()["state"])
+        self.assertEqual("draft", do("new").json()["state"])
+        self.assertFalse((Path(self.dir.name) / "media").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,146 @@
+// 시청 화면. 소식을 받아 그리기만 한다. 방송의 상태는 서버에만 있다.
+import { createCharacter } from './core/character.mjs';
+import { createLink } from './core/link.mjs';
+import { createPlayer } from './core/player.mjs';
+import { pose } from './core/stage.mjs';
+
+const $ = (id) => document.getElementById(id);
+const won = (n) => `${n.toLocaleString('ko-KR')}원`;
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+
+let show = null; // 서버가 보낸 방송의 모습
+let say = null; // 지금 한마디
+let picked = null; // 손님이 고른 상품. 없으면 진행자가 말하는 상품
+let shot = 0; // 보고 있는 사진
+let muted = false;
+const started = (window.__started = []); // 소리를 내기 시작한 서버 시각. 화면끼리 견줄 때 본다
+
+const link = createLink(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`, hear);
+const player = createPlayer(link.now, { log: (x) => started.push({ ...x, wall: Date.now() + x.at - link.now() }) });
+const character = createCharacter($('character'));
+const product = () => show?.products.find((p) => p.id === (picked ?? say?.product)) ?? show?.products[0];
+
+function hear(m) {
+  if (m.t === 'state') {
+    show = m;
+    say = m.current;
+    drawState();
+    $('chats').replaceChildren();
+    m.chats.forEach(addChat);
+    if (say && !muted) player.play(say); else player.stop();
+  } else if (m.t === 'say') {
+    if (say?.product !== m.product) shot = 0;
+    say = m;
+    if (!muted) player.play(m);
+    if (['answer', 'chat', 'thanks'].includes(m.kind)) addLine(show.card, m.text, 'ai');
+    drawGoods();
+  } else if (m.t === 'chat') addChat(m);
+  else if (m.t === 'sale') {
+    show.products.find((p) => p.id === m.product).stock = m.stock;
+    addLine('🎉', `${m.nick}님이 ${m.name} ${m.qty}개를 샀어요`, 'sale');
+    toast(`${m.nick}님 구매! ${m.name} ${m.qty}개`);
+    drawGoods();
+  } else if (m.t === 'no') $('no').textContent = m.why;
+  else if (m.t === 'closed') $('status').textContent = '다시 잇는 중…';
+  else if (m.t === 'open') $('status').textContent = '';
+}
+
+function addLine(who, text, cls) {
+  const list = $('chats');
+  const low = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+  const li = el('li', undefined, cls);
+  li.append(el('b', who), text);
+  list.append(li);
+  while (list.children.length > 200) list.firstChild.remove();
+  if (low) list.scrollTop = list.scrollHeight;
+}
+const addChat = (m) => addLine(m.nick, m.text);
+
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3500);
+}
+
+function drawState() {
+  const { state, card, products } = show;
+  $('title').textContent = card && products.length ? `${card}의 라이브: ${products.map((p) => p.name).join(', ')}` : '방송 준비 중';
+  character.set(show.character);
+  const text = { draft: '방송을 준비하고 있어요. 이 화면을 열어 두면 시작할 때 바로 보여요.', live: '방송 중이에요!', paused: '잠깐 쉬는 중이에요. 곧 돌아올게요.', ended: '방송이 끝났어요. 함께해 주셔서 고마워요!' }[state];
+  $('coverText').textContent = text;
+  $('enter').hidden = player.unlocked || state === 'ended';
+  $('cover').hidden = state === 'live' && player.unlocked;
+  $('mute').hidden = !player.unlocked;
+  $('end').hidden = state !== 'ended';
+  if (state === 'ended') {
+    const { sold, unanswered } = show.summary;
+    $('sold').replaceChildren(...(sold.length ? sold.map((s) => el('li', `${s.name} ${s.qty}개, ${won(s.won)}`)) : [el('li', '없음')]));
+    $('unanswered').replaceChildren(...(unanswered.length ? unanswered.map((q) => el('li', q)) : [el('li', '없음')]));
+  }
+  drawGoods();
+}
+
+function drawGoods() {
+  const p = product();
+  if (!p) return;
+  const live = show.state === 'live';
+  $('name').textContent = p.name;
+  $('price').textContent = won(p.price);
+  $('stock').textContent = p.stock ? `남은 수량 ${p.stock}개` : '다 팔렸어요';
+  $('buy').disabled = !live || !p.stock;
+  const src = p.photos[shot] ?? p.photos[0];
+  $('photo').hidden = !src;
+  if (src && !$('photo').src.endsWith(src)) $('photo').src = src;
+  $('photo').alt = `${p.name} 사진`;
+  $('photo').classList.toggle('show', live && say?.motion === 'show');
+  $('thumbs').replaceChildren(...(p.photos.length > 1 ? p.photos.map((u, i) => {
+    const b = el('button');
+    b.setAttribute('aria-pressed', i === shot);
+    b.setAttribute('aria-label', `사진 ${i + 1}`);
+    b.append(Object.assign(new Image(), { src: u, alt: '' }));
+    b.onclick = () => { shot = i; drawGoods(); };
+    return b;
+  }) : []));
+  $('tabs').replaceChildren(...(show.products.length > 1 ? show.products.map((x) => {
+    const b = el('button', x.name);
+    b.setAttribute('aria-pressed', x === p);
+    b.onclick = () => { picked = picked === x.id ? null : x.id; shot = 0; drawGoods(); };
+    return b;
+  }) : []));
+}
+
+$('enter').onclick = async () => {
+  await player.unlock();
+  if (show) drawState();
+  if (say) player.play(say);
+};
+$('mute').onclick = () => {
+  muted = !muted;
+  $('mute').textContent = muted ? '소리 켜기' : '소리 끄기';
+  if (muted) player.stop(); else if (say) player.play(say);
+};
+try { $('nick').value = localStorage.getItem('ailive-nick') ?? ''; } catch { /* 저장을 막은 브라우저 */ }
+const nick = () => {
+  const name = $('nick').value.trim() || '손님';
+  try { localStorage.setItem('ailive-nick', name); } catch { /* 저장을 막은 브라우저 */ }
+  return name;
+};
+$('form').onsubmit = (e) => {
+  e.preventDefault();
+  $('no').textContent = show?.state === 'live' ? '' : '방송 중에만 채팅할 수 있어요.';
+  if (!$('text').value.trim() || show?.state !== 'live') return;
+  link.send({ t: 'chat', nick: nick(), text: $('text').value });
+  $('text').value = '';
+};
+$('buy').onclick = () => { $('no').textContent = ''; link.send({ t: 'buy', nick: nick(), product: product().id, qty: Number($('qty').value) }); };
+
+(function frame() {
+  const now = link.now();
+  character.draw(pose(say, now));
+  const on = say && show?.state === 'live' && now >= say.at - 50;
+  const text = on ? say.text : '';
+  if ($('caption').textContent !== text && (on || !say)) $('caption').textContent = text;
+  requestAnimationFrame(frame);
+})();

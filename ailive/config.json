@@ -1,0 +1,25 @@
+{
+  "port": 8780,
+  "ollama": "http://127.0.0.1:11434",
+  "parallel": 3,
+  "price_note": "100만 토큰당 달러(입력, 캐시, 출력). Ollama 요금표, 2026-12-29",
+  "models": {
+    "main": {"name": "kimi-k3.1-pro:cloud", "in": 2.0, "cached": 0.2, "out": 10.0},
+    "backup": {"name": "gemma4:31b-cloud", "in": 0.14, "cached": 0.05, "out": 0.4}
+  },
+  "main_timeout_s": 4,
+  "backup_timeout_s": 6,
+  "retry_main_s": 60,
+  "usd_per_hour": 3,
+  "usd_per_show": 5,
+  "voice": {"threads": 4, "steps": 8, "timeout_s": 5, "retry_s": 60},
+  "gap_ms": 350,
+  "ahead": 2,
+  "wait_urgent_s": 2,
+  "group_s": 10,
+  "low_stock": 5,
+  "quiet_s": 30,
+  "nudge_every_s": 120,
+  "must_every_s": 600,
+  "spin": {"people": 5, "within_s": 60, "every_s": 180}
+}

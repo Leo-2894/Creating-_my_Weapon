@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 라이브 방송</title>
+<link rel="icon" href="/art/salgu.webp">
+<link rel="stylesheet" href="/web/base.css"><link rel="stylesheet" href="/web/watch.css">
+</head>
+<body>
+<header><span class="badge">AI가 진행하는 방송</span><h1 id="title">방송 준비 중</h1><span id="status" role="status"></span><button id="mute" hidden>소리 끄기</button></header>
+<main>
+  <section class="stage" aria-label="방송 화면">
+    <div class="goods"><div id="view"><img id="photo" alt=""></div><div id="thumbs"></div></div>
+    <div class="character" id="character"></div>
+    <p id="caption" aria-live="polite"></p>
+    <div id="cover"><p id="coverText">방송을 준비하고 있어요.</p><button class="main" id="enter">소리 켜고 들어가기</button></div>
+    <div id="toast" role="status" hidden></div>
+  </section>
+  <section class="buy" aria-label="상품과 모의 구매">
+    <div id="tabs"></div>
+    <div class="row"><div><h2 id="name"></h2><p><b id="price"></b> <span id="stock"></span></p></div>
+      <label class="qty">수량 <input id="qty" type="number" min="1" max="10" value="1"></label>
+      <button class="main" id="buy">모의 구매</button></div>
+    <small>실제 결제나 배송은 없습니다.</small>
+  </section>
+  <aside class="chat" aria-label="채팅">
+    <ol id="chats"></ol>
+    <form id="form"><input id="nick" maxlength="12" placeholder="닉네임" aria-label="닉네임" autocomplete="off"><input id="text" maxlength="200" placeholder="궁금한 걸 물어보세요" aria-label="채팅" autocomplete="off"><button class="main">보내기</button></form>
+    <p id="no" role="alert"></p>
+  </aside>
+</main>
+<section id="end" hidden><h2>방송이 끝났어요</h2><h3>판 것(모의)</h3><ul id="sold"></ul><h3>답하지 못한 질문</h3><ul id="unanswered"></ul></section>
+<script type="module" src="/web/watch.mjs"></script>
+</body>
+</html>

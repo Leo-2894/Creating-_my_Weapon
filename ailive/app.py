@@ -1,0 +1,381 @@
+"""방송 서버: 준비 화면(/host), 시청 화면(/), 진행자 명령, 함께 보는 소식(/ws)."""
+# ruff: noqa: B008 - FastAPI가 정한 모양이다
+import asyncio
+import json
+import logging
+import os
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import files, persona, script
+from .brain import USAGE, Brain, Money
+from .show import Show, dump
+from .voice import Voice
+
+log = logging.getLogger("ailive")
+HERE = Path(__file__).parent
+CONFIG = json.loads((HERE / "config.json").read_text("utf-8"))
+SAFE = {"Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; "
+                                   "script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
+        "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"}
+
+
+def host_key(folder=None):
+    """진행자만 아는 열쇠. 이 컴퓨터의 파일에만 두고 로그에 적지 않는다."""
+    path = (folder or files.DATA) / "host-key"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(secrets.token_urlsafe(18), "utf-8")
+    return path.read_text("utf-8").strip()
+
+
+class Hub:
+    """접속한 화면들. 느린 화면이 다른 화면을 늦추지 않게 화면마다 줄을 따로 둔다."""
+
+    def __init__(self):
+        self.lines = {}
+
+    def send(self, msg, only=None):
+        text = json.dumps(msg, ensure_ascii=False)
+        for ws, (line, role) in list(self.lines.items()):
+            if only and role != only:
+                continue
+            if line.qsize() > 200:
+                self.lines.pop(ws, None)  # 너무 밀린 화면은 끊는다. 다시 접속하면 지금부터 본다
+                line.put_nowait(None)
+            else:
+                line.put_nowait(text)
+
+
+def text(value, most, name):
+    if not isinstance(value, str) or len(value) > most:
+        raise HTTPException(422, f"{name}이(가) 없거나 너무 깁니다.")
+    return value.strip()
+
+
+def whole(value, low, high, name):
+    if type(value) is not int or not low <= value <= high:
+        raise HTTPException(422, f"{name}은(는) {low:,}부터 {high:,}까지의 정수입니다.")
+    return value
+
+
+def own_file(url, name):
+    """올린 파일이나 기본 그림의 주소만 받는다."""
+    if url is None:
+        return None
+    if isinstance(url, str) and (url.startswith("/media/") and files.find(url[7:]) or url.startswith("/art/") and (HERE / "art" / Path(url).name).is_file()):
+        return url
+    raise HTTPException(422, f"{name}의 주소가 올바르지 않습니다.")
+
+
+def read_setup(d, cards, old):
+    """준비 화면이 보낸 것을 확인해 방송 설정으로 만든다."""
+    if not isinstance(d, dict) or d.get("card") not in cards:
+        raise HTTPException(422, "진행자 카드를 고르세요.")
+    goods = d.get("products")
+    if not isinstance(goods, list) or not 1 <= len(goods) <= 5:
+        raise HTTPException(422, "상품은 1개부터 5개까지입니다.")
+    products = []
+    for i, p in enumerate(goods, 1):
+        photos = p.get("photos") or []
+        if not isinstance(photos, list) or len(photos) > 5:
+            raise HTTPException(422, "사진은 5장까지입니다.")
+        blanks = [{"label": text(b.get("label"), 30, "빈칸 이름"), "value": text(b.get("value"), 200, "빈칸")} for b in p.get("blanks") or []][:20]
+        name = text(p.get("name"), 40, "상품 이름")
+        if not name:
+            raise HTTPException(422, "상품 이름을 적으세요.")
+        products.append({"id": f"p{i}", "name": name, "price": whole(p.get("price"), 1, 100_000_000, "가격"), "stock": whole(p.get("stock"), 1, 100_000, "수량"),
+                         "info": text(p.get("info") or "", 4000, "상품 정보"), "photos": [own_file(u, "사진") for u in photos], "model": own_file(p.get("model"), "3D 파일"), "blanks": blanks})
+    c = d.get("character") or {}
+    mouth = c.get("mouth")
+    if mouth is not None:
+        try:
+            mouth = {k: min(1.0, max(0.0, float(mouth[k]))) for k in ("x", "y", "size")}
+        except (KeyError, TypeError, ValueError) as e:
+            raise HTTPException(422, "입 위치가 올바르지 않습니다.") from e
+    return {"card": cards[d["card"]], "minutes": whole(d.get("minutes"), 5, 40, "방송 길이"), "products": products,
+            "character": {"image": own_file(c.get("image"), "캐릭터 그림") or cards[d["card"]]["image"], "mouth": mouth}}
+
+
+def read_script(d, setup):
+    if not isinstance(d, dict):
+        raise HTTPException(422, "대본의 모양이 올바르지 않습니다.")
+    lines = lambda v, name, most: [x for x in (text(x, 200, name) for x in (v if isinstance(v, list) else [])[:most]) if x]  # noqa: E731
+    topics = d.get("topics")
+    if not isinstance(topics, list) or len(topics) > 60:
+        raise HTTPException(422, "이야기 목록이 올바르지 않습니다.")
+    ids = {p["id"] for p in setup["products"]}
+    out = []
+    for i, t in enumerate(topics, 1):
+        if not isinstance(t, dict) or t.get("product") not in ids:
+            raise HTTPException(422, "이야기의 상품이 올바르지 않습니다.")
+        out.append({"product": t["product"], "title": text(t.get("title"), 40, "이야기 제목"), "must": t.get("must") is True, "lines": lines(t.get("lines"), "대본", 8), "id": f"t{i}"})
+    return {"open": lines(d.get("open"), "여는 말", 5), "topics": out, "close": lines(d.get("close"), "닫는 말", 5)}
+
+
+def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage=USAGE, keep=True):
+    """서버 하나. 시험에서는 가짜 AI(brain_call)와 가짜 목소리(voice)를 넣는다."""
+    cfg = cfg or CONFIG
+    key = key or host_key()
+    hub, saved = Hub(), files.DATA / "show.json"
+
+    @asynccontextmanager
+    async def life(app):
+        money = Money(cfg, usage, stop_usd)
+        show = app.state.show = Show(cfg, Brain(cfg, money, brain_call), voice or Voice(cfg["voice"]), hub.send)
+        app.state.cards = persona.cards()
+        app.state.busy = False
+        if keep and saved.exists():  # 준비하던 방송을 이어서 연다
+            old = json.loads(saved.read_text("utf-8"))
+            show.setup, show.script, show.approved = old["setup"], old["script"], old["approved"]
+        warm = asyncio.create_task(show.voice.warm()) if hasattr(show.voice, "warm") else None
+
+        async def costs():
+            while True:
+                await asyncio.sleep(2)
+                hub.send(dump(show), only="host")
+        ticking = asyncio.create_task(costs())
+        yield
+        for t in (ticking, warm, show.runner, *show.tasks):
+            if t:
+                t.cancel()
+
+    app = FastAPI(title="AI 라이브 방송", lifespan=life, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def headers(request, call_next):
+        r = await call_next(request)
+        for k, v in SAFE.items():
+            r.headers.setdefault(k, v)
+        return r
+
+    def host(x_host_key: str = Header(default="")):
+        if not secrets.compare_digest(x_host_key.encode(), key.encode()):
+            raise HTTPException(403, "진행자만 할 수 있습니다.")
+        return app.state.show
+
+    def keep_draft(show):
+        if keep:
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_text(json.dumps({"setup": show.setup, "script": show.script, "approved": show.approved}, ensure_ascii=False), "utf-8")
+
+    def draft_only(show):
+        if show.state != "draft":
+            raise HTTPException(409, "방송 중이거나 끝난 방송입니다. 새 방송을 만드세요.")
+
+    def as_host(show):
+        return {"state": show.state, "setup": {**show.setup, "card": show.card and show.card["id"]}, "script": show.script, "digest": show.script and script.digest(show.script),
+                "approved": show.ready, "cards": [{k: c[k] for k in ("id", "name", "field", "image", "mouth")} for c in app.state.cards.values()], "cost": dump(show),
+                "busy": app.state.busy, **({"summary": show.summary()} if show.state == "ended" else {})}
+
+    @app.get("/api/host/show")
+    async def get_show(show=Depends(host)):
+        return as_host(show)
+
+    @app.post("/api/host/files/{kind}")
+    async def upload(kind: str, request: Request, show=Depends(host)):
+        draft_only(show)
+        most, data = files.LIMITS.get(kind, 0), bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > most:
+                raise HTTPException(413, f"{most // files.MB}MB보다 큰 파일은 넣을 수 없습니다." if most else "모르는 종류입니다.")
+        try:
+            name, about = await asyncio.to_thread(files.save, kind, bytes(data))
+        except files.Refused as e:
+            raise HTTPException(415, str(e)) from e
+        return {"url": f"/media/{name}", **about}
+
+    @app.put("/api/host/setup")
+    async def put_setup(request: Request, show=Depends(host)):
+        draft_only(show)
+        new = read_setup(await request.json(), app.state.cards, show.setup)
+        goods = lambda s: [{k: p[k] for k in ("name", "price", "info", "blanks")} for p in s["products"]]  # noqa: E731
+        if show.script and (goods(new) != goods(show.setup) or new["card"] != show.card):
+            show.approved = None  # 근거가 바뀌었으니 대본을 다시 보고 승인한다
+            if len(new["products"]) != len(show.products) or new["card"] != show.card:
+                show.script = None
+        show.setup = new
+        keep_draft(show)
+        show.tell_state()
+        return as_host(show)
+
+    @app.post("/api/host/script")
+    async def make_script(show=Depends(host)):
+        draft_only(show)
+        if not show.products:
+            raise HTTPException(409, "상품을 먼저 적으세요.")
+        if app.state.busy:
+            raise HTTPException(409, "대본을 만드는 중입니다.")
+        app.state.busy, setup = True, show.setup
+        try:
+            made, blanks, used = await script.write(show.brain, show.card, show.products, setup["minutes"])
+        finally:
+            app.state.busy = False
+        if show.setup is not setup or show.state != "draft":
+            raise HTTPException(409, "만드는 동안 상품 정보가 바뀌었습니다. 다시 만드세요.")
+        show.script, show.approved = made, None
+        for p in show.products:
+            p["blanks"] = blanks[p["id"]]
+        keep_draft(show)
+        return {**as_host(show), "by_ai": used}
+
+    @app.put("/api/host/script")
+    async def put_script(request: Request, show=Depends(host)):
+        draft_only(show)
+        show.script, show.approved = read_script(await request.json(), show.setup), None
+        keep_draft(show)
+        return {**as_host(show), "errors": script.errors(show.script, show.card, show.products)}
+
+    @app.post("/api/host/approve")
+    async def approve(request: Request, show=Depends(host)):
+        try:
+            show.approve((await request.json()).get("digest"))
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+        keep_draft(show)
+        return as_host(show)
+
+    @app.post("/api/host/{order}")
+    async def command(order: str, show=Depends(host)):
+        if order == "new":  # 방송과 올린 그림을 지운다
+            if show.state in ("live", "paused"):
+                show.finish()
+            show.reset()
+            show.brain.money.reset()
+            files.clear()
+            saved.unlink(missing_ok=True)
+            show.tell_state()
+            return as_host(show)
+        do = {"start": show.start, "pause": show.pause, "resume": show.resume, "end": show.finish}.get(order)
+        if not do:
+            raise HTTPException(404, "모르는 명령입니다.")
+        try:
+            do()
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+        return as_host(show)
+
+    @app.get("/api/host/timeline")
+    async def timeline(show=Depends(host)):
+        """말한 시각의 목록. 빈틈을 재는 데 쓴다."""
+        return show.timeline
+
+    @app.get("/media/{name}")
+    async def media(name: str):
+        found = files.find(name)
+        if not found:
+            raise HTTPException(404)
+        return FileResponse(found[0], media_type=found[1], headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/voice/{name}")
+    async def voice_of(name: str):
+        data = app.state.show.voices.get(name)
+        if not data:
+            raise HTTPException(404)
+        return Response(data, media_type="audio/mpeg", headers={"Cache-Control": "max-age=3600"})
+
+    @app.websocket("/ws")
+    async def ws(sock: WebSocket):
+        origin = sock.headers.get("origin")
+        if origin and urlsplit(origin).netloc != sock.headers.get("host"):
+            return await sock.close(1008)
+        await sock.accept()
+        show, line = app.state.show, asyncio.Queue()
+        hub.lines[sock] = (line, "guest")
+        line.put_nowait(json.dumps(show.view(), ensure_ascii=False))
+
+        async def push():
+            while (msg := await line.get()) is not None:
+                await sock.send_text(msg)
+            await sock.close(1013)
+        pushing = asyncio.create_task(push())
+        talked = 0.0
+        try:
+            while True:
+                raw = await sock.receive_text()
+                try:
+                    m = json.loads(raw) if len(raw) < 4000 else None
+                except ValueError:
+                    m = None
+                if not isinstance(m, dict):
+                    continue
+                kind, now = m.get("t"), show.now()
+                if kind == "ping":
+                    line.put_nowait(json.dumps({"t": "pong", "c": m.get("c"), "s": show.stamp()}))
+                elif kind == "host" and secrets.compare_digest(str(m.get("key")).encode(), key.encode()):
+                    hub.lines[sock] = (line, "host")
+                elif kind in ("chat", "buy") and now - talked < 0.7:
+                    line.put_nowait(json.dumps({"t": "no", "why": "조금만 천천히 보내 주세요."}, ensure_ascii=False))
+                elif kind == "chat":
+                    talked = now
+                    show.chat(m.get("nick"), m.get("text") or "")
+                elif kind == "buy":
+                    talked = now
+                    try:
+                        show.buy(m.get("nick"), m.get("product"), m.get("qty"))
+                    except ValueError as e:
+                        line.put_nowait(json.dumps({"t": "no", "why": str(e)}, ensure_ascii=False))
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            hub.lines.pop(sock, None)
+            pushing.cancel()
+
+    @app.exception_handler(json.JSONDecodeError)
+    async def not_json(request, e):
+        return JSONResponse({"detail": "JSON이 아닙니다."}, 422)
+
+    app.mount("/art", StaticFiles(directory=HERE / "art"))
+    app.mount("/web", StaticFiles(directory=HERE / "web"))
+
+    @app.get("/")
+    async def watch():
+        return FileResponse(HERE / "web/watch.html")
+
+    @app.get("/host")
+    async def prepare():
+        return FileResponse(HERE / "web/host.html")
+
+    return app
+
+
+def main():
+    import argparse
+    import threading
+    import webbrowser
+
+    import httpx
+    import uvicorn
+    ap = argparse.ArgumentParser(description="AI가 직접 파는 라이브 방송")
+    ap.add_argument("--port", type=int, default=CONFIG["port"])
+    ap.add_argument("--lan", action="store_true", help="같은 공유기의 다른 기기도 시청 화면을 열 수 있게 한다")
+    ap.add_argument("--no-open", action="store_true", help="브라우저를 열지 않는다")
+    ap.add_argument("--fake", action="store_true", help="가짜 AI로 켠다. 요금이 나오지 않는다")
+    ap.add_argument("--fake-voice", action="store_true", help="목소리를 만들지 않는다. 브라우저 음성으로 읽는다")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    page = f"http://127.0.0.1:{a.port}"
+    try:  # 이미 켜져 있으면 준비 화면만 연다
+        if "AI 라이브 방송" in httpx.get(page, timeout=1).text:
+            print(f"이미 켜져 있습니다: {page}/")
+            if not a.no_open:
+                webbrowser.open(f"{page}/host#key={host_key()}")
+            return
+    except httpx.HTTPError:
+        pass
+    from .fake import FakeVoice, fake_brain
+    stop = os.environ.get("AILIVE_STOP_USD")
+    app = create(brain_call=fake_brain if a.fake else None, voice=FakeVoice() if a.fake_voice else None, stop_usd=float(stop) if stop else None,
+                 usage=None if a.fake else USAGE)
+    print(f"시청 화면: {page}/\n준비 화면: {page}/host (열쇠는 {files.DATA / 'host-key'})", flush=True)
+    if not a.no_open:  # 열쇠는 주소의 # 뒤에 넣는다. 서버 기록에 남지 않는다
+        threading.Timer(1.5, webbrowser.open, [f"{page}/host#key={host_key()}"]).start()
+    uvicorn.run(app, host="0.0.0.0" if a.lan else "127.0.0.1", port=a.port, log_level="warning", ws_max_size=8192)
