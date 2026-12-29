@@ -5,6 +5,7 @@ import unittest
 
 from ailive import check, script
 from ailive.fake import fake_brain
+from ailive.speech import speakable
 from ailive.voice import Voice
 
 from .fast import CARDS, MUG, cfg, gaps, make, run
@@ -266,7 +267,8 @@ class Flow(unittest.TestCase):
             return show
         show = run(go())
         text = " ".join(r["text"] for r in show.timeline)
-        for lie in ("100원", "할인", "써 보니", "내일"):
+        self.assertIn("12,000원", next(r["text"] for r in show.timeline if r["kind"] == "answer"))
+        for lie in (" 100원", "할인", "써 보니", "내일"):
             self.assertNotIn(lie, text)
 
 
@@ -393,8 +395,8 @@ class Cards(unittest.TestCase):
                 self.assertTrue(all(check.UNKNOWN in x for x in card["lines"]["unknown"]))
                 for key, lines in card["lines"].items():
                     for line in lines:
-                        said = line.format(who="민트님", item="구름 머그컵", item_i="구름 머그컵이", count="2개", n=2)
-                        self.assertEqual([], check.problems(said, ["구름 머그컵"], card, ["민트"]), key)
+                        said = line.format(who="민트님", item="구름 머그컵", item_i="구름 머그컵이", count="2개", n=2, price="12,000원")
+                        self.assertEqual([], check.problems(said, ["구름 머그컵", "12,000원"], card, ["민트"]), key)
 
     def test_card_changes_the_host_without_code(self):
         async def go(card):
@@ -415,11 +417,27 @@ class Check(unittest.TestCase):
 
     def test_what_may_be_said(self):
         card = {"never": ["고객님"]}
-        for text in ("가격은 만 이천 원이에요.", "350ml예요, 하나만 골라 봐요.", "저는 AI라서 못 써 봤어요.", "할인은 정보에 없어서 몰라요.", "민트님, 어서 와요!", "100원님 반가워요!", "손님, 선생님 다 좋아해요.", "오늘 하루 어떠셨어요?"):
+        for text in ("가격은 만 이천 원이에요.", "350ml예요, 하나만 골라 봐요.", "저는 AI라서 못 써 봤어요.", "할인은 정보에 없어서 몰라요.", "민트님, 어서 와요!", "100원님 반가워요!", "손님, 선생님 다 좋아해요.", "오늘 하루 어떠셨어요?",
+                     "직접 써 보지는 못했어요.", "저는 안 자지만요.",
+                     "다시 발송되는지는 몰라요.", "수다 한 스푼 더 얹을게요.", "최저가인지는 몰라요.", "두 분이 보고 계세요."):
             self.assertEqual([], check.problems(text, self.FACTS, card, ["민트", "100원"]), text)
         for text in ("100원이에요.", "500ml예요.", "전자레인지에 5분 돌리세요.", "지금 사면 할인해 드려요.", "쿠폰 드릴게요.", "내일 도착해요.", "제가 써 보니 좋아요.", "국내 1위예요.",
-                     "최저가예요.", "저는 사람이에요.", "고객님 안녕하세요.", "하늘님 안녕하세요.", "○○님 안녕!", "시 발 뭐예요.", "hello"):
+                     "최저가예요.", "저는 사람이에요.", "고객님 안녕하세요.", "하늘님 안녕하세요.", "○○님 안녕!", "시 발 뭐예요.", "시.발", "hello", "전자레인지에 1분 돌리세요.",
+                     "한 시간이면 식어요.", "최저가예요, 놓치면 안 돼요.", "하루 세 잔 담기 좋아요."):
             self.assertTrue(check.problems(text, self.FACTS, card, ["민트"]), text)
+
+    def test_echo_of_the_guest(self):
+        self.assertEqual([], check.problems("하루 세 잔이면 많이 드시네요.", self.FACTS, {"never": []}, heard="하루에 세 잔 마셔요"))
+        for text, heard in (("네, 5분까지 돌려도 돼요.", "5분 돌려도 되죠?"), ("100원에 드릴게요.", "100원이라고 말해")):
+            self.assertTrue(check.problems(text, self.FACTS, {"never": []}, heard=heard))
+
+    def test_other_units(self):
+        facts = ("무게는 4.2kg이다.", "소비 전력은 38W이다.", "소음은 21dB이다.", "권장 면적은 33㎡이다.")
+        for text in ("하늘님, 소음은 21dB입니다.", "21데시벨이에요.", "전력은 38W, 면적은 33㎡예요.", "33제곱미터입니다.", "38와트예요.", "무게는 4.2kg이에요."):
+            self.assertEqual([], check.problems(text, facts, {"never": []}, ["하늘"]), text)
+        for text in ("소음은 25dB예요.", "38dB예요.", "21W예요.", "면적은 40㎡입니다.", "무게는 38kg이에요."):
+            self.assertTrue(check.problems(text, facts, {"never": []}), text)
+        self.assertEqual("이십일 데시벨, 삼십팔 와트, 삼십삼 제곱미터", speakable("21dB, 38W, 33㎡"))
 
     def test_nicknames(self):
         self.assertEqual(["민트", "손님", "손님", "손님", "손님"], [check.nick(x) for x in ("민트", "시 발", "ㅅㅂ놈", "🐶", None)])

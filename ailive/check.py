@@ -7,7 +7,9 @@ from pathlib import Path
 import lc  # noqa: F401 - 엔진의 수 읽는 코드를 찾는 길을 넣는다
 from lc.numbers import equal, read
 
-BAD = json.loads((Path(__file__).parent / "bad_words.json").read_text("utf-8"))
+from .speech import UNITS
+
+BAD, ONLY_NICK = json.loads((Path(__file__).parent / "bad_words.json").read_text("utf-8")).values()  # 뒤의 것은 "써 보지 못했어요"처럼 말 속에서는 욕이 아니다
 UNKNOWN = "그건 상품 정보에 없어서 지금은 모르겠어요."
 PROMISES = {"할인": r"할인|세일|특가|깎아|반값|최저가", "쿠폰": r"쿠폰|적립|포인트|상품권", "덤": r"사은품|증정|덤으로|하나 더 드|공짜|무료로",
             "배송": r"무료\s?배송|배송비|당일\s?배송|내일\s?(?:도착|받)|모레\s?(?:도착|받)|(?:오늘|내일|모레|이번 주|다음 주)[^.!?]{0,12}(?:도착|배송|받아\s?보)",
@@ -26,9 +28,16 @@ def plain(text):
     return re.sub(r"[^가-힣ㄱ-ㅎㅏ-ㅣa-z]", "", text.lower())
 
 
-def dirty(text):
-    low = plain(text)
-    return any(w in low for w in BAD)
+def dirty(text, words=BAD):
+    """욕이 들었는가. 낱말마다 본다: '다시 발송'은 괜찮고, 한 글자씩 띄운 '시 발'은 붙여서 본다."""
+    parts, run = [], ""
+    for part in [*map(plain, text.split()), ""]:
+        if len(part) == 1:
+            run += part
+            continue
+        parts += [run, part]
+        run = ""
+    return any(w in p for w in words for p in parts)
 
 
 def mask(text):
@@ -39,10 +48,17 @@ def mask(text):
     return "***" if dirty(out) else out
 
 
+def measure(source, n):
+    """수 바로 뒤의 단위. lc가 모르는 dB, W 같은 단위도 'dB'와 '데시벨'을 같게 본다. 모르면 None."""
+    tail = source[n.end:]
+    found = [name for short, name in UNITS.items() if re.match(rf"\s?(?:{re.escape(short)}(?![a-z])|{name})", tail, re.IGNORECASE)]
+    return max(found, key=len) if found else None
+
+
 def nick(raw):
     """부를 수 있는 닉네임. 욕이 들었거나 읽을 글자가 없으면 '손님'."""
     name = re.sub(r"[^가-힣A-Za-z0-9 _-]", "", str(raw or ""))[:12].strip()
-    return "손님" if not re.search(r"[가-힣A-Za-z0-9]", name) or dirty(str(raw)) or dirty(name) else name
+    return "손님" if not re.search(r"[가-힣A-Za-z0-9]", name) or dirty(str(raw), BAD + ONLY_NICK) or dirty(name, BAD + ONLY_NICK) else name
 
 
 def same(a, b):
@@ -53,24 +69,30 @@ def sentences(text):
     return [s for s in re.split(r"(?<=[.!?~])\s+", text.strip()) if s]
 
 
-def problems(text, facts, card, names=()):
-    """말하면 안 되는 까닭의 목록. facts: 근거로 삼을 수 있는 글, names: 불러도 되는 닉네임."""
+def problems(text, facts, card, names=(), heard=""):
+    """말하면 안 되는 까닭의 목록. facts: 근거로 삼을 수 있는 글, names: 불러도 되는 닉네임, heard: 손님의 말."""
     out, source = [], "\n".join(facts)
-    known = [n for f in facts for n in read(f)]
-    for n in read(re.sub("|".join(re.escape(f"{x}님") for x in names if x) or r"(?!)", "", text).replace("3D", "")):  # '100원님'의 수는 보지 않는다
-        if n.unit in ("", *COUNTS) and n.same in (1, 2) or n.unit == "번째":
-            continue  # '하나만', '두 분', '첫 번째'
-        if n.same != n.same and n.unit not in MEASURE or text[n.start:n.end] == "하루":
+    known = [(n, measure(f, n)) for f in facts for n in read(f)]
+    names_re = "|".join(re.escape(f"{x}님") for x in names if x) or r"(?!)"
+    bare = re.sub(names_re, "", text).replace("3D", "")  # '100원님'과 '3D'의 수는 보지 않는다
+    for n in read(bare):
+        said = bare[n.start:n.end]
+        if n.unit == "번째" or n.same in (1, 2) and (n.unit in ("", "개", "명", "가지", "번") or said[0] in "한두첫" and not re.search(r"시간|달|주|년|해|초|일|배|분[^이께은을도]", bare[n.start:n.end + 2])):
+            continue  # '하나만', '두 분이', '한 스푼'. '한 시간'이나 '1분'은 사실이므로 확인한다
+        if n.unit in ("잔", "명", "살", "번") and any(equal(n, k) for k in read(heard)):
+            continue  # 손님이 '하루에 세 잔 마셔요'라고 한 것을 받아 말한다
+        if n.same != n.same and n.unit not in MEASURE or said == "하루":
             continue  # '이 컵', '오늘 하루'
-        if not any(equal(n, k) for k in known):
-            out.append(f"상품 정보에 없는 수: {text[n.start:n.end]}")
+        unit = measure(bare, n)
+        if not any(equal(n, k) or unit and unit == u and n.value == k.value for k, u in known):
+            out.append(f"상품 정보에 없는 수: {said}")
     for name, words in PROMISES.items():
         m = re.search(words, text)
         if m and not re.search(words, source) and not re.search(r"없|모르|아니|몰라|못", text[m.end():m.end() + 25]):
             out.append(f"정하지 않은 {name}: {m[0]}")
     if (m := PRETEND.search(text)) and not DENY.search(text):
         out.append(f"써 본 척하는 말: {m[0]}")
-    if (m := BOAST.search(text)) and m[0] not in source:
+    if (m := BOAST.search(re.sub(r"(?:최저가|1\s?위)[^.!?]{0,16}(?:몰라|모르|없|않)", "", text))) and m[0] not in source:  # '최저가인지는 몰라요'는 괜찮다
         out.append(f"근거 없는 자랑: {m[0]}")
     if m := HUMAN.search(text):
         out.append(f"사람인 척하는 말: {m[0]}")

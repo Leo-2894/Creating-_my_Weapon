@@ -20,6 +20,7 @@ ANGLES = ("상품을 처음 보는 손님에게 설명한다", "손님에게 가
 KEEP_VOICES = 60
 MOST_WAITING = 8  # 답을 기다리는 채팅의 수. 넘으면 답하지 못한 질문에 적는다
 TOO_OLD_S = 90  # 이보다 오래된 채팅에는 답하지 않는다
+PRICE = re.compile(r"가격|얼마예|얼마에|얼마야|얼마인|비싸|비싼|깎|최저가|\d\s*원")
 QUESTION = re.compile(r"\?|나요|까요|가요|얼마|뭐|뭘|무슨|무엇|어디|언제|몇|어떻|어때|되나|돼요|인지|알려")
 
 
@@ -301,9 +302,9 @@ class Show:
         job.say = await self._voice(Say("thanks", text, "happy", "bow", sales[-1][1]["id"]))
         self.wake.set()
 
-    def _bad(self, text, *names):
+    def _bad(self, text, *names, heard=""):
         """말하면 안 되는 까닭. 없으면 빈 글."""
-        out = check.problems(text, list(self.facts.values()), self.card, [*self.guests, *names])
+        out = check.problems(text, list(self.facts.values()), self.card, [*self.guests, *names], heard)
         return out[0] if out else check.copied(text, self.card, self.said[-150:]) or ""
 
     async def _verified(self, text, asked=""):
@@ -334,7 +335,7 @@ class Show:
                 final = "unknown"
                 break
             cited = got.get("facts") if isinstance(got.get("facts"), list) else []
-            why = self._bad(line, *(n for n, _ in job.data["chats"])) or ("근거를 대지 않음" if got.get("kind") == "question" and not any(str(c) in self.facts for c in cited) else "")
+            why = self._bad(line, *(n for n, _ in job.data["chats"]), heard=text) or ("근거를 대지 않음" if got.get("kind") == "question" and not any(str(c) in self.facts for c in cited) else "")
             if not why and not await self._verified(line, text):
                 why = "정보에 없는 말"
             self.brain.checked(role, not why)
@@ -348,11 +349,15 @@ class Show:
             view = got.get("view") if got.get("view") in ("back", "turn") else "turn"
             job.say = Say("answer", self.lines.line("back" if p["model"] else "noback", item=p["name"]), "happy" if p["model"] else "sad", "show", p["id"], view if p["model"] else "front")
         elif final in (None, "unknown"):
-            if not got and not QUESTION.search(text):
-                self._drop(job)  # AI를 부를 수 없을 때 잡담은 넘긴다
+            if final is None and kind != "question" and not QUESTION.search(text) and not PRICE.search(text):
+                self._drop(job)  # 인사와 잡담에 "모르겠어요"라고 하지 않는다. 할 말이 없으면 넘긴다
                 return
-            self._missed(text)
-            job.say = Say("answer", f"{who}님, " + self.lines.line("unknown"), "sad", "think", p["id"])
+            if final is None and PRICE.search(text):  # 값은 AI 없이도 코드가 답한다
+                p = next((x for x in self.products if x["name"] in text), p)
+                job.say = Say("answer", self.lines.line("price", who=f"{who}님", item=p["name"], price=f"{p['price']:,}원"), "neutral", "nod", p["id"])
+            else:
+                self._missed(text)
+                job.say = Say("answer", f"{who}님, " + self.lines.line("unknown"), "sad", "think", p["id"])
         else:
             job.kind = "chat" if kind == "chat" else "answer"
             job.say = Say(job.kind, final, got.get("face"), got.get("motion"), p["id"])
