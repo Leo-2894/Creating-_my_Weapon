@@ -553,6 +553,57 @@ test('멈춰 있던 손이 사라졌다 제자리로 돌아오거나, "지금!" 
   }
 });
 
+// 거절된 뒤 손을 쉬지 않고 움직이다가 "지금!" stop(ms) 전에 그 자리에 멈추고 모션을 한다.
+function recordAfterMoving(stop, move) {
+  const reg = createRegistration('next', {});
+  const wander = (t) => [2 * Math.sin(t / 310), 1.2 * Math.sin(t / 470)];
+  let rejected = null; // 처음 거절된 시각
+  let now = STEPS.countMs;
+  let key = '';
+  for (let t = 0; t < 60000; t += FRAME) {
+    const { phase, take, reason } = reg.view();
+    if (phase === 'checkReady') return '등록';
+    if (key !== phase + take) {
+      key = phase + take;
+      now = phase === 'count' ? t + STEPS.countMs : t;
+      if (phase === 'rejected') { if (rejected !== null) return reason; rejected = t; }
+    }
+    const moving = rejected === null ? 0 : Math.min(t, rejected + STEPS.retryMs + STEPS.countMs - stop) - rejected;
+    const [x, y] = wander(moving);
+    const [dx, dy] = rejected !== null && phase !== 'rejected' ? move(t - now) : [0, 0];
+    reg.step(t, [hand([x + dx, y + dy], { at: [1, 0.8] })]);
+  }
+  throw new Error(`끝나지 않음: ${key}`);
+}
+test('거절된 뒤 손을 오래 움직이다가 "지금!" 바로 전에 멈춰도 정상 모션을 등록한다', () => {
+  const wrong = [];
+  for (const stop of [1200, 800, 600, 400]) {
+    for (const [name, path] of Object.entries({ right: PATH.right, up: PATH.up, circle: PATH.circle })) {
+      const got = recordAfterMoving(stop, goAndReturn(1000, { path }));
+      if (got !== '등록') wrong.push(`${stop}ms 전에 멈춤, ${name}: ${got}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('상품을 든 손이 잠깐 사라졌다 돌아온 뒤 모션을 할 손을 처음 들어도 정상 모션을 등록한다', () => {
+  const wrong = [];
+  for (const lost of [-450, -300, -150]) {
+    for (const up of [200, 450, 700]) {
+      for (const lowered of [false, true]) { // 카운트다운 처음에는 들고 있다가 내린 손이기도 하다
+        const move = goAndReturn(1000, { wait: up + 500, path: PATH.right });
+        const got = record((s) => (s >= up || (lowered && s < -700) ? move(s) : null), gone(STILL, lost, 300));
+        if (got !== '등록') wrong.push(`${lost}ms에 사라짐, ${up}ms에 듦, 내렸던 손 ${lowered}: ${got}`);
+      }
+    }
+  }
+  // 손을 든 바로 그 화면에서만 상품을 든 손이 안 보여도, 그 손이 옮겨 온 것으로 보지 않는다.
+  const move = goAndReturn(1000, { wait: 900, path: PATH.right });
+  const got = record((s) => (s >= 400 ? move(s) : null), gone(STILL, 400, FRAME));
+  if (got !== '등록') wrong.push(`함께 바뀜: ${got}`);
+  assert.deepEqual(wrong, []);
+});
+
 test('한 화면에서 손을 엉뚱한 자리로 잘못 봐도 정상 모션을 등록한다', () => {
   for (const at of [200, 1200, 1600]) { // 모션 전과 도중
     const move = goAndReturn(1500);

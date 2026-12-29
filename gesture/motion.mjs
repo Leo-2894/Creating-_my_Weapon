@@ -141,7 +141,8 @@ function stillFrom(frames) {
 //   first, last: 움직이기 시작한 화면과 끝난 화면
 //   goneAt: 사라졌다 돌아온 손이면 사라지기 전에 마지막으로 보인 시각, 아니면 null
 // state: 'none'(손 없음) | 'moving' | 'still'
-// now(): 보이는 손마다 { hand, frame: 마지막 화면, entering: 나타나서(또는 너무 길게 움직이고) 아직 멈춘 적이 없는가 }
+// now(): 보이는 손마다 { hand, frame: 마지막 화면, back: 사라졌다 돌아와 아직 멈추지 않았으면 사라지기 전의 hand, 아니면 null,
+//   entering: 나타나서(또는 너무 길게 움직이고) 아직 멈춘 적이 없는가 }
 // moving(): 아직 끝나지 않은 움직임. ended와 모양이 같다
 export function createWatcher() {
   // { frames, hand, start: 마지막으로 멈춰 있던 시각(모르면 null), still,
@@ -223,7 +224,11 @@ export function createWatcher() {
     }
 
     const state = !tracks.length ? 'none' : tracks.every((track) => track.still) ? 'still' : 'moving';
-    return { ended, state, now: () => tracks.map(({ hand, frames, start }) => ({ hand, frame: frames.at(-1), entering: start === null })), moving: () => tracks.filter((track) => !track.still).flatMap((track) => open(track, 'moving')) };
+    const now = () => tracks.map((track) => {
+      const back = before(track) && track.from.hand;
+      return { hand: track.hand, frame: track.frames.at(-1), back, entering: track.start === null || (track.from !== null && !back) };
+    });
+    return { ended, state, now, moving: () => tracks.filter((track) => !track.still).flatMap((track) => open(track, 'moving')) };
   };
 }
 

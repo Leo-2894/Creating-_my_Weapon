@@ -59,11 +59,9 @@ export function createRegistration(id, saved, plan = STEPS) {
   // 모션을 하기 전의 자세를 기억한다. "지금!"보다 조금 먼저 시작한 모션도 받으므로 그 전의 것이어야 한다.
   function remember(hands) {
     if (phase === 'count' && elapsed <= plan.countMs - plan.earlyMs) rest = new Map();
-    for (const { hand, frame, entering } of hands) {
-      if (rest.has(hand) && !entering) continue;
-      // 사라졌다 돌아온 손은 사라지기 전의 것을 이어받는다. 두 손이 함께 사라졌으면 가까운 것이 그 손의 것이다.
-      const [old] = [...rest].filter(([h]) => h.to < hand.from).sort(([, a], [, b]) => moved(a, frame) - moved(b, frame));
-      rest.set(hand, old?.[1] ?? frame);
+    for (const { hand, frame, back, entering } of hands) {
+      // 사라졌다 돌아온 손은 사라지기 전의 것을 이어받는다.
+      if (entering || !rest.has(hand)) rest.set(hand, rest.get(back) ?? frame);
     }
   }
   // 멈춘 줄 알았던 사이에 옮긴 거리
@@ -110,9 +108,9 @@ export function createRegistration(id, saved, plan = STEPS) {
       const { ended, state, now, moving } = watch(t, hands);
       // "지금!"보다 훨씬 먼저 사라졌던 손이 돌아온 것
       const isNew = (e) => e.goneAt !== null && e.goneAt < from && e.hand.from - e.goneAt > plan.backMs;
+      // 손을 제자리로 옮긴 것이면, 옮기고 멈춘 지금의 자세가 모션을 하기 전의 자세다.
+      for (const e of ended) if (phase === 'count' || isNew(e)) rest.delete(e.hand);
       remember(now());
-      // 손을 제자리로 옮긴 것이면, 옮긴 뒤의 자세가 모션을 하기 전의 자세다.
-      for (const e of ended) if (phase === 'count' || isNew(e)) rest.set(e.hand, e.last);
 
       if (phase === 'rejected') {
         if (!retry || !hands.length) elapsed = 0; // 손을 다시 들 때까지 기다린다
