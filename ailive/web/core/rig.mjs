@@ -79,10 +79,10 @@ export function vrmBones(doc) {
 // ---- 팔 ----
 // 손이 갈 자리: 어깨에서 [바깥, 위, 앞]으로, 팔 길이의 비율. 상품은 화면 왼쪽(캐릭터의 오른손 쪽)에 있다.
 const DOWN = [0.22, -0.94, 0.08];
-const FRONT = [-0.3, -0.6, 0.45];
+const FRONT = [-0.08, -0.6, 0.45]; // 손목의 자리다. 손끝이 가운데에서 만나고 팔은 엇갈리지 않는다
 const HANDS = {
-  talk: { R: [0.14, -0.28, 0.62] }, greet: { R: [0.42, 0.45, 0.32] }, show: { R: [0.86, 0, 0.36] }, nod: { R: [-0.24, -0.25, 0.5] }, think: { R: [-0.2, 0.08, 0.56] },
-  bow: { R: FRONT, L: FRONT }, sorry: { R: [-0.28, -0.42, 0.55], L: [-0.28, -0.42, 0.55] }, surprised: { R: [0.3, 0.08, 0.52], L: [0.3, 0.08, 0.52] },
+  talk: { R: [0.14, -0.28, 0.62] }, greet: { R: [0.42, 0.45, 0.32] }, show: { R: [0.86, 0, 0.36] }, nod: { R: [-0.08, -0.25, 0.5] }, think: { R: [-0.02, 0.05, 0.5] },
+  bow: { R: FRONT, L: FRONT }, sorry: { R: [-0.06, -0.42, 0.52], L: [-0.06, -0.42, 0.52] }, surprised: { R: [0.3, 0.08, 0.52], L: [0.3, 0.08, 0.52] },
 };
 export function hands(pose, now) {
   const out = {};
@@ -92,6 +92,50 @@ export function hands(pose, now) {
     Object.assign(out, { [`${s}x`]: x + wave, [`${s}y`]: y, [`${s}z`]: z });
   }
   return out;
+}
+// 몸(팔을 뺀 점들)의 폭과 두께를 높이마다 적어 둔다. points: [x, y, z]의 나열, 키는 1, 앞은 +z
+const CELL = 0.03;
+export function outline(points) {
+  const [half, front] = [new Map(), new Map()];
+  const cell = (v) => Math.round(v / CELL);
+  const most = (map, key, v) => { if (!(map.get(key) >= v)) map.set(key, v); };
+  for (let i = 0; i < points.length; i += 3) {
+    const [x, y, z] = [points[i], cell(points[i + 1]), points[i + 2]];
+    most(half, `${y},${Math.sign(x) || 1}`, Math.abs(x));
+    most(front, `${y},${cell(x)}`, z);
+  }
+  const around = (map, y, x, wide) => { // 곁의 칸까지 본다
+    let v = -Infinity;
+    for (const i of [-1, 0, 1]) for (const j of wide) v = Math.max(v, map.get(`${cell(y) + i},${x + j}`) ?? -Infinity);
+    return v;
+  };
+  return { half: (side, y) => around(half, y, side, [0]), front: (x, y) => around(front, y, cell(x), [-1, 0, 1]) };
+}
+// 손이 몸을 뚫지 않는 자리. h: 손의 자리, r: 손의 크기, lean: 숙여서 몸이 손 쪽으로 나온 만큼. ahead: 앞으로 비키는 몫(0~1). 내린 손은 옆으로, 앞에 둔 손은 앞으로 비킨다
+export function clear([x, y, z], body, side, r, lean = 0, ahead = 1) {
+  const wide = body.half(side, y) + r;
+  if (!(x * side < wide)) return [x, y, z];
+  return [x + (side * wide - x) * (1 - ahead), y, z + Math.max(0, body.front(x, y) + r + lean - z) * ahead];
+}
+const ELBOWS = [[0.5, -0.6, -0.5], [0.8, -0.6, -0.2], [1, -0.4, 0], [1, -0.1, 0.3]]; // 팔꿈치가 나갈 쪽 [바깥, 위, 앞]
+// 아랫팔이 몸을 가장 덜 지나는 팔. from: 어깨, h: 손의 자리, side: 바깥(1 또는 -1). 손을 조금 더 앞으로 내미는 것까지 본다
+export function around({ from, h, up, low, side, r }, body, lean = 0) {
+  let best = null;
+  for (const more of [0, 0.1, 0.2, 0.3]) {
+    const t = h.map((v, i) => v - from[i] + (i === 2 ? more * (up + low) : 0));
+    for (const elbow of ELBOWS) {
+      const go = reach(t, up, low, [elbow[0] * side, elbow[1], elbow[2]]);
+      let deep = 0;
+      for (const k of [0, 0.25, 0.5, 0.75, 1, 1.3]) {
+        const [x, y, z] = from.map((v, i) => v + go.upper[i] * up + go.fore[i] * low * k);
+        const under = lean && y < lean.y ? lean.k * (lean.y - y) : 0;
+        deep += Math.max(0, Math.min(body.half(side, y) + r - x * side, body.front(x, y) + r + under - z));
+      }
+      deep += 0.02 * more; // 비슷하면 덜 내민다
+      if (!best || deep < best.deep - 0.003) best = { deep, t, elbow };
+    }
+  }
+  return best;
 }
 // 어깨에서 손까지의 자리 t와 두 뼈의 길이로 윗팔과 아랫팔의 방향을 정한다. hint: 팔꿈치가 나갈 쪽
 export function reach(t, up, low, hint) {

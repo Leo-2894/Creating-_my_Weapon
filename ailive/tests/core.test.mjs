@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { opaqueBox } from '../web/core/image.mjs';
 import { pickVoice } from '../web/core/player.mjs';
-import { hands, reach, readFaces, readRig, vrmBones, vrmFaces } from '../web/core/rig.mjs';
+import { around, clear, hands, outline, reach, readFaces, readRig, vrmBones, vrmFaces } from '../web/core/rig.mjs';
 import { glide, pose } from '../web/core/stage.mjs';
 
 test('투명한 가장자리를 뺀 네모', () => {
@@ -101,4 +101,20 @@ test('손이 정한 자리에 닿고 팔 길이는 그대로다', () => {
     assert.ok(Math.hypot(...end.map((v, i) => v - to[i])) < 0.02, `${pose} ${end}`);
     for (const d of [upper, fore]) assert.ok(Math.abs(Math.hypot(...d) - 1) < 1e-9);
   }
+});
+
+test('손과 아랫팔이 몸을 뚫지 않는 자리로 비킨다', () => {
+  const points = []; // 폭 0.4, 두께 0.3인 몸통
+  for (let x = -0.2; x <= 0.201; x += 0.02) for (let y = 0; y <= 0.8; y += 0.02) points.push(x, y, 0.15, x, y, -0.15);
+  const body = outline(points);
+  const inside = ([x, y, z]) => Math.abs(x) < 0.2 && y < 0.8 && Math.abs(z) < 0.15;
+  assert.ok(Math.abs(body.half(1, 0.4) - 0.2) < 0.02 && Math.abs(body.front(0, 0.4) - 0.15) < 1e-9);
+  assert.ok(clear([0.1, 0.4, 0.05], body, 1, 0.03, 0, 0)[0] > 0.2); // 내린 손은 옆으로
+  assert.ok(clear([-0.1, 0.4, 0.05], body, -1, 0.03, 0, 0)[0] < -0.2);
+  assert.ok(clear([0.1, 0.4, 0.05], body, 1, 0.03, 0.05, 1)[2] > 0.229); // 앞에 둔 손은 앞으로
+  assert.deepEqual(clear([0.5, 0.4, 0], body, 1, 0.03), [0.5, 0.4, 0]); // 멀면 그대로
+  const from = [0.22, 0.75, 0];
+  const way = around({ from, h: [0.03, 0.45, 0.2], up: 0.25, low: 0.25, side: 1, r: 0.03 }, body);
+  const go = reach(way.t, 0.25, 0.25, way.elbow);
+  for (const k of [0, 0.25, 0.5, 0.75, 1]) assert.ok(!inside(from.map((v, i) => v + 0.25 * go.upper[i] + 0.25 * k * go.fore[i])), String(k));
 });

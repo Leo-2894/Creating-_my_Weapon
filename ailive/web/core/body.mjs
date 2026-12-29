@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
-import { hands, reach, readFaces, readRig } from './rig.mjs';
+import { around, clear, hands, outline, reach, readFaces, readRig } from './rig.mjs';
 import { breath, glide, pose } from './stage.mjs';
 
 const RAD = Math.PI / 180;
@@ -97,15 +97,55 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
       const [a, b, c] = [arm, fore, hand].map(at);
       const [up, low, out] = [a.distanceTo(b), b.distanceTo(c), s === 'L' ? 1 : -1];
       if (a.distanceTo(c) < 0.85 * (up + low) || (c.x - a.x) * out < -0.1 * (up + low)) return [];
-      return [{ s, arm, fore, up, low, out, a: b.clone().sub(a).normalize(), b: c.clone().sub(b).normalize() }];
+      return [{ s, arm, fore, hand, up, low, out, from: a, a: b.clone().sub(a).normalize(), b: c.clone().sub(b).normalize() }];
     });
     spread = Math.max(spread, ...arms.map((x) => 2 * Math.abs(at(x.arm).x) + 1.7 * (x.up + x.low)));
     const crossed = ['armL', 'armR'].filter((k) => bones[k] && !arms.some((x) => x.arm === bones[k]));
     const [first, second] = [new THREE.Quaternion(), new THREE.Quaternion()];
     const to = new THREE.Vector3();
+    let body = null; // 팔을 뺀 몸의 폭과 두께
+    if (arms.length) {
+      const mine = new Set();
+      for (const x of arms) x.arm.traverse((o) => mine.add(o));
+      const [torso, v] = [[], new THREE.Vector3()];
+      for (const x of arms) x.sizes = [];
+      for (const m of meshes) {
+        const { position, skinIndex, skinWeight } = m.geometry.attributes;
+        let own = m;
+        while (own && !mine.has(own)) own = own.parent;
+        for (let i = 0; i < position.count; i += 1) {
+          let bone = own;
+          if (m.isSkinnedMesh) { let most = -1; for (let j = 0; j < 4; j += 1) if (skinWeight.getComponent(i, j) > most) { most = skinWeight.getComponent(i, j); bone = m.skeleton.bones[skinIndex.getComponent(i, j)]; } }
+          m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld);
+          if (!mine.has(bone)) torso.push(v.x, v.y, v.z);
+          for (const x of arms) if (bone === x.hand) x.sizes.push(v.distanceTo(at(x.hand)));
+        }
+      }
+      body = outline(torso);
+      for (const x of arms) x.size = x.sizes.sort((a, b) => a - b)[Math.floor(x.sizes.length * 0.8)] ?? 0.15 * x.low;
+    }
+    const waist = bones.waist ? at(bones.waist).y : 0.5;
+    // 자세가 정한 손의 자리를 이 캐릭터의 몸 밖으로 옮긴다
+    const bodyLean = (bent, y) => Math.sin(Math.max(0, bent) * RAD) * Math.max(0, waist - y);
+    function aside(v, bent, { s, up, low, out, from, size }) {
+      const h = from.toArray().map((x, i) => x + v[`${s}${'xyz'[i]}`] * (i ? 1 : out) * (up + low));
+      return clear(h, body, out, size, bodyLean(bent, h[1]), Math.min(1, Math.max(0, 5 * v[`${s}z`] - 0.5)));
+    }
+    function outside(goal, bent) {
+      for (const x of arms) {
+        const { s, up, low, out, from, size } = x;
+        const way = around({ from: from.toArray(), h: aside(goal, bent, x), up, low, side: out, r: size * 0.6 }, body, { y: waist, k: Math.sin(Math.max(0, bent) * RAD) });
+        for (const i of [0, 1, 2]) {
+          goal[`${s}${'xyz'[i]}`] = (way.t[i] * (i ? 1 : out)) / (up + low);
+          goal[`${s}e${i}`] = way.elbow[i];
+        }
+      }
+      return goal;
+    }
     function moveArms(v) {
-      for (const { s, arm, fore, up, low, out, a, b } of arms) {
-        const go = reach([v[`${s}x`] * out, v[`${s}y`], v[`${s}z`]].map((x) => x * (up + low)), up, low, [0.5 * out, -0.6, -0.5]);
+      for (const x of arms) {
+        const { s, arm, fore, up, low, out, from, a, b } = x;
+        const go = reach(aside(v, v.bend, x).map((n, i) => n - from.toArray()[i]), up, low, [v[`${s}e0`] * out, v[`${s}e1`], v[`${s}e2`]]);
         first.setFromUnitVectors(a, to.fromArray(go.upper));
         const [ra, rf] = [rest.get(arm), rest.get(fore)];
         arm.quaternion.copy(ra.back).multiply(first).multiply(ra.p).multiply(ra.q);
@@ -283,7 +323,7 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
     let fps = null;
     function move(p, now, dt) {
       const mood = Object.fromEntries(['happy', 'relaxed', 'sad', 'surprised'].map((k) => [k, p.face === k ? 0.6 : 0]));
-      const v = smooth({ ...p.solid, ...mood, ...hands(p.pose, now) }, dt);
+      const v = smooth({ ...p.solid, ...mood, ...outside(hands(p.pose, now), p.solid.bend) }, dt);
       const [air, idle] = calm ? [0, 0] : [breath(now), wobble(now, 6100)];
       const nodding = p.talking ? 1.2 * wobble(now, 900) * p.mouth : 0;
       if (roles) whole.rotation.y = v.turn * RAD;
