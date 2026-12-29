@@ -185,10 +185,10 @@ class Solids:
 
     async def _ask(self, how, url, **more):
         r = await self.http.request(how, url, headers={"Authorization": f"Key {self._key}", **more.pop("headers", {})}, **more)
+        if r.status_code == 402 or (r.status_code == 403 and "balance" in r.text.lower()):  # fal은 금액이 떨어지면 403으로 답한다
+            raise NoSolid("fal에 남은 금액이 없습니다. fal.ai에서 충전한 뒤 다시 눌러 주세요.")
         if r.status_code in (401, 403):
-            raise NoSolid("fal이 열쇠를 받지 않았습니다. FAL_KEY와 남은 금액을 확인해 주세요.")
-        if r.status_code == 402:
-            raise NoSolid("fal에 남은 금액이 없습니다.")
+            raise NoSolid("fal이 열쇠를 받지 않았습니다. FAL_KEY를 확인해 주세요.")
         if r.status_code == 422:
             raise NoSolid("fal이 이 사진으로는 만들 수 없다고 했습니다. 다른 사진을 써 주세요.")
         if r.status_code == 429:

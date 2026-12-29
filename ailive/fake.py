@@ -98,6 +98,8 @@ class FakeFal:
         if r.url.host == "rest.fal.ai":
             if self.trouble == "key":
                 return httpx.Response(401, json={"detail": "no"})
+            if self.trouble == "empty":  # 2026-12-30에 실제로 받은 답
+                return httpx.Response(403, json={"detail": "User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing"})
             n = len(self.sent)
             return httpx.Response(200, json={"upload_url": f"https://up.fal.media/{n}", "file_url": f"https://v3b.fal.media/files/{n}.png"})
         if r.url.host == "up.fal.media":

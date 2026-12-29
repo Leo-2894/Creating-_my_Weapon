@@ -130,6 +130,8 @@ class Trouble(Base):
             self.assertEqual((n, n), (len(self.fal.orders()), got["about"]["used"]))  # 실패한 것도 센다
         self.fal.trouble = "key"  # 열쇠가 틀리면 만들기를 부르기 전에 멈춘다
         self.assertIn("FAL_KEY", self.make()["why"])
+        self.fal.trouble = "empty"
+        self.assertIn("충전", self.make()["why"])
         self.assertEqual(6, len(self.fal.orders()))
 
     def test_a_blink_does_not_waste_the_money(self):
