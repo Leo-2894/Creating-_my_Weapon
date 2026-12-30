@@ -14,7 +14,9 @@
   "usd_per_show": 5,
   "voice": {"threads": 4, "steps": 8, "timeout_s": 5, "retry_s": 60},
   "astra": {"model": "gpt-6.3-astra", "draw_model": "gpt-6.2-sol", "parallel": 3, "timeout_s": 420, "max_images": 60},
-  "gap_ms": 350,
+  "gap_ms": [200, 400],
+  "long_gap_ms": [800, 1200],
+  "segment": {"low_s": 300, "high_s": 600, "least": 3, "most": 5},
   "ahead": 3,
   "wait_urgent_s": 2,
   "group_s": 10,
@@ -24,6 +26,5 @@
   "low_stock": 5,
   "quiet_s": 30,
   "nudge_every_s": 120,
-  "must_every_s": 600,
-  "spin": {"people": 5, "within_s": 60, "every_s": 180}
+  "tap": {"people": 3, "within_s": 60, "every_s": 180, "both_most": 2, "hesitate_s": 45}
 }

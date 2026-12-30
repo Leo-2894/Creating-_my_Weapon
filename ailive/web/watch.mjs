@@ -47,7 +47,8 @@ function hear(m) {
     me = m;
     $('mine').textContent = m.waiting.map((w) => (w.ahead ? `내 질문 앞에 ${w.ahead}개` : '다음이 내 질문 차례예요')).join(' · ');
     if (m.took) { $('text').value = ''; $('no').textContent = ''; askMode(false); } // 서버가 받은 뒤에 지운다. 거절되면 고쳐서 다시 보낼 수 있다
-  } else if (m.t === 'no') $('no').textContent = m.why;
+  } else if (m.t === 'plan') show.asks_until = m.asks_until;
+  else if (m.t === 'no') $('no').textContent = m.why;
   else if (m.t === 'closed') $('status').textContent = '다시 잇는 중…';
   else if (m.t === 'open') $('status').textContent = '';
 }
@@ -113,16 +114,20 @@ function drawGoods() {
     const b = el('button', u ? undefined : '3D');
     b.setAttribute('aria-pressed', i === shot);
     if (u) { b.setAttribute('aria-label', `사진 ${i + 1}`); b.append(Object.assign(new Image(), { src: u, alt: '' })); }
-    b.onclick = () => { shot = i; drawGoods(); };
+    b.onclick = () => { shot = i; tapped(p.id); drawGoods(); };
     return b;
   }) : []));
   $('tabs').replaceChildren(...(show.products.length > 1 ? show.products.map((x) => {
     const b = el('button', x.name);
     b.setAttribute('aria-pressed', x === p);
-    b.onclick = () => { picked = picked === x.id ? null : x.id; shot = null; drawGoods(); };
+    b.onclick = () => { picked = picked === x.id ? null : x.id; shot = null; if (picked) tapped(x.id); drawGoods(); };
     return b;
   }) : []));
 }
+
+// 상품을 눌러 보거나 돌려 봤다고 알린다. 사람 수는 서버가 화면마다 한 명으로 센다.
+const tapped = (id) => { if (show.state === 'live') link.send({ t: 'tap', product: id }); };
+$('photo').onclick = () => { const p = product(); if (p) tapped(p.id); };
 
 // 3D 상품을 보인다. 이 기기에서 안 되면 사진으로 돌아간다.
 async function drawTable(p) {
@@ -133,7 +138,7 @@ async function drawTable(p) {
   try {
     const { createTurntable } = await import('./core/turntable.mjs');
     if (table !== mine) return;
-    const view = await createTurntable($('table'), p.model, { onSpin: () => link.send({ t: 'spin', product: p.id }) });
+    const view = await createTurntable($('table'), p.model, { onSpin: () => tapped(p.id) });
     if (table !== mine) view.dispose(); else { mine.view = view; window.__table = view; }
   } catch {
     if (table !== mine) return;

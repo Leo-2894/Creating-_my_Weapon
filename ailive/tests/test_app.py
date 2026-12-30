@@ -20,6 +20,7 @@ from ailive.goods import Goods
 KEY = {"X-Host-Key": "열쇠-시험".encode().hex()}
 SETUP = {"card": "salgu", "minutes": 5, "character": {"image": "/art/salgu.webp", "mouth": {"x": 0.5, "y": 0.4, "size": 0.1}},
          "products": [{"name": "구름 머그컵", "price": 12000, "stock": 10, "info": "도자기로 만들었다. 용량은 350ml이다.", "photos": ["/art/mug.webp"], "blanks": []}]}
+THREE = {**SETUP, "minutes": 15, "products": [{**SETUP["products"][0], "name": n} for n in ("구름 머그컵", "노을 머그컵", "바다 머그컵")]}  # 시작할 수 있는 가장 적은 상품
 
 
 def picture(kind, size=(40, 30)):
@@ -75,7 +76,7 @@ class Server(unittest.TestCase):
 
     def test_limits_stay_after_reload(self):
         do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
-        self.web.put("/api/host/setup", headers=KEY, json=SETUP)
+        self.web.put("/api/host/setup", headers=KEY, json=THREE)
         do("approve", {"digest": do("script").json()["digest"]})
         do("start")
 
@@ -125,7 +126,7 @@ class Server(unittest.TestCase):
         self.assertEqual((10, 5, 5000), (len(again), again[0]["stock"], again[0]["price"]))
 
     def test_only_the_script_on_the_screen_goes_on_air(self):
-        self.web.put("/api/host/setup", headers=KEY, json=SETUP)
+        self.web.put("/api/host/setup", headers=KEY, json=THREE)
         do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
         seen = do("script").json()
         long = {**seen["script"], "topics": [{**seen["script"]["topics"][0], "lines": [f"{i}번째 줄이에요." for i in range(9)]}]}
@@ -139,7 +140,7 @@ class Server(unittest.TestCase):
     def test_prepare_approve_start(self):
         put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d)  # noqa: E731
         good = SETUP["products"][0]
-        for bad in ({**SETUP, "card": "없음"}, {**SETUP, "minutes": 41}, {**SETUP, "products": []}, {**SETUP, "products": [{**good, "price": -1}]},
+        for bad in ({**SETUP, "card": "없음"}, {**SETUP, "minutes": 101}, {**SETUP, "products": []}, {**SETUP, "products": [{**good, "price": -1}]},
                     {**SETUP, "products": [{**good, "photos": ["https://example.com/a.png"]}]}, {**SETUP, "products": [{**good, "name": ""}]},
                     {**SETUP, "products": ["머그컵"]}, {**SETUP, "products": [{**good, "blanks": [1]}]}, {**SETUP, "character": "살구"}, [1], None):
             self.assertEqual(422, put(bad).status_code)
@@ -174,7 +175,7 @@ class Server(unittest.TestCase):
         self.assertEqual(set(ids), {t["product"] for t in swapped["script"]["topics"]})
         self.assertNotIn("도자기", json.dumps(swapped["script"], ensure_ascii=False))
         do("new")
-        put(SETUP)
+        put(THREE)
         none = self.web.put("/api/host/script", headers=KEY, content="null")
         self.assertEqual((409, "대본을 먼저 만들어 주세요."), (none.status_code, none.json()["detail"]))
         self.assertEqual(200, do("approve", {"digest": do("script").json()["digest"]}).status_code)
@@ -203,6 +204,43 @@ class Server(unittest.TestCase):
         self.assertEqual("draft", do("new").json()["state"])
         self.assertFalse((Path(self.dir.name) / "media").exists())
 
+    def test_three_to_five_products_and_length(self):
+        """W-8: 상품이 모자라면 까닭을 말하고 시작하지 않는다. 방송 길이는 상품 수에 맞춘다."""
+        put = lambda n, minutes: self.web.put("/api/host/setup", headers=KEY, json={**SETUP, "minutes": minutes, "products": [{**SETUP["products"][0], "name": f"머그컵 {x}"} for x in "가나다라마바"[:n]]})  # noqa: E731
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        self.assertEqual([15, 30, 20, 40, 25, 50], [put(n, m).json()["setup"]["minutes"] for n in (3, 4, 5) for m in (1, 100)])
+        self.assertEqual(422, put(6, 30).status_code)
+        put(2, 15)
+        do("approve", {"digest": do("script").json()["digest"]})
+        got = do("start")
+        self.assertEqual(409, got.status_code)
+        self.assertIn("1개를 더", got.json()["detail"])
+
+    def test_taps_are_counted_by_screen(self):
+        """W-4: 화면마다 한 명이다. 한 화면이 여러 번 눌러도 한 명이고, 준비 화면은 손님이 아니다."""
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        self.web.put("/api/host/setup", headers=KEY, json=THREE)
+        do("approve", {"digest": do("script").json()["digest"]})
+        do("start")
+        show = self.web.app.state.show
+
+        def sync(ws):
+            ws.send_json({"t": "ping", "c": 1})
+            while ws.receive_json()["t"] != "pong":
+                pass
+        with self.web.websocket_connect("/ws") as a, self.web.websocket_connect("/ws") as b, self.web.websocket_connect("/ws") as host:
+            for ws, times in ((a, 10), (b, 1)):
+                for _ in range(times):
+                    ws.send_json({"t": "tap", "product": "p2"})
+                sync(ws)
+            host.send_json({"t": "host", "key": KEY["X-Host-Key"]})
+            sync(host)
+            self.assertEqual((2, 2), (len(show.taps["p2"]), len(show.watching())))
+            a.send_json({"t": "tap", "product": ["p2"]})  # 이상한 값이 와도 끊기지 않는다
+            sync(a)
+            self.assertFalse([j for j in show.jobs if j.kind == "tap"])
+        self.assertEqual({}, show.taps["p2"])  # 나간 화면은 남기지 않는다
+
     def test_same_name_is_a_new_product(self):
         """이름이 같아도 번호 없이 온 것은 새 상품이다. 뺀 상품의 이야기를 물려받지 않는다."""
         put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d).json()  # noqa: E731
@@ -222,7 +260,7 @@ class Server(unittest.TestCase):
         goods = [{**SETUP["products"][0], "name": f"머그컵 {n}", "info": ". ".join(found.values())} for n in "가나다"]
 
         async def brain(model, messages, limit):  # 일곱 칸을 모두 정보에서 찾은 답
-            return json.dumps({"fields": {f"p{i}": found for i in range(1, 4)}}, ensure_ascii=False), (1, 0, 1)
+            return json.dumps({"fields": found}, ensure_ascii=False), (1, 0, 1)
 
         for n, at, to in ((1, 0, 0), (2, 0, 0), (2, 0, 1), (2, 1, 1), (3, 0, 0), (3, 0, 2), (3, 1, 1), (3, 1, 2), (3, 2, 2)):
             with self.subTest(상품=n, 뺀_자리=at, 더한_자리=to), TestClient(create(brain, FakeVoice(), KEY["X-Host-Key"], usage=None)) as web:

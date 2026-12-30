@@ -24,3 +24,4 @@ dialog { border: 0; border-radius: 16px; padding: 18px; width: min(760px, 94vw);
 #alert { background: #ffe3e3; color: var(--bad); padding: 12px 20px; white-space: pre-line; position: sticky; top: 64px; z-index: 2; } #ready { color: var(--good); font-weight: 700; } #now { font-size: 18px; line-height: 1.5; }
 @media (max-width: 720px) { .two, .nums { grid-template-columns: 1fr; } }
 .two > .character { align-content: stretch; } /* 3D가 칸을 채운다 */
+.thin { background: #fff3bf; border-radius: 12px; padding: 10px 12px; margin: 0; font-weight: 700; } #plan { list-style: none; padding: 0; display: grid; gap: 4px; } #plan .now { font-weight: 700; } #plan .done, #plan .soldout { opacity: .6; }

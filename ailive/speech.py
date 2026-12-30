@@ -11,7 +11,7 @@ VIEWS = ("front", "back", "turn")
 
 @dataclass
 class Say:
-    kind: str  # open, script, answer, chat, thanks, stock, spin, nudge, close
+    kind: str  # open, script, answer, chat, thanks, stock, tap, welcome, return, nudge, close
     text: str
     face: str = "neutral"
     motion: str | None = None  # 모션 번호(AI가 고름)나 상황(코드가 정함). 말할 때 하나로 정해진다
@@ -21,6 +21,8 @@ class Say:
     first: bool = False  # 이야기의 첫 마디인가
     last: bool = False  # 이야기의 마지막 마디인가
     reply: list = field(default_factory=list)  # 답한 채팅의 번호
+    facts: list = field(default_factory=list)  # 말한 상품 정보의 번호
+    hop: str | None = None  # 이 말이 끝나면 넘어갈 상품
     ask: dict | None = None  # 질문에 답할 때 화면에 띄울 것 {who, text}(LC-101)
     # 목소리를 만든 뒤에 채운다
     id: str = ""
@@ -71,6 +73,11 @@ def sino(n):
 
 def native(n):
     return "스무" if n == 20 else TENS[n // 10] + ONES[n % 10]
+
+
+def people(n):
+    """'세 분'처럼 사람을 세는 말."""
+    return f"{native(n)} 분" if 0 < n < 100 else f"{n}분"
 
 
 def speakable(text):
