@@ -111,7 +111,8 @@ def ask_pools(card):
 방송 중에 돌려 쓸 문장을 종류마다 {MANY}개씩 만든다.
 {kinds}
 
-- 자리는 문장마다 한 번씩 글자 그대로 쓴다. 자리 바로 뒤에 은, 는, 이, 가, 을, 를, 으로 같은 조사를 붙이지 않는다. {{n}} 뒤에는 '이'를 붙여도 된다.
+- 자리는 문장마다 한 번씩 글자 그대로 쓴다. {{who}}는 '민트님', {{count}}는 '2개', {{n}}은 '세 분', {{price}}는 '32,000원'으로 채워지므로 님, 개, 분, 원을 또 적지 않는다.
+- 자리 바로 뒤에 은, 는, 이, 가, 을, 를, 으로 같은 조사를 붙이지 않는다. {{n}} 뒤에는 '이'를 붙여도 된다.
 - 상품의 내용이나 수를 말하지 않는다. 문장마다 첫마디와 끝말이 서로 다르고, 40자 안팎이다. 사라고 조르지 않는다.
 모양: {{"thanks": ["", ""], "nudge": [], "tap": [], "welcome": [], "return": []}}"""
 
@@ -123,6 +124,8 @@ def wrong_line(kind, line, card):
         return ["{" + "}, {".join(slots) + "} 자리를 한 번씩 넣어야 합니다." if slots else "중괄호를 쓰지 않습니다."]
     if m := re.search(r"\{(?:item|topic)\}(?:은|는|이|가|을|를|과|와|으로|로|아|야|예요|이에요)(?![가-힣])", line):
         return [f"{m[0]}: 자리 바로 뒤에 조사를 붙이지 않습니다."]
+    if m := re.search(r"\{who\}\s*(?:님|고객|손님)|\{count\}\s*개|\{n\}\s*(?:분|명)|\{price\}\s*원|\{price\}(?:라|예|는|가|를|로|와)", line):  # '민트님 님', '2개개', '45,000원라는'으로 읽힌다
+        return [f"{m[0]}: 자리에 이미 들어 있는 말을 또 적었거나 조사가 맞지 않습니다."]
     return check.problems(re.sub(r"\{\w+\}", lambda m: "" if m[0] in ("{n}", "{count}", "{price}") else slots[m[0][1:-1]], line), [], card, ["민트"])
 
 
@@ -163,7 +166,7 @@ def clean(card, products, topics):
         lines, told[p["id"]] = tidy([x for x in lines if not check.problems(x, base, card)], part, told.get(p["id"], False))
         after = products[ids.index(p["id"]) + 1:][:1]
         if lines and (part != "bridge" or after and any(after[0]["name"] in x for x in lines)):
-            out.append({"product": p["id"], "title": str(t.get("title") or lines[0][:14])[:40], "must": bool(t.get("must")), "part": part, "lines": lines[:5], **({"to": after[0]["id"]} if part == "bridge" else {})})
+            out.append({"product": p["id"], "title": "가격" if part == "price" else str(t.get("title") or lines[0][:14])[:40], "must": bool(t.get("must")), "part": part, "lines": lines[:5], **({"to": after[0]["id"]} if part == "bridge" else {})})
     for p in products:
         price = f"{p['price']:,}"
         priced = [t for t in out if t["product"] == p["id"] and any(price in x for x in t["lines"])]

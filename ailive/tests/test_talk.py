@@ -419,6 +419,49 @@ class Reacting(unittest.TestCase):
         self.assertEqual(3, len(show.spent))
 
 
+class Repeats(unittest.TestCase):
+    """W-2: 실제 방송에서 나온 되풀이."""
+    def test_price_line_is_not_read_again(self):
+        """가격 이야기를 다시 할 때 AI의 말에 가격이 없어도, 처음 읽은 문장을 그대로 다시 읽지 않는다."""
+        brain = wordy()
+
+        async def no_price(model, messages, limit):
+            text, used = await brain(model, messages, limit)
+            got = json.loads(text)
+            if "says" in got:
+                got["says"] = got["says"][1:]  # 승인된 문장을 옮기지 않고 새 말만 한다
+            return json.dumps(got, ensure_ascii=False), used
+
+        async def go():
+            show = await on(no_price)
+            await until(show)
+            return show
+        show = run(go())
+        said = [m["text"] for m in rows(show, "script")]
+        for p in GOODS:
+            self.assertEqual(1, sum(f"{p['price']:,}원" in x for x in said), p["name"])
+        self.assertEqual([], [x for x in set(said) if said.count(x) > 1])
+
+    def test_names_and_notices_fit(self):
+        async def go():
+            show = await on()
+            show.script["topics"][0]["title"] = "크기와 무게 얘기"
+            pid = GOODS[1]["id"]
+            for t, part in zip([t for t in show.script["topics"] if t["product"] == pid], ("hook", "facts"), strict=False):
+                t["part"] = part
+            fact = next(t for t in show.script["topics"] if t["product"] == pid and t["part"] == "facts")
+            for w in ("w1", "w2", "w3"):
+                show.tap(w, pid)
+            await speaking(show, "tap")
+            await asyncio.sleep(20)
+            return show._title(show.script["topics"][0]["id"]), fact["lines"], [m["text"] for m in rows(show, "tap")]
+        title, fact, said = run(go())
+        self.assertEqual("크기와 무게", title)
+        self.assertIn(said[1], fact)  # "이번엔 ~ 소개할게요"가 아니라 정보를 알려 준다
+        self.assertTrue(check.CROWD.search("다들 입구 어떻게 닫는지 궁금해하시더라고요."))
+        self.assertFalse(check.CROWD.search("다들 궁금한 거 있으면 물어보세요."))
+
+
 class Lines(unittest.TestCase):
     def test_bad_ready_lines_are_replaced(self):
         card = CARDS["salgu"]
@@ -429,6 +472,14 @@ class Lines(unittest.TestCase):
         self.assertEqual([], script.errors(made, card, GOODS))
         made["lines"] = {**got, "thanks": [*got["thanks"], "{who} 고마워요"]}
         self.assertTrue(script.errors(made, card, GOODS))
+
+    def test_filled_places_are_not_doubled(self):
+        """실제 AI가 쓴 '{who} 님, {item} {count}개'는 '민트님 님, 가방 2개개'로 읽힌다."""
+        for kind, line in (("thanks", "{who} 님, {item} {count} 고마워요!"), ("thanks", "{who}, {item} {count}개 고마워요!"), ("tap", "{n} 분이 {item} 보셨어요."), ("welcome", "어서 오세요, {item} {price}원이에요."),
+                           ("welcome", "반가워요, {item} {price}라는 점 기억해 주세요.")):
+            self.assertTrue(script.wrong_line(kind, line, CARDS["salgu"]), line)
+        for card in CARDS.values():
+            self.assertEqual([], [(k, x) for k in script.POOLS for x in card["lines"][k] if script.wrong_line(k, x, card)])
 
     def test_monotone(self):
         self.assertTrue(check.monotone("그리고 셋이에요.", ["그리고 하나.", "그리고 둘."]))

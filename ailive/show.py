@@ -102,6 +102,7 @@ class Show:
 
     def _clear(self):
         self.jobs, self.queue, self.said, self.timeline, self.chats, self.sales = [], [], [], [], [], []
+        self.used = set()  # 승인된 문장 가운데 이미 했거나 거의 같은 말을 한 것
         self.guests = {}  # 닉네임 → 있었던 일. 방송이 끝나면 지운다
         self.unanswered, self.current, self.held = [], None, None
         self.trouble = None  # 방송이 저절로 멈춘 까닭
@@ -227,7 +228,7 @@ class Show:
                 t.cancel()
         for row in self.timeline:  # 손님에게 한 말은 시각만 남기고, 이야기에서 부른 이름은 가린다
             row["text"] = "" if row["kind"] in ("thanks", "answer", "chat") else re.sub("|".join(re.escape(f"{g}님") for g in self.guests) or r"(?!)", "○○님", row["text"])
-        self.guests, self.chats, self.jobs, self.queue, self.said = {}, [], [], [], []
+        self.guests, self.chats, self.jobs, self.queue, self.said, self.used = {}, [], [], [], [], set()
         self.talk, self.askers, self.seen, self.taps, self.new, self.back, self.last = [], set(), set(), {}, {}, None, None
         self.lines_of, self.extra = {}, None
         self.voices.clear()
@@ -480,7 +481,7 @@ class Show:
         about = [t for t in self.script["topics"] if t["product"] == pid and self._open(t) and t.get("part") not in ("price", "ask", "bridge")]
         topic = min(about, key=lambda t: len(self.told.get(t["id"], []))) if about else None
         if pid != self.here:  # 지금 상품의 시간은 채운다. 한 문장만 알려 주고 다음 순서로 당긴다
-            said = [x for t in about for x in t["lines"] if not check.asks(x) and not check.NONE.search(x)]
+            said = [x for t in sorted(about, key=lambda t: t.get("part") in ("hook", "show")) for x in t["lines"] if not check.asks(x) and not check.NONE.search(x)]
             topic = None if pid in self.spent else {"id": "", "product": pid, "lines": [*said[:1], self.lines.line("soon", item=p["name"])]}
             self.wanted.add(pid)
         job = self._after_story("tap", pid, lambda: self.lines.line("tap", item=p["name"], n=people(len(job.data["who"]))), topic=topic, who=who)
@@ -622,7 +623,8 @@ class Show:
         return out[-3:]
 
     def _title(self, topic):
-        return next((t["title"] for t in self.script["topics"] if t["id"] == topic), None)
+        """이야기를 부르는 이름. '~ 이야기'라고 부르는 문장에 넣으므로 끝의 '얘기'는 뗀다."""
+        return next((re.sub(r"\s*(?:얘기|이야기|소개|정보)$", "", t["title"]) or t["title"] for t in self.script["topics"] if t["id"] == topic), None)
 
     def _board(self, after=None):
         """코드가 센 방송 상황(LC-119). 이야기와 답을 만들 때마다 넘긴다."""
@@ -987,8 +989,8 @@ class Show:
         except BrainDown:
             pass
         price = f"{p['price']:,}원"
-        if topic["must"] and any(price in x for x in topic["lines"]) and not any(price in s.text for s in says):
-            says = []  # 꼭 할 말(가격)이 빠졌다
+        if topic["must"] and not self.told.get(topic["id"]) and any(price in x for x in topic["lines"]) and not any(price in s.text for s in says):
+            says = []  # 꼭 할 말(가격)이 빠졌다. 한 번 했으면 다시 요구하지 않는다: 같은 가격 문장이 되풀이된다
         if not says:
             plain = self._plain(topic)
             fit = self._fit([s.text for s in plain], topic, ask, [])
@@ -1015,7 +1017,7 @@ class Show:
         """이 상품의 승인된 문장 가운데 아직 하지 않은 것 하나. 꼭 할 이야기를 대신하지는 않는다."""
         if topic["must"] or topic["product"] != self.here:
             return []
-        done = {check.plain(x) for x in [*self.said, *(s.text for s in self.queue)]}
+        done = self.used | {check.plain(s.text) for s in self.queue}
         waiting = {s.topic for s in self.queue}
         return [s for t in self.script["topics"] if t["product"] == self.here and t.get("part") != "bridge" and t["id"] not in waiting and self._open(t) for s in self._plain(t) if check.plain(s.text) not in done and not check.asks(s.text)][:1]
 
@@ -1218,8 +1220,7 @@ class Show:
         topics = [t for t in self.script["topics"] if t["product"] == self.here] or self.script["topics"]
         near = self._near()
         # 곧 할 이야기와 겹치지 않게, 덜 쓴 것 가운데 조금 전에 한 것부터 고른다
-        said = {check.plain(x) for x in self.said}
-        new = lambda t: [s for s in self._plain(t) if check.plain(s.text) not in said and not check.asks(s.text)]  # noqa: E731 - 아직 하지 않은 말
+        new = lambda t: [s for s in self._plain(t) if check.plain(s.text) not in self.used and not check.asks(s.text)]  # noqa: E731 - 아직 하지 않은 말
         topics = [t for t in topics if t.get("part") != "bridge" and self._open(t)] or topics
         topic = min([t for t in reversed(topics) if t["id"] not in near] or topics, key=lambda t: (not new(t), self.plain_at.get(t["id"], 0), -self.told.get(t["id"], [0])[-1]))
         n = self.plain_at[topic["id"]] = self.plain_at.get(topic["id"], 0) + 1
@@ -1264,6 +1265,7 @@ class Show:
             row["cut"] = True
             self.current = None
         self.said.append(s.text)
+        self.used |= {check.plain(x) for t in self.script["topics"] if t["product"] == s.product for x in t["lines"] if check.same(x, s.text) > 0.72}
         self.telling, self.last = None, s
         if s.last and s.topic:
             self.told.setdefault(s.topic, []).append(self.now())
