@@ -128,13 +128,20 @@ def read_product(p):
             "info": text(p.get("info") or "", 4000, "상품 정보"), "photos": [own_file(u, "사진") for u in photos], "model": own_file(p.get("model"), "3D 파일")}
 
 
+def length_of(count):
+    """상품 수에 맞는 방송 길이의 범위(분). 상품마다 5~10분이다(LC-122)."""
+    seg = CONFIG["segment"]
+    n = max(seg["least"], count)
+    return n * seg["low_s"] // 60, n * seg["high_s"] // 60
+
+
 @shaped
 def read_setup(d, cards, before=()):
     """준비 화면이 보낸 것을 확인해 방송 설정으로 만든다. before는 지금의 상품들: 같은 상품은 번호를 지키고, 뺀 상품의 번호를 새 상품에 주지 않는다."""
     if not isinstance(d, dict) or d.get("card") not in cards:
         raise HTTPException(422, "진행자 카드를 고르세요.")
     goods = d.get("products")
-    if not isinstance(goods, list) or not 1 <= len(goods) <= 5:
+    if not isinstance(goods, list) or not 1 <= len(goods) <= CONFIG["segment"]["most"]:
         raise HTTPException(422, "상품은 1개부터 5개까지입니다.")
     products, olds = [], {p["id"] for p in before}
     kept = [p.get("id") if p.get("id") in olds else None for p in goods]  # 번호가 없으면 이름이 같아도 새 상품이다
@@ -150,7 +157,8 @@ def read_setup(d, cards, before=()):
             mouth = {k: min(1.0, max(0.0, float(mouth[k]))) for k in ("x", "y", "size")}
         except (KeyError, TypeError, ValueError) as e:
             raise HTTPException(422, "입 위치가 올바르지 않습니다.") from e
-    return {"card": cards[d["card"]], "minutes": whole(d.get("minutes"), 5, 40, "방송 길이"), "spin_people": whole(d.get("spin_people", CONFIG["spin"]["people"]), 1, 100, "돌려 보기 인원"), "products": products,
+    low, high = length_of(len(goods))
+    return {"card": cards[d["card"]], "minutes": min(high, max(low, whole(d.get("minutes"), 1, 100, "방송 길이"))), "spin_people": whole(d.get("spin_people", CONFIG["tap"]["people"]), 1, 100, "눌러 본 인원"), "products": products,
             "character": {"image": own_file(c.get("image"), "캐릭터 그림") or cards[d["card"]]["image"], "mouth": mouth, "kind": "3d" if c.get("kind") == "3d" else "2d", "voice": c.get("voice") if c.get("voice") in list(VOICES) else None}}
 
 
@@ -174,8 +182,10 @@ def read_script(d, setup):
     for i, t in enumerate(topics, 1):
         if not isinstance(t, dict) or t.get("product") not in ids:
             raise HTTPException(422, "이야기의 상품이 올바르지 않습니다.")
-        out.append({"product": t["product"], "title": text(t.get("title"), 40, "이야기 제목"), "must": t.get("must") is True, "lines": lines(t.get("lines"), "대본", 8), "id": f"t{i}"})
-    return {"open": lines(d.get("open"), "여는 말", 5), "topics": out, "close": lines(d.get("close"), "닫는 말", 5)}
+        out.append({"product": t["product"], "title": text(t.get("title"), 40, "이야기 제목"), "must": t.get("must") is True, "part": t.get("part") if t.get("part") in script.PARTS else "", "lines": lines(t.get("lines"), "대본", 8), "id": f"t{i}",
+                    **({"to": t["to"]} if t.get("to") in ids else {})})
+    spare = d.get("lines") if isinstance(d.get("lines"), dict) else script.pools(setup["card"])
+    return {"open": lines(d.get("open"), "여는 말", 5), "topics": out, "close": lines(d.get("close"), "닫는 말", 5), "lines": {k: lines(spare.get(k), "정해 둔 문장", 12) for k in script.POOLS}}
 
 
 def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage=USAGE, keep=True, astra=None):
@@ -192,6 +202,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         app.state.avatars = Avatars(astra or Astra(cfg))
         app.state.making = False
         app.state.goods = Goods()
+        show.watching = lambda: [who for _, role, who in hub.lines.values() if role == "guest"]
         show.look, show.voice_of, show.motions_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of
         show.motions = motion.builtin() + motion.own(files.DATA)
         app.state.busy = False
@@ -235,7 +246,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
 
     def as_host(show):
         return {"state": show.state, "setup": {**show.setup, "card": show.card and show.card["id"]}, "script": show.script, "digest": show.script and script.digest(show.script),
-                "approved": show.ready, "voices": VOICES, "cards": [{**{k: c[k] for k in ("id", "name", "field", "image", "mouth")}, "voice": c["voice"]["name"]} for c in app.state.cards.values()], "cost": dump(show),
+                "approved": show.ready, "voices": VOICES, "fields": script.FIELDS, "parts": {k: v[0] for k, v in script.PARTS.items()}, "pools": {k: v[0].split(".")[0] for k, v in script.POOLS.items()}, "segment": cfg["segment"],
+                "cards": [{**{k: c[k] for k in ("id", "name", "field", "image", "mouth")}, "voice": c["voice"]["name"]} for c in app.state.cards.values()], "cost": dump(show),
                 "busy": app.state.busy, "trouble": show.trouble, **({"summary": show.summary()} if show.state == "ended" else {})}
 
     @app.get("/api/host/show")
@@ -486,7 +498,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                 added = [p for p in new["products"] if p["id"] not in olds]
                 for p in added:
                     p["blanks"] = script.blanks_of(p)
-                topics = [t for t in show.script["topics"] if t["product"] in ids] + [t for p in added for t in script.plain_topics(p)]
+                topics = [t for t in show.script["topics"] if t["product"] in ids and t.get("to", t["product"]) in ids] + [t for p in added for t in script.plain_topics(p)]
                 show.script = {**show.script, "topics": [{**t, "id": f"t{i}"} for i, t in enumerate(topics, 1)]}
         show.setup = new
         keep_draft(show)
@@ -542,6 +554,10 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             return as_host(show)
         if order == "start" and await request.body() and (await request.json()).get("digest") != script.digest(show.script or {}):
             raise HTTPException(409, "대본이 바뀌었습니다. 다시 읽고 승인하세요.")
+        if order == "start":
+            low, high = length_of(len(show.products))
+            if not low <= show.setup["minutes"] <= high:
+                raise HTTPException(409, f"상품 {len(show.products)}개의 방송 길이는 {low}분부터 {high}분까지입니다. 방송 길이를 다시 정하세요.")
         if order == "start" and making:
             raise HTTPException(409, "자세를 만드는 중입니다. 다 만든 뒤 시작하세요.")
         do = {"start": show.start, "pause": show.pause, "resume": show.resume, "end": show.finish}.get(order)
@@ -582,6 +598,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         who = sock.cookies.get(GUEST, "")
         who = who if GUEST_ID.fullmatch(who) else secrets.token_hex(16)  # 채팅과 질문의 시간을 세는 번호. 누구인지는 모른다
         hub.lines[sock] = (line, "guest", who)
+        joined = asyncio.get_running_loop().call_later(1, show.join, who)  # 준비 화면은 열자마자 진행자라고 알린다. 그 화면은 손님으로 세지 않는다
         for msg in (show.view(), show.me(who)):
             line.put_nowait(json.dumps(msg, ensure_ascii=False))
 
@@ -605,8 +622,10 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                     line.put_nowait(json.dumps({"t": "pong", "c": m.get("c"), "s": show.stamp()}))
                 elif kind == "host" and secrets.compare_digest(str(m.get("key")).encode(), key.encode()):
                     hub.lines[sock] = (line, "host", who)
-                elif kind == "spin":
-                    show.spin(id(sock), m.get("product"))
+                    joined.cancel()
+                    show.left(who)
+                elif kind == "tap":
+                    show.tap(id(sock), m.get("product"))
                 elif kind == "buy" and now - talked < 0.7:
                     line.put_nowait(json.dumps({"t": "no", "why": "조금만 천천히 보내 주세요."}, ensure_ascii=False))
                 elif kind in ("chat", "ask"):
@@ -625,6 +644,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             pass
         finally:
             hub.lines.pop(sock, None)
+            joined.cancel()
+            show.gone(id(sock))
             pushing.cancel()
 
     async def wrong_shape(request, e):

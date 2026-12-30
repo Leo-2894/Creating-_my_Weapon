@@ -41,7 +41,10 @@ def run(coro):
 
 
 def cfg(**change):
-    return {**copy.deepcopy(CONFIG), **change}
+    """시험에서는 상품 하나로도 방송할 수 있게 한다."""
+    out = copy.deepcopy(CONFIG)
+    out["segment"]["least"] = 1
+    return {**out, **change}
 
 
 async def make(brain=fake_brain, voice=None, minutes=5, products=None, card="salgu", conf=None, **money):
@@ -51,7 +54,7 @@ async def make(brain=fake_brain, voice=None, minutes=5, products=None, card="sal
     def send(m, to=None):
         out.append(m if to is None else {**m, "to": to})
     show = Show(conf, Brain(conf, Money(conf, **money), brain), voice or FakeVoice(), send, seed=1)
-    show.setup = {"card": CARDS[card], "minutes": minutes, "spin_people": 5, "character": {"image": None, "mouth": None}, "products": copy.deepcopy(products or [MUG])}
+    show.setup = {"card": CARDS[card], "minutes": minutes, "spin_people": 3, "character": {"image": None, "mouth": None}, "products": copy.deepcopy(products or [MUG])}
     show.script, _, _ = await script.write(show.brain, show.card, show.products, minutes)
     show.approve(script.digest(show.script))
     show.out = out
