@@ -17,7 +17,7 @@ from ailive.fake import FakeFal, FakeVoice, cube, fake_brain
 from ailive.tests.fast import cfg, make, run
 from ailive.tests.test_app import KEY, SETUP, picture
 
-QUICK = {"per_day": 20, "usd": 0.3, "timeout_s": 5, "look_s": 0.01}
+QUICK = {"per_day": 20, "model": "fal-ai/trellis-2", "timeout_s": 5, "look_s": 0.01}
 SECRET = "fal-비밀".encode().hex()
 
 
@@ -62,7 +62,7 @@ class Making(Base):
         got = self.make()
         self.assertEqual(("made", None), (got["state"], got["url"]))
         self.assertEqual(cube(), self.call("GET", f"solids/{got['id']}/file").content)
-        self.assertEqual({"key": True, "agreed": True, "used": 1, "most": 20, "each": 0.3, "usd": 0.3}, got["about"])
+        self.assertEqual({"key": True, "agreed": True, "used": 1, "most": 20, "each": 0.3, "many": 0.3, "to": "", "usd": 0.3}, got["about"])
         self.assertEqual(got["id"], self.call("POST", "solids", {"photos": {"front": "/art/mug.webp"}}).json()["id"])
         self.assertEqual(1, len(self.fal.orders()))
         self.assertNotEqual(got["id"], self.make(again=True)["id"])  # 다시 만들기를 누를 때만 새로 부른다
@@ -102,7 +102,7 @@ class Making(Base):
             self.assertFalse(b"Exif" in r.content or b"eXIf" in r.content)
 
     def test_photo_order_is_the_one_the_model_reads(self):
-        _, body = solid.request_of({s: s for s in ("back", "right", "front", "left")})
+        body = solid.request_of({s: s for s in ("back", "right", "front", "left")}, solid.MANY)
         self.assertEqual(["front", "left", "back", "right"], body["image_urls"])
 
     def test_photos_must_be_ours(self):
@@ -110,6 +110,24 @@ class Making(Base):
         for bad in (None, [], {}, {"back": "/art/mug.webp"}, {"front": "https://example.com/a.png"}, {"front": "/media/../host-key"}, {"front": "/art/mug.webp", "top": "/art/mug.webp"}):
             self.assertEqual(422, self.call("POST", "solids", {"photos": bad, "agree": True}).status_code, bad)
         self.assertEqual([], self.fal.sent)
+
+
+    def test_another_model_brings_its_price_and_asks_again(self):
+        self.open()
+        self.make()
+        self.open(model="fal-ai/hyper3d/rodin/v2.5/fast")  # 고른 모델이 바뀌면 사진이 가는 회사도 바뀐다
+        about = self.call("GET", "solids").json()
+        self.assertEqual((False, 0.1, 0.3, "Hyper3D", 0.3), tuple(about[k] for k in ("agreed", "each", "many", "to", "usd")))
+        other = {"front": "/art/goods-toaster.webp"}
+        self.assertEqual(409, self.call("POST", "solids", {"photos": other}).status_code)
+        self.assertEqual("made", self.make(other)["state"])
+        many = self.make({**other, "back": "/art/mug.webp"}, agree=False)
+        self.assertEqual((True, 3, 0.7), tuple(many["about"][k] for k in ("agreed", "used", "usd")))
+        _, one, two = self.fal.orders()
+        self.assertEqual(("/fal-ai/hyper3d/rodin/v2.5/fast", "/tripo3d/h3.1/multiview-to-3d"), (one.url.path, two.url.path))
+        self.assertEqual(1, len(json.loads(one.content)["image_urls"]))
+        self.assertEqual("0", one.headers["x-fal-store-io"])
+        self.assertIn("3600", one.headers["x-fal-object-lifecycle-preference"])
 
 
 class Trouble(Base):

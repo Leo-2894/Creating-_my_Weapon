@@ -1,9 +1,9 @@
 // 상품 사진을 3D로 바꾸는 칸. 같은 칸이 준비 화면, 등록 창, 방송 중 화면에 놓인다. 만드는 일은 서버가 하고, 줄이는 일은 브라우저가 한다.
 const SIDES = { front: '앞', back: '뒤', left: '왼쪽', right: '오른쪽' };
-const ASK = `상품 사진을 외부 서비스 fal로 보내 3D를 만듭니다.
+const ask = (to) => `상품 사진을 외부 서비스 fal로 보내 3D를 만듭니다.
 사람 얼굴이나 개인정보가 보이는 사진은 넣지 마세요. 상품 이름과 정보는 보내지 않습니다.
 fal에 올린 파일은 1시간 뒤 지워집니다.
-여러 방향으로 만들면 사진이 Tripo에도 가고, 거기서 언제 지워지는지는 알 수 없습니다.
+${to ? `사진 한 장으로 만들면 사진이 ${to}에도 가고, 거기서 언제 지워지는지는 알 수 없습니다.\n` : ''}여러 방향으로 만들면 사진이 Tripo에도 가고, 거기서 언제 지워지는지는 알 수 없습니다.
 이 안내는 처음 한 번만 나옵니다. 보낼까요?`;
 const mb = (n) => `${(n / 1048576).toFixed(1)}MB`;
 
@@ -46,7 +46,7 @@ export function createMaker({ api, raw, el, act }) {
     const id = idOf(photos);
     const before = jobs.get(id);
     if (before?.state === 'making') return; // 두 번 눌러도 한 번이다
-    const agree = about.agreed || confirm(ASK);
+    const agree = about.agreed || confirm(ask(about.to));
     if (!agree) return;
     put(id, { ...before, state: 'making', step: '사진을 읽는 중', began: Date.now() });
     try {
@@ -90,7 +90,7 @@ export function createMaker({ api, raw, el, act }) {
       if (!about) { root.replaceChildren(title); return; }
       const [photos, job] = [picked(p), jobs.get(me.id())];
       const count = Object.keys(photos).length;
-      const price = `예상 $${about.each.toFixed(2)}`;
+      const price = `예상 $${(count > 1 ? about.many : about.each).toFixed(2)}`;
       const busy = job?.state === 'making';
       const full = about.used >= about.most;
       const status = el('p', { className: job?.state === 'failed' ? 'wrong' : 'info' });

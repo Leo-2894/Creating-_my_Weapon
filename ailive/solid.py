@@ -25,6 +25,13 @@ HOUR = {"X-Fal-Object-Lifecycle-Preference": json.dumps({"expiration_duration_se
 # 요청 기록을 남기지 않고, fal이 스스로 다시 하거나 다른 모델로 바꾸지 않게 한다
 ONCE = {**HOUR, "X-Fal-Store-IO": "0", "X-Fal-No-Retry": "1", "x-app-fal-disable-fallback": "true"}
 MOST = 100 * files.MB  # 받는 GLB
+MANY = "tripo3d/h3.1/multiview-to-3d"
+# 한 번의 금액(달러, 2026-12-30 확인), fal 말고 사진을 받는 회사, 함께 보낼 설정. 사진 한 장에 쓸 모델은 config.json의 solid.model에서 고른다
+MODELS = {
+    "fal-ai/trellis-2": (0.3, "", {"resolution": 1024, "decimation_target": 100000}),
+    "fal-ai/hyper3d/rodin/v2.5/fast": (0.1, "Hyper3D", {"tier": "Gen-2.5-Low", "texture_mode": "high", "material": "PBR", "geometry_file_format": "glb"}),
+    MANY: (0.3, "Tripo", {"texture": True, "texture_quality": "standard", "geometry_quality": "standard", "face_limit": 200000}),
+}
 
 
 class NoSolid(Exception):
@@ -42,11 +49,10 @@ def plain_picture(data):
         return out.getvalue()
 
 
-def request_of(urls):
-    """(모델, 보낼 것). urls는 방향 → 주소."""
-    if len(urls) == 1:
-        return "fal-ai/trellis-2", {"image_url": urls["front"], "resolution": 1024, "decimation_target": 100000}
-    return "tripo3d/h3.1/multiview-to-3d", {"image_urls": [urls[s] for s in SIDES if s in urls], "texture": True, "texture_quality": "standard", "geometry_quality": "standard", "face_limit": 200000}
+def request_of(urls, model):
+    """보낼 것. urls는 방향 → 주소."""
+    photos = {"image_url": urls["front"]} if model == "fal-ai/trellis-2" else {"image_urls": [urls[s] for s in SIDES if s in urls]}
+    return {**photos, **MODELS[model][2]}
 
 
 def at_fal(url):
@@ -62,6 +68,7 @@ class Solids:
         """net: 시험에서 넣는 가짜 통신."""
         self.cfg, self._key, self.folder = cfg["solid"], key, (folder or files.DATA) / "solid"
         self.http = httpx.AsyncClient(transport=net, timeout=30)
+        self.each, self.to, _ = MODELS[self.cfg["model"]]
         self.work = {}  # 사진의 지문 → 지금 하는 일
         self.tasks = set()
         book = self.folder / "book.json"
@@ -73,13 +80,18 @@ class Solids:
         new.write_text(json.dumps(self.book, ensure_ascii=False, indent=1), "utf-8")
         new.replace(self.folder / "book.json")
 
+    def today(self):
+        """오늘 부른 것. 실패한 것도 센다."""
+        return [m for m in self.book["made"] if m["at"].startswith(time.strftime("%Y-%m-%d"))]
+
     @property
-    def used(self):
-        """오늘 부른 수. 실패한 것도 센다."""
-        return sum(m["at"].startswith(time.strftime("%Y-%m-%d")) for m in self.book["made"])
+    def agreed(self):
+        """동의할 때 알린 모델을 적어 둔다. 그때 알리지 않은 회사에 사진이 가게 되면 다시 묻는다."""
+        return bool(self.book["agreed"]) and (not self.to or self.book["agreed"] == self.cfg["model"])
 
     def about(self):
-        return {"key": bool(self._key), "agreed": self.book["agreed"], "used": self.used, "most": self.cfg["per_day"], "each": self.cfg["usd"], "usd": round(self.used * self.cfg["usd"], 2)}
+        made = self.today()
+        return {"key": bool(self._key), "agreed": self.agreed, "used": len(made), "most": self.cfg["per_day"], "each": self.each, "many": MODELS[MANY][0], "to": self.to, "usd": round(sum(m["usd"] for m in made), 2)}
 
     def owns(self, url):
         """AI가 사진으로 만든 3D인가. 시청 화면의 표시에 쓴다."""
@@ -119,10 +131,10 @@ class Solids:
         if not self._key:
             raise NoSolid("FAL_KEY가 없어 3D를 만들 수 없습니다.")
         self._room()
-        if agree and not self.book["agreed"]:
-            self.book["agreed"] = True
+        if agree and not self.agreed:
+            self.book["agreed"] = self.cfg["model"]
             self._keep()
-        if not self.book["agreed"]:
+        if not self.agreed:
             raise NoSolid("사진을 외부 서비스로 보내도 되는지 먼저 확인해 주세요.")
         job = self.work[print_] = {"step": "사진을 올리는 중", "why": "", "began": time.monotonic(), "end": None}
         t = asyncio.create_task(self._go(print_, job, photos))
@@ -131,7 +143,7 @@ class Solids:
         return self.look(print_)
 
     def _room(self):
-        if self.used >= self.cfg["per_day"]:
+        if len(self.today()) >= self.cfg["per_day"]:
             raise NoSolid(f"3D는 하루에 {self.cfg['per_day']}번까지만 만들 수 있습니다. 오늘의 한도에 닿았습니다. 내일 다시 만들 수 있습니다.")
 
     async def _go(self, print_, job, photos):
@@ -212,13 +224,13 @@ class Solids:
     async def _make(self, job, photos, row, stop):
         sides = [s for s in SIDES if s in photos]
         urls = dict(zip(sides, await asyncio.gather(*(self._upload(photos[s]) for s in sides)), strict=True))
-        model, body = request_of(urls)
+        model = MANY if len(sides) > 1 else self.cfg["model"]
         self._room()  # 올리는 동안 다른 상품이 한도를 채웠을 수 있다
-        row.update(at=time.strftime("%Y-%m-%dT%H:%M:%S"), model=model, usd=self.cfg["usd"])
+        row.update(at=time.strftime("%Y-%m-%dT%H:%M:%S"), model=model, usd=MODELS[model][0])
         self.book["made"].append(row)
         self._keep()
         job["step"] = "차례를 기다리는 중"
-        sent = await self._ask("POST", QUEUE + model, headers={**ONCE, "X-Fal-Request-Start-Timeout": str(self.cfg["timeout_s"])}, json=body)
+        sent = await self._ask("POST", QUEUE + model, headers={**ONCE, "X-Fal-Request-Start-Timeout": str(self.cfg["timeout_s"])}, json=request_of(urls, model))
         stop.append(at_fal(sent["cancel_url"]))
         look, read = at_fal(sent["status_url"]), at_fal(sent["response_url"])
         while (now := await self._patient(lambda: self._status(look))) != "COMPLETED":
