@@ -28,6 +28,9 @@ HUMAN = re.compile(r"(?:저는|제가)[^.!?]{0,20}\s사람(?:이라서?(?![고�
                    r"|(?<![가-힣])(?:제\s|(?:나랑|저랑|저희|우리)\s?)(?:동생|언니|오빠|누나|형|엄마|아빠|어머니|아버지|남편|아내|친구|집)(?=[이가은는도랑하한과와을를의에네,.\s]|$)")
 MEASURE = ("원", "ml", "g", "cm", "%")
 TITLES = ("손", "사장", "선생", "판매자", "부모", "어머", "아버", "형", "누", "언니", "스", "해", "달", "별", "왕", "주인", "고객", "이웃")
+DAY_IS = re.compile(r"(?:의|를|가|도|에도)?\s?(?:일과|시작|보내|마무리|마감|끝|정리|닫|여는|열|중|몇 번)")  # '하루를 시작할 때', '하루 끝에'
+LASTS = re.compile(r"버티|버텨|돌아가|유지|지속|쓸 수|쓰실 수|써요|씁니다|쓴다|써도|가능|충분|거뜬|넉넉|끄떡|가요|갑니다|간다")  # 얼마나 가는지 말한다
+ORDER = re.compile(r"(?:첫|처음|다음|마지막|(?:첫|두|세|네|다섯)\s?번째)(?:으로)?\s?(?:(?:소개|보여|만나)\S*\s)?(?:상품|제품|아이템)")  # 차례는 방송 중에 바뀔 수 있다
 COUNTS = ("개", "명", "가지", "회", "번째", "분", "잔", "컵", "초", "통", "병", "세트", "상자", "박스", "장", "묶음")
 
 
@@ -106,6 +109,13 @@ def sentences(text):
     return [s for s in re.split(r"(?<=[.!?~])\s+", text.strip()) if s]
 
 
+def a_day(before, after, heard):
+    """'하루'가 얼마나 가는지가 아니라 오늘이나 손님의 하루를 말하는가: '오늘 하루', '바쁜 하루', '하루를 시작할 때', 손님이 말한 하루"""
+    last = before[-2:-1] if before.endswith(" ") else ""
+    fine = before.rstrip().endswith("오늘") or "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 == 4 or DAY_IS.match(after) or "하루" in heard
+    return bool(fine) and not LASTS.search(after[:16])
+
+
 def problems(text, facts, card, names=(), heard=""):
     """말하면 안 되는 까닭의 목록. facts: 근거로 삼을 수 있는 글, names: 불러도 되는 닉네임, heard: 손님의 말."""
     out, source = [], "\n".join(facts)
@@ -120,8 +130,10 @@ def problems(text, facts, card, names=(), heard=""):
             continue  # 손님이 '하루에 세 잔 마셔요'라고 한 것을 받아 말한다
         if any(equal(n, k) for k in read(heard)) and re.match(r"[은는이가]?\s?(?:안 돼|안 됩|아니|아닙|못 )", bare[n.end:]):
             continue  # '5분은 안 돼요, 2분까지예요'처럼 손님의 수를 바로잡는다
-        if n.same != n.same and n.unit not in MEASURE or said == "하루":
-            continue  # '이 컵', '오늘 하루'
+        if n.same != n.same and n.unit not in MEASURE:
+            continue  # '이 컵'
+        if said == "하루" and a_day(bare[:n.start], bare[n.end:], heard):
+            continue  # '하루는 버텨요'는 사실이므로 확인한다
         unit = measure(bare, n)
         if not any(equal(n, k) or unit and unit == u and n.value == k.value for k, u in known):
             out.append(f"상품 정보에 없는 수: {said}")

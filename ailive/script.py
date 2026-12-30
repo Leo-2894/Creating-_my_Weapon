@@ -65,6 +65,7 @@ SYSTEM = """너는 라이브 방송의 대본을 쓰는 작가다. 진행자 카
 - 수는 상품 정보의 수를 그대로 쓴다. 남은 수량은 쓰지 않는다.
 - 손님은 '여러분'이라고 부른다. 닉네임을 지어내지 않는다.
 - 진행자는 AI다. 써 봤다, 먹어 봤다고 하지 않는다. 인기가 많다, 곧 마감이다, 서두르라고 하지 않는다.
+- "첫 상품", "다음 상품", "마지막 상품"처럼 차례를 가리키는 말은 bridge에서만 쓴다. 소개하는 순서는 방송 중에 바뀐다.
 - 정보에 없는 것을 먼저 꺼내지 않는다. "정보에 없다"는 말은 쓰지 않는다. 정보가 적으면 있는 것을 여러 각도로 말하거나 쓰는 장면을 상상하게 한다.
 - 짧은 말과 긴 말을 섞고, 같은 첫마디나 끝말을 이어 쓰지 않는다.
 - 한 줄은 소리 내어 읽을 말이고 두 문장 이내, 80자 이내다. 이모지와 괄호를 쓰지 않는다.
@@ -80,7 +81,7 @@ def ask_text(card, product, after, each):
 말투 예: {json.dumps([e[2] for e in card["examples"][::4] if "○" not in e[2]], ensure_ascii=False)}
 이 상품을 소개할 시간: {each / 60:.0f}분
 상품: {json.dumps(good, ensure_ascii=False)}
-{f"다음에 소개할 상품: {json.dumps(after['name'], ensure_ascii=False)}" if after else "마지막으로 소개하는 상품이다."}
+{f"다음에 소개할 상품: {json.dumps(after['name'], ensure_ascii=False)}" if after else ""}
 
 할 일
 1. fields: {json.dumps(FIELDS, ensure_ascii=False)}를 정보에서 찾아 그대로 옮긴다. 정보에 없으면 빈 글로 둔다. 짐작하지 않는다.
@@ -164,7 +165,7 @@ def clean(card, products, topics):
         base = list(facts(p).values())
         lines = [str(x).strip() for x in t.get("lines") or [] if isinstance(x, str) and x.strip()]
         part = t.get("part") if t.get("part") in PARTS else ""
-        lines, told[p["id"]] = tidy([x for x in lines if not check.problems(x, base, card)], part, told.get(p["id"], False))
+        lines, told[p["id"]] = tidy([x for x in lines if not check.problems(x, base, card) and (part == "bridge" or not check.ORDER.search(x))], part, told.get(p["id"], False))
         after = products[ids.index(p["id"]) + 1:][:1]
         if lines and (part != "bridge" or after and any(after[0]["name"] in x for x in lines)):
             out.append({"product": p["id"], "title": "가격" if part == "price" else str(t.get("title") or lines[0][:14])[:40], "must": bool(t.get("must")), "part": part, "lines": lines[:5], **({"to": after[0]["id"]} if part == "bridge" else {})})
@@ -224,6 +225,8 @@ def errors(script, card, products):
             out.append(f"'{t['title']}'에 할 말이 없습니다.")
         for x in t["lines"]:
             out += [f"'{t['title']}': {why}" for why in check.problems(x, list(facts(p).values()), card)]
+            if t.get("part") != "bridge" and (m := check.ORDER.search(x)):
+                out.append(f"'{t['title']}': 소개하는 순서가 방송 중에 바뀔 수 있어 차례를 말하지 않습니다: {m[0]}")
     for p in products:
         if not any(t["product"] == p["id"] and t.get("part") != "bridge" for t in script["topics"]):
             out.append(f"'{p['name']}': 할 이야기가 하나는 있어야 합니다.")

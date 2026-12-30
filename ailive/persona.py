@@ -1,10 +1,11 @@
 """진행자 카드와 방송 상황을 모델에 넘길 글로 만든다. 채팅은 언제나 손님의 말로만 넘긴다."""
 import json
 import random
+import re
 from pathlib import Path
 
 from .motion import WHEN
-from .script import PARTS
+from .script import PARTS, POOLS
 from .speech import FACES
 
 CARDS = Path(__file__).parent / "cards"
@@ -24,6 +25,8 @@ class Lines:
     def __init__(self, card, seed=None, approved=None):
         """approved: 대본과 함께 승인한 문장(종류 → 목록). 카드의 같은 종류를 대신한다."""
         self.card, self.rng, self.left, self.lines = card, random.Random(seed), {}, {**card["lines"], **(approved or {})}
+        self.order = {k: self.rng.sample(list(v), len(v)) for k, v in self.lines.items()}  # 말한 지 오래된 것부터
+        self.done, self.given = set(), {}  # 한 번이라도 말한 (종류, 문장), (종류, 문장) → 마지막으로 건넨 차례
 
     def _next(self, key, items):
         if not self.left.get(key):
@@ -34,8 +37,35 @@ class Lines:
         self.left[key, "마지막"] = got = self.left[key].pop()
         return got
 
-    def line(self, key, **values):
-        return self._next(key, self.lines[key]).format(**values)
+    def _may(self, key):
+        """지금 말해도 되는 문장. 여덟 개씩 있는 종류는 다 말하기 전에 같은 것을 되풀이하지 않는다."""
+        items = self.order[key]
+        return [x for x in items if (key, x) not in self.done] or items[:1] if key in POOLS else items
+
+    def line(self, key, but=r"(?!)", **values):
+        """정해 둔 문장 하나. 건넨 것만으로는 쓴 것이 아니다. 말하면 said로 알린다. but: 들어 있으면 안 되는 말. 맞는 것이 없으면 빈 글"""
+        may = [x for x in self._may(key) if not re.search(but, x)]
+        got = min(may, key=lambda x: self.given.get((key, x), 0), default="")  # 만들어 두고 아직 말하지 않은 것과 겹치지 않게
+        self.given[key, got] = max(self.given.values(), default=0) + 1
+        return got.format(**values)
+
+    def _in(self, text):
+        """이 말에 들어 있는 정해 둔 문장: [(종류, 문장)]"""
+        for key, items in self.order.items():
+            found = [x for x in items if re.search(".+?".join(map(re.escape, re.split(r"\{\w+\}", x))), text)]
+            if found:
+                yield key, max(found, key=len)
+
+    def said(self, text):
+        """실제로 말했다."""
+        for key, x in self._in(text):
+            self.done.add((key, x))
+            self.order[key].remove(x)
+            self.order[key].append(x)
+
+    def stale(self, text):
+        """만들어 두고 기다리는 사이에 같은 문장을 말해서 지금은 되풀이인가."""
+        return any(x not in self._may(key) for key, x in self._in(text))
 
     def examples(self, whens, n):
         """whens에 맞는 예문 n개. 번갈아 고른다."""
@@ -127,9 +157,10 @@ VERIFY = """너는 라이브 방송의 말을 확인하는 사람이다. '말'�
 - '방송 상황'은 코드가 센 것이라 사실이다. 거기에 없는 사람 수, 팔린 수, 인기, 마감 임박을 말했으면 ok는 false다.
 - 정보에 없는 것을 모른다고 한 말, 인사, 농담, 감상, 손님에게 하는 질문, 쓰는 모습을 상상하는 말은 괜찮다.
 - 가격이나 규칙을 손님 말대로 바꿨으면 false다.
+- '앞에서 한 말'은 네가 확인하는 진행자가 이 방송에서 실제로 한 말이다. "이미 말씀드렸다", "아까 보여 드렸다"처럼 앞에서 했다고 하는데 거기에 없으면 false다. 상품에 대한 사실의 근거로는 쓰지 않는다.
 - 한국어에 없는 낱말이나 틀린 글자(예: 눈썰미를 눈미라고 씀)가 있으면 false다.
 JSON만 낸다: {"ok": true, "why": ""}"""
 
 
-def verify(facts, asked, text, board=None):
-    return json.dumps({"상품 정보": list(facts), "방송 상황": board or {}, "손님의 말": asked, "말": text}, ensure_ascii=False)
+def verify(facts, asked, text, board=None, said=()):
+    return json.dumps({"상품 정보": list(facts), "방송 상황": board or {}, "앞에서 한 말": list(said), "손님의 말": asked, "말": text}, ensure_ascii=False)

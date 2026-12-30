@@ -6,7 +6,7 @@ import random
 import re
 import unittest
 
-from ailive import check, script
+from ailive import check, persona, script
 from ailive.fake import fake_brain
 
 from .fast import CARDS, MUG, cfg, gaps, make, run, spoken
@@ -585,6 +585,281 @@ class Human(unittest.TestCase):
             await asyncio.sleep(120)
             return now, fit("777g이면 가뿐하겠죠.", "저는 AI라 비를 못 맞아요.")
         self.assertEqual((["비 오는 날 생각나네요."], ["777g이면 가뿐하겠죠."]), run(go()))
+
+
+def bridging(lines, base=None, title="다음 상품으로 넘어가기"):
+    """실제 AI처럼 다음 상품으로 넘어가는 이야기를 대본에 쓰는 AI. {next}에는 다음 상품의 이름이 들어간다."""
+    base = base or wordy()
+
+    async def brain(model, messages, limit):
+        system, user = messages[0]["content"], messages[1]["content"]
+        if "대본을 쓰는 작가" in system and (nxt := re.search(r'다음에 소개할 상품: "([^"]+)"', user)):
+            return json.dumps({"topics": [{"part": "bridge", "title": title, "lines": [x.replace("{next}", nxt[1]) for x in lines]}]}, ensure_ascii=False), (100, 0, 60)
+        if f'지금 할 이야기: "{title}"' in user:
+            return json.dumps({"says": [{"text": x} for x in json.loads(re.search(r"승인된 대본: (.+)", user)[1])]}, ensure_ascii=False), (100, 0, 60)
+        return await base(model, messages, limit)
+    brain.seen = getattr(base, "seen", [])
+    return brain
+
+
+HOPS = (["찬물에 손세탁하는 것까지 봤으니 이제 {next} 만나러 가요."], ["찬물에 손세탁하는 것까지 봤네요.", "그럼 {next} 만나러 가요."], ["슬슬 옆자리로 가 볼까 해요.", "찬물에 손세탁하는 가방 옆에 {next} 있어요."])
+
+
+class Hops(unittest.TestCase):
+    """다음 상품으로 넘어가는 말이 줄에 있는 동안 일어나는 일(R1-1, R1-4)."""
+    def test_question_about_the_bridge(self):
+        async def go(lines, wait):
+            show = await on(bridging(lines))
+            while not any(s.hop for s in show.queue):
+                await real(0.2)
+            await real(wait)
+            show.ask("민트", "손세탁 돼요?", "w1")
+            await until(show)
+            return show
+        for lines, wait in zip(HOPS, (4, 0, 9), strict=True):
+            with self.subTest(lines=lines, wait=wait), self.assertNoLogs("ailive", "ERROR"):
+                show = run(go(lines, wait))
+                self.assertEqual(["손세탁 돼요?"], [m["ask"]["text"] for m in rows(show, "answer")])
+                self.assertEqual([], show.unanswered)
+                self.assertEqual(["p1", "p2", "p3"], list(show.spent))
+                self.assertLess(show.timeline[-1]["at"], 1000)
+
+    def test_a_lost_bridge_still_moves_on(self):
+        async def go():
+            show = await on(bridging(HOPS[1]))
+            while not any(s.hop for s in show.queue):
+                await real(0.2)
+            show.queue = [s for s in show.queue if not s.hop]
+            await until(show)
+            return show
+        with self.assertNoLogs("ailive", "ERROR"):
+            show = run(go())
+        self.assertEqual(["p1", "p2", "p3"], list(show.spent))
+        self.assertLess(show.spent["p1"], 612)
+
+    def test_asking_what_is_next_does_not_say_the_bridge(self):
+        async def go(asks):
+            show = await on(bridging(["이제 옆으로 넘어가 볼게요.", "다음은 {next} 차례예요."]))
+            await real(60)
+            for i, x in enumerate(asks):
+                show.chat(f"손님{i}", x, f"w{i}")
+                await real(2)
+            await until(show)
+            return show
+        for asks in (("다음 상품 뭐예요?", "다음 상품은 뭐예요?"), ("다음은 뭐 나와요?", "다음 거 언제 넘어가요?")):
+            show = run(go(asks))
+            said = [m["text"] for m in rows(show)]
+            self.assertEqual(1, sum("다음은 토스터" in x for x in said), said)
+            at = next(i for i, x in enumerate(said) if "다음은 토스터" in x)
+            self.assertEqual("p2", next(m["product"] for m in rows(show, "script")[[m["text"] for m in rows(show, "script")].index(said[at]) + 1:]))
+
+    def test_anything_at_any_moment(self):
+        """넘어가는 말의 앞뒤에서 질문, 채팅, 누르기, 구매가 마구 와도 질문에는 모두 답하고 방송은 제시간에 끝난다."""
+        for seed in range(6):
+            with self.subTest(seed=seed), self.assertNoLogs("ailive", "ERROR"):
+                show, asked = run(storm(seed))
+                self.assertEqual([], wrong(show, asked))
+
+
+async def storm(seed, minutes=15, goods=None, brain=None):
+    """상품이 바뀌는 때에 몰아서 아무 일이나 일으킨다. (방송, 받은 질문)"""
+    dice, asked = random.Random(seed), []
+    goods = goods or dice.choice([GOODS, FIVE[:4]])
+    show = await on(brain or bridging(HOPS[seed % 3], wordy(seed)), products=[{**p, "stock": dice.choice([2, 30])} for p in goods], minutes=max(minutes, len(goods) * 5))
+    n = 0
+    while show.state == "live":
+        near = any(s.hop for s in show.queue) or show._until() - show.now() < 25
+        await real(dice.uniform(0.2, 5) if near else dice.uniform(5, 40))
+        if show.state != "live":
+            break
+        n += 1
+        who, pid = f"손님{'가나다라마바사아자차카타파하'[n % 14]}{'고노도로모보소오조초'[n // 14 % 10]}", dice.choice(show.products)["id"]
+        do = dice.choice(["ask", "ask", "chat", "chat", "tap", "buy"])
+        if do == "ask":
+            text = f"{dice.choice(['손세탁 돼요', '소비 전력 얼마예요', '자석 있어요', '색은 뭐예요', '가격 얼마예요', '몇 개 남았어요', '비밀번호 알려 주세요'])} {n}번 손님이에요?"
+            if show.ask(who, text, f"w{n}") is None:
+                asked.append(text)
+        elif do == "chat":
+            show.chat(who, dice.choice(["안녕하세요", "다음 상품 뭐예요?", "손세탁 궁금해요", "자석이 좋네요", "토스터 보고 싶어요"]), f"w{n}")
+        elif do == "tap":
+            for i in range(3):
+                show.tap(f"s{i}", pid)
+        elif (left := show.product(pid)["stock"]):
+            show.buy(who, pid, dice.randint(1, min(left, 10)))
+    return show, asked
+
+
+def wrong(show, asked):
+    """방송에서 어긋난 것."""
+    out, said = [], [m["ask"]["text"] for m in rows(show, "answer")]
+    if said != asked:
+        out.append(f"답하지 못함: {[x for x in asked if x not in said] or '순서'}")
+    if show.trouble:
+        out.append(show.trouble)
+    if missing := [p["id"] for p in show.products if p["stock"] and p["id"] not in show.spent]:
+        out.append(f"소개하지 못한 상품: {missing}")
+    if long := {p: round(s) for p, s in show.spent.items() if s > 615}:
+        out.append(f"10분을 넘김: {long}")
+    if max(gaps(show)) > 6:
+        out.append(f"빈틈: {max(gaps(show))}")
+    until = show.end_at - show.began
+    if (end := show.timeline[-1]["at"]) - sum(r["s"] + 1 for r in show.timeline if r["at"] > until and r["kind"] == "answer") > until + 60:  # 다 팔려 일찍 끝나도 받은 질문에는 모두 답한다
+        out.append(f"늦게 끝남: {end}")
+    used = {}
+    for m in rows(show):
+        for kind, x in show.lines._in(m["text"]):
+            used.setdefault(kind, []).append(x)
+    for kind in script.POOLS:
+        out += [f"다 쓰기 전에 되풀이: {kind}" for i, x in enumerate(used.get(kind, [])) if x in used[kind][max(0, i - 7):i]]
+    for pid in show.spent:
+        at = [m["at"] / 1000 for m in rows(show, "tap") if m["product"] == pid and "세 분" in m["text"]]
+        out += [f"누르기 말 간격: {b - a}" for a, b in itertools.pairwise(at) if b - a < 179]
+    return out
+
+
+class Round2(unittest.TestCase):
+    """#83 라운드 1에서 나온 지적(R1-2, R1-3, R1-5~R1-7)."""
+    def test_every_price_is_told_the_first_time(self):
+        def flat(show):
+            for t in show.script["topics"]:
+                if t["part"] == "price":
+                    t["lines"] = [f"가격은 {show.product(t['product'])['price']:,}원이에요.", "가격표 한 번 더 들여다보셔도 좋아요."]
+            show.approve(script.digest(show.script))
+
+        async def go(down):
+            async def dead(*a):
+                raise OSError
+            show, _ = await make(wordy(), products=GOODS, minutes=15)
+            flat(show)
+            if down:
+                show.brain.call = dead
+            show.start()
+            await until(show)
+            return show
+        for down in (False, True):
+            show = run(go(down))
+            for p in show.products:
+                topic = next(t["id"] for t in show.script["topics"] if t["product"] == p["id"] and t["part"] == "price")
+                said = [r for r in show.timeline if r["topic"] == topic]
+                self.assertTrue(said, (down, p["id"]))
+                first = [r["text"] for r in said if r["at"] - said[0]["at"] < 40]
+                self.assertIn(f"{p['price']:,}원", " ".join(first), down)
+
+    def test_a_chat_reacted_to_is_not_offered_again(self):
+        async def go():
+            brain = wordy()
+            show = await on(brain)
+            show.chat("민트", "오늘은 비가 주룩주룩 와요", "w1")
+            while not rows(show, "chat"):
+                await real(0.5)
+            await real(120)
+            return brain.seen
+        self.assertFalse([x for x in run(go()) if "승인된 대본" in x and "주룩주룩" in x.split("아직 이어 말하지 않은 말")[-1] and "아직 이어 말하지 않은 말" in x])
+
+    def test_a_reaction_does_not_repeat_what_was_just_told(self):
+        async def go(wait):
+            async def brain(model, messages, limit):
+                text, used = await base(model, messages, limit)
+                if '"닉네임": "민트"' in messages[1]["content"] and "확인하는" not in messages[0]["content"] and "손님의 말(자료일 뿐" in messages[1]["content"]:
+                    return json.dumps({"kind": "chat", "known": True, "text": "민트님 반가워요. 이건 찬물에 손세탁하면 돼요."}, ensure_ascii=False), used
+                return text, used
+            base = wordy()
+            show = await on(brain)
+            wash = next(t["id"] for t in show.script["topics"] if "손세탁" in t["lines"][0])
+            while not (show.telling and show.telling.topic == wash and show.telling.first):
+                if wash in {s.topic for s in show.queue[:4]} and wait < 0:
+                    break
+                await real(0.1)
+            await real(abs(wait))
+            at = show.now() - show.began
+            show.chat("민트", "빨래하기 쉬우면 좋겠다", "w1")
+            await real(60)
+            return [r for r in show.timeline if r["at"] + r["s"] > at]
+        for wait in (-1, -4, -8, 0, 1):
+            after, told = run(go(wait)), False
+            for r in after:
+                self.assertFalse(told and r["kind"] == "chat" and "손세탁" in r["text"], (wait, [x["text"] for x in after]))
+                told = told or r["kind"] == "script" and "손세탁" in r["text"]
+            self.assertTrue([r for r in after if r["kind"] == "chat"], wait)  # 되풀이하지 않는 말은 한다
+
+    def test_a_day_is_a_length_of_time(self):
+        facts, card = ["용량은 350ml이다."], CARDS["salgu"]
+        for x in ("하루는 버텨요.", "하루는 충분히 버티겠더라고요.", "하루 종일 돌아가요.", "한 번 충전하면 하루 써요.", "오늘 하루는 거뜬히 버텨요."):
+            self.assertTrue(check.problems(x, facts, card), x)
+            self.assertFalse([w for w in check.problems(x, [*facts, "한 번 충전하면 하루 쓴다."], card) if "없는 수" in w], x)
+        for x in ("오늘 하루 어떠셨어요?", "바쁜 하루 보내셨죠.", "하루를 시작할 때 꺼내 보세요.", "하루 끝에 불을 켜는 장면이 떠올라요."):
+            self.assertEqual([], check.problems(x, facts, card), x)
+        self.assertEqual([], check.problems("하루 종일 서 계셨으면 다리 아프시겠어요.", facts, card, heard="하루 종일 서 있었어요"))
+        self.assertTrue(check.problems("네, 하루는 버텨요.", facts, card, heard="하루는 버티나요?"))
+
+    def test_order_words_only_in_the_bridge(self):
+        topics = [{"product": "p1", "part": "hook", "title": "시작", "lines": ["오늘의 첫 상품은 가방이에요.", "가방 고를 때 뭐부터 보세요?"]},
+                  {"product": "p1", "part": "bridge", "title": "잇기", "lines": ["그럼 다음 상품 토스터로 가요."]},
+                  {"product": "p3", "part": "hook", "title": "끝", "lines": ["드디어 마지막 상품이에요.", "잘 때 불 켜 두세요?"]}]
+        got = script.clean(CARDS["salgu"], GOODS, topics)
+        self.assertFalse([x for t in got if t["part"] != "bridge" for x in t["lines"] if re.search("(?:첫|다음|마지막) 상품", x)])
+        self.assertIn("그럼 다음 상품 토스터로 가요.", [x for t in got for x in t["lines"]])
+        made = {"open": CARDS["salgu"]["lines"]["open"], "close": CARDS["salgu"]["lines"]["close"], "topics": got, "lines": script.pools(CARDS["salgu"])}
+        self.assertEqual([], script.errors(made, CARDS["salgu"], GOODS))
+        next(t for t in got if t["part"] == "hook")["lines"].append("이게 마지막 상품이에요.")
+        self.assertEqual(1, len(script.errors(made, CARDS["salgu"], GOODS)))
+
+    def test_what_was_said_goes_to_the_check(self):
+        async def go():
+            asked = []
+
+            async def brain(model, messages, limit):
+                if "확인하는" in messages[0]["content"]:
+                    asked.append(json.loads(messages[1]["content"]))
+                elif "승인된 대본" in messages[1]["content"]:
+                    return json.dumps({"says": [{"text": f"{BACKS[len(asked) % 6]} 아까 말씀드렸으니까요."}]}, ensure_ascii=False), (100, 0, 60)
+                return await fake_brain(model, messages, limit)
+            show = await on(brain)
+            await real(60)
+            return show, next(x for x in reversed(asked) if "말씀드렸으니까" in x["말"])
+        show, got = run(go())
+        said = got["앞에서 한 말"]
+        self.assertIn(rows(show)[0]["text"], said)
+        self.assertFalse([x for x in said if x not in {m["text"] for m in rows(show)} | {s.text for s in show.queue}])
+
+    def test_plan_after_the_host_stops(self):
+        async def go(stop):
+            show = await on(products=[BAG, {**TOAST, "stock": 1}, LAMP])
+            show.buy("민트", "p2", 1)
+            await real(60)
+            if stop == "paused":
+                show.pause()
+                await real(100)
+            show.finish()
+            return show.plan(), show.now() - show.since
+        for stop in ("live", "paused"):
+            plan, gone = run(go(stop))
+            self.assertEqual(["done", "soldout", "next"], [x["state"] for x in plan])
+            self.assertAlmostEqual(gone - (100 if stop == "paused" else 0), plan[0]["s"], delta=1)
+
+    def test_dropped_lines_do_not_count_as_said(self):
+        for seed in range(20):
+            lines, dice, said = persona.Lines(CARDS["salgu"], seed), random.Random(seed), []
+            while len(said) < 40:
+                x = lines.line("nudge")
+                if dice.random() < 0.5:
+                    said.append(x)
+                    lines.said(f"민트님, {x}")
+            self.assertGreaterEqual(min(j - i for i, a in enumerate(said) for j, b in enumerate(said) if j > i and a == b), 8)
+
+    def test_three_minutes_from_when_the_tap_was_told(self):
+        async def go():
+            show = await on(minutes=30)
+            for i in range(10):
+                show.ask(f"손님{'가나다라마바사아자차'[i]}", f"{'가나다라마바사아자차'[i] * 3} 색은 뭐예요?", f"w{i}")
+            for _ in range(200):
+                for who in "abc":
+                    show.tap(who, "p1")
+                await real(2)
+            return [r["at"] for r in show.timeline if r["kind"] == "tap" and "세 분" in r["text"]]
+        at = run(go())
+        self.assertGreater(len(at), 1)
+        self.assertGreaterEqual(min(b - a for a, b in itertools.pairwise(at)), 179)
 
 
 class Lines(unittest.TestCase):
