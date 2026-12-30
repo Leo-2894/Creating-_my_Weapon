@@ -5,9 +5,12 @@ import json
 import random
 import re
 import unittest
+from pathlib import Path
 
 from ailive import check, persona, script
 from ailive.fake import fake_brain
+from ailive.show import Job
+from ailive.speech import Say
 
 from .fast import CARDS, MUG, cfg, gaps, make, run, spoken
 from .talk import count
@@ -1003,6 +1006,73 @@ class Round3(unittest.TestCase):
         self.assertFalse(check.again("가격은 28,000원이에요.", "가격은 39,000원이에요."))
         self.assertTrue(check.again("가격은 39,000원이에요!", "가격은 39,000원이에요."))
         self.assertTrue(check.again("찬물에 손세탁하면 돼요.", "찬물에 손세탁해도 돼요."))
+
+
+SAME = json.loads((Path(__file__).parent / "same.json").read_text("utf-8"))
+
+
+class Round4(unittest.TestCase):
+    """#83 라운드 3에서 나온 지적(R3-1~R3-4). 되풀이를 거르는 것과 답을 살리는 것을 함께 본다."""
+    async def reply(self, says, facts, chats, value="420g", buy=0):
+        """소개가 value를 말하기 바로 전에 첫 채팅이 온다. chats: (앞 채팅에서 지난 초, 채팅). 채팅 뒤에 한 (종류, 말)을 돌려준다."""
+        info = SIZED[0]["info"] + "\n안쪽에 지퍼 주머니가 하나 있다.\n찬물에 손세탁하고 그늘에 말린다."
+        show, _ = await make(parted(says=(says, facts)), products=[{**SIZED[0], "info": info}, *SIZED[1:]], minutes=15)
+        show.start()
+        while show.state == "live" and not (show.queue and value in show.queue[0].text):
+            await real(0.05)
+        at = show.stamp()
+        for i, (wait, text) in enumerate(chats):
+            await real(wait)
+            show.chat("민트하늘보리"[i * 2:i * 2 + 2], text, f"w{i}")
+        if buy:
+            show.buy("구름", "p1", buy)
+        await real(45)
+        got = [(m["kind"], m["text"]) for m in rows(show) if m["at"] > at]
+        self.assertTrue([x for k, x in got if k == "script" and value in x])
+        return got
+
+    def test_the_same_fact_in_other_words(self):
+        async def go():
+            show = await on(products=[{**MUG, "id": "p1", "name": "두 칸 캔버스 가방", "price": SAME["price"], "info": SAME["info"]}, *GOODS[1:]])
+            show.began, now = show.now() - 100, show.now()
+
+            def repeats(told, x):
+                show.timeline[:] = [{"at": 90, "s": 3, "kind": "script", "topic": None, "product": "p1", "text": told}]
+                return show._repeats(x, Job("chat", now - 50, Say("chat", x, None, None, "p1"), data={"chats": [("민트", "안녕하세요")], "times": [now - 50]}))
+            same = [(a, b) for p in SAME["pairs"] for a in p["intro"] for b in p["react"]]
+            new = [(a, b) for p in SAME["pairs"] for a in p["intro"] for q in SAME["pairs"] for b in (p["new"] if q is p else q["react"])]
+            return [x for x in same if not repeats(*x)], [x for x in new if repeats(*x)], len(same)
+        missed, wrong, n = run(go())
+        self.assertLessEqual(len(missed), n * 0.03, missed)
+        self.assertEqual([], wrong)
+
+    def test_small_talk_does_not_bring_it_back(self):
+        """상관없는 채팅이 묶음에 더해져도 물은 뒤 소개가 한 말을 또 하지 않는다."""
+        for ask, says, fact, value in (("무거워요?", "무게는 420g이에요.", "p1-5", "420g"), ("크기가 어떻게 돼요?", "가로 38cm, 세로 34cm예요.", "p1-4", "38cm"), ("얼마예요?", "가격은 3만 9천 원이에요.", "p1-2", "39,000원")):
+            for wait, more in ((6, "안녕하세요"), (8, "커피 마시면서 보는 중이에요"), (8, "겉감은 뭐예요?")):
+                with self.subTest(ask=ask, more=more):
+                    self.assertEqual([], [x for k, x in run(self.reply(says, [fact], [(0, ask), (wait, more)], value)) if k == "chat"])
+
+    def test_asked_again_after_it_was_told(self):
+        for again in ("무게가 몇이라고요?", "420g 맞아요?", "몇 그램이에요?"):
+            got = run(self.reply("무게는 420g이에요.", ["p1-5"], [(0, "무게 알려 주세요"), (8, again)]))
+            self.assertIn(("chat", "무게는 420g이에요."), got, again)
+
+    def test_the_other_answer_is_kept(self):
+        """되풀이하는 문장만 빼고, 다른 손님에게 한 말과 정보에 없다는 답은 한다. 머리말만 하지는 않는다."""
+        for says, left in (("하늘님, 방수는 정보에 없어서 모르겠어요. 무게는 420g이에요.", "하늘님, 방수는 정보에 없어서 모르겠어요."), ("민트님, 420g이에요! 하늘님은 커피랑 함께 계시는군요.", "하늘님은 커피랑 함께 계시는군요."),
+                           ("무게는 420g이에요. 방수가 되는지는 저도 몰라요.", "방수가 되는지는 저도 몰라요."),
+                           ("무게는 420g이에요. 방수 질문은 저도 모르겠어요.", "방수 질문은 저도 모르겠어요."), ("무게는 420g이고요. 안쪽에 지퍼 주머니가 하나 있어요.", "안쪽에 지퍼 주머니가 하나 있어요."),
+                           ("민트님, 궁금하셨죠? 무게는 420g이에요.", None), ("민트님, 하늘님! 420g이라 가뿐해요.", None), ("좋은 질문이에요. 무게는 420g이에요.", None), ("네! 무게는 420g이에요.", None)):
+            with self.subTest(says=says):
+                got = run(self.reply(says, ["p1-5"], [(0, "무거워요?"), (1, "방수 돼요?")]))
+                self.assertEqual([left] if left else [], [x for k, x in got if k == "chat"][:1])
+
+    def test_a_count_in_thanks_is_not_the_answer(self):
+        for says in ("안쪽에 지퍼 주머니가 하나 있어요!", "네, 지퍼 주머니 하나 있어요.", "네, 하나 있어요!"):
+            got = run(self.reply(says, ["p1-7"], [(0, "안에 주머니 있어요?")], buy=1))
+            self.assertIn("thanks", [k for k, _ in got])
+            self.assertIn(("chat", says), got)
 
 
 class Lines(unittest.TestCase):

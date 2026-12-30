@@ -78,7 +78,15 @@ def measure(source, n):
 
 def amounts(text):
     """글에 나온 수와 단위. '34cm예요'와 '34cm니까'는 같다."""
-    return {(n.value, measure(text, n) or n.unit) for n in read(text)}
+    return {(n.value, name) if (name := measure(text, n)) else (n.same, n.unit) for n in read(text)} | {(ROOMS[n], "칸") for n in re.findall(r"([한두세네])\s?칸", text)}
+
+
+ROOMS = dict(zip("한두세네", (1, 2, 3, 4), strict=True))  # 엔진이 '두 칸'을 읽지 않는다
+
+
+def common(amount):
+    """'하나', '두 가지'처럼 어디에나 나와서 이것만으로는 무슨 이야기인지 모르는 수인가. 8시간(480분)은 아니다."""
+    return amount[1] in (*COUNTS, "칸") and not (amount[1] == "분" and amount[0] == amount[0] and amount[0] >= 60)
 
 
 def nick(raw):
