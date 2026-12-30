@@ -53,6 +53,9 @@ async def go(a, out):
     products = [{"photos": [], "model": None, "blanks": [], **p} for p in copy.deepcopy(PLAN["products"])]
     show.setup = {**show.setup, "card": persona.cards()[PLAN["card"]], "minutes": PLAN["minutes"], "character": {"image": None, "mouth": None}, "products": products}
     show.script, blanks, by_ai = await script.write(show.brain, show.card, products, PLAN["minutes"])
+    (out / "script.json").write_text(json.dumps(show.script, ensure_ascii=False, indent=1), "utf-8")
+    if not by_ai:
+        sys.exit("AI가 대본을 다 쓰지 못해 방송 전에 멈춤.")
     for p in products:
         p["blanks"] = blanks[p["id"]]
     show.approve(script.digest(show.script))
