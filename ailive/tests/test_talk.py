@@ -462,6 +462,116 @@ class Repeats(unittest.TestCase):
         self.assertFalse(check.CROWD.search("다들 궁금한 거 있으면 물어보세요."))
 
 
+class Human(unittest.TestCase):
+    """대본을 읽는 것처럼 들리지 않게."""
+    def test_a_chat_is_talked_about_before_going_back(self):
+        """채팅에 반응한 뒤 그 말에서 이어지는 말을 하고 소개로 돌아간다. 질문의 답에는 붙이지 않는다."""
+        brain = wordy()
+
+        async def chatty(model, messages, limit):
+            text, used = await brain(model, messages, limit)
+            if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                return json.dumps({"kind": "chat", "known": True, "text": "오, 비 오는 날 커피라니 부러워요.", "more": "창밖 보면서 홀짝이면 시간 가는 줄 모르겠어요. 비 올 때 듣는 노래 있어요?"}, ensure_ascii=False), used
+            return text, used
+
+        async def go():
+            show = await on(chatty)
+            show.chat("별", "커피 마시는 중이에요", "w1")
+            await speaking(show, "chat")
+            await asyncio.sleep(25)
+            show.ask("솔", "비 오는데 뭐 해요?", "w2")
+            await speaking(show, "answer")
+            await asyncio.sleep(12)
+            return rows(show)
+        said = run(go())
+        at = next(i for i, m in enumerate(said) if m["kind"] == "chat")
+        self.assertEqual(["오, 비 오는 날 커피라니 부러워요.", "창밖 보면서 홀짝이면 시간 가는 줄 모르겠어요.", "비 올 때 듣는 노래 있어요?"], [m["text"] for m in said[at:at + 3]])
+        self.assertEqual("script", said[at + 3]["kind"])
+        self.assertEqual(3, sum(m["kind"] == "chat" for m in said))
+
+    def test_a_chat_in_the_middle_comes_back_to_the_story(self):
+        """이야기 도중의 채팅은 하던 문장만 마치고 반응한 뒤, 돌아가는 말로 이야기를 잇는다."""
+        brain = wordy()
+
+        async def go(at):
+            show = await on(brain)
+            for t in show.script["topics"]:
+                t["title"] = "생김새"
+            await asyncio.sleep(at)
+            show.chat("별", "안녕하세요", "w1")
+            sent = show.now()
+            await speaking(show, "chat")
+            took = show.now() - sent
+            await asyncio.sleep(15)
+            return took, [m["kind"] for m in rows(show)]
+        got = [run(go(at)) for at in range(0, 24, 3)]
+        self.assertLess(max(t for t, _ in got), 20)  # 10초 모으고 하던 문장까지
+        self.assertTrue(any("return" in kinds[kinds.index("chat"):] for _, kinds in got))
+
+    def test_a_few_must_stories(self):
+        """AI가 꼭 할 이야기를 많이 고르면 시간이 모자란다고 보고 답을 미룬다. 가격과 하나만 남긴다."""
+        p = GOODS[0]
+        made = [{"product": p["id"], "part": "facts", "must": True, "title": f"이야기 {i}", "lines": [f"{w} 이야기예요."]} for i, w in enumerate("가나다라")]
+        made.append({"product": p["id"], "part": "price", "must": True, "title": "사만오천원 얘기", "lines": [f"가격은 {p['price']:,}원이에요."]})
+        got = [t for t in script.clean(CARDS["salgu"], GOODS, made) if t["product"] == p["id"] and t["must"]]
+        self.assertEqual(["이야기 0", "가격"], [t["title"] for t in got])
+
+    def test_no_made_up_questions(self):
+        """아무도 묻지 않았는데 '물으셨죠'라고 하지 않는다. 있던 말은 이름을 대고 받을 수 있다."""
+        def says(first):
+            brain = wordy()
+
+            async def pretend(model, messages, limit):
+                text, used = await brain(model, messages, limit)
+                got = json.loads(text)
+                if "says" in got:
+                    got["says"] = [{"text": first}, *got["says"][1:]]
+                return json.dumps(got, ensure_ascii=False), used
+
+            async def go():
+                show = await on(pretend)
+                show._guest("별")["한 말"].append("뭐가 달라요")
+                await asyncio.sleep(100)
+                return first in [m["text"] for m in rows(show, "script")]
+            return run(go())
+        self.assertFalse(says("아, 채팅에 뭐가 다른지 물으셨죠."))
+        self.assertTrue(says("별님이 뭐가 다른지 물으셨죠."))
+
+    def test_no_made_up_family(self):
+        for x in ("나랑 동생이랑 눈치 싸움할 일이 없겠어요.", "우리 집에도 있어요."):
+            self.assertTrue(check.HUMAN.search(x), x)
+        for x in ("동생분이랑 나눠 드세요.", "가벼운 제형이에요.", "우리 집중해서 봐요.", "친구분께 선물해도 좋겠어요."):
+            self.assertFalse(check.HUMAN.search(x), x)
+
+    def test_bad_words_after_a_chat_are_dropped(self):
+        brain = wordy()
+
+        async def pushy(model, messages, limit):
+            text, used = await brain(model, messages, limit)
+            if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                return json.dumps({"kind": "chat", "known": True, "text": "반가워요, 잘 오셨어요.", "more": "오늘만 반값이에요. 다들 궁금해하시더라고요."}, ensure_ascii=False), used
+            return text, used
+
+        async def go():
+            show = await on(pushy)
+            show.chat("별", "안녕하세요", "w1")
+            await speaking(show, "chat")
+            await asyncio.sleep(10)
+            return [m["text"] for m in rows(show, "chat")]
+        self.assertEqual(["반가워요, 잘 오셨어요."], run(go()))
+
+    def test_numbers_and_the_ai_joke_are_not_worn_out(self):
+        async def go():
+            show = await on()
+            t = {"id": "x", "product": GOODS[0]["id"], "must": False}
+            show.timeline += [{"at": show.now() - show.began, "text": x} for x in ("무게는 777g이에요.", "저는 AI라 어깨가 없어요.")]
+            fit = lambda *x: show._fit(list(x), t, True, [])  # noqa: E731
+            now = fit("777g이면 가뿐하겠죠.", "저는 AI라 비를 못 맞아요.", "비 오는 날 생각나네요.")
+            await asyncio.sleep(120)
+            return now, fit("777g이면 가뿐하겠죠.", "저는 AI라 비를 못 맞아요.")
+        self.assertEqual((["비 오는 날 생각나네요."], ["777g이면 가뿐하겠죠."]), run(go()))
+
+
 class Lines(unittest.TestCase):
     def test_bad_ready_lines_are_replaced(self):
         card = CARDS["salgu"]

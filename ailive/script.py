@@ -88,6 +88,7 @@ def ask_text(card, product, after, each):
 {flow}
    이야기마다 다른 점을 다룬다. 정보가 적으면 facts를 줄이고, 있는 정보로 쓰는 장면과 묻고 답하기를 넓힌다. 같은 내용을 되풀이하거나 지어내서 개수를 채우지 않는다.
    part는 위의 영어 이름, title은 "손잡이 길이"처럼 "~ 얘기"를 붙여 부를 수 있는 짧은 이름, must는 꼭 해야 하는 이야기인가(가격은 꼭 넣고 must, 크기나 사이즈가 정보에 있으면 must), lines는 이어서 할 말 2~3줄이다.
+   lines는 설명서처럼 쓰지 않는다. 한 이야기에 상품 정보는 하나만 넣고, 나머지는 친한 사람에게 말하듯 그 정보에서 떠오른 생각이나 쓰는 장면으로 쓴다. "저는 AI라"로 시작하는 농담은 상품마다 한 번까지다.
    손님에게 묻는 말은 hook과 ask에서만 한 번씩 한다. 여는 인사와 닫는 인사는 따로 있으니 넣지 않는다.
 모양: {{"fields": {{"소재": ""}}, "topics": [{{"part": "hook", "title": "", "must": false, "lines": ["", ""]}}]}}"""
 
@@ -179,6 +180,9 @@ def clean(card, products, topics):
             out += plain_topics(p)[1:]
     order = list(PARTS)
     out.sort(key=lambda t: (ids.index(t["product"]), order.index(t["part"] or "facts")))
+    for p in products:  # AI가 많이 고르면 시간이 모자란다고 보고 질문의 답을 미루게 된다. 가격과 하나만 남긴다
+        for t in [t for t in out if t["product"] == p["id"] and t["must"] and not any(f"{p['price']:,}" in x for x in t["lines"])][1:]:
+            t["must"] = False
     for i, t in enumerate(out, 1):
         t["id"] = f"t{i}"
     return out
