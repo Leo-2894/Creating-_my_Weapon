@@ -13,7 +13,8 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("AILIVE_DATA") or ROOT / "private/ailive")
 MB = 1024 * 1024
-LIMITS = {"character": 20 * MB, "photo": 20 * MB, "model": 50 * MB}
+LIMITS = {"character": 20 * MB, "photo": 20 * MB, "stage": 20 * MB, "model": 50 * MB}
+CUT = "cut-"  # 배경을 지운 그림의 이름은 원본의 이름 앞에 이것을 붙인다. 내용은 늘 WebP다
 TYPES = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "WEBP": ("webp", "image/webp")}
 Image.MAX_IMAGE_PIXELS = 80_000_000
 
@@ -72,20 +73,20 @@ def save(kind, data, folder=None):
 
 def find(name, folder=None):
     """올린 파일의 자리와 형식. 없으면 None."""
-    m = re.fullmatch(r"[0-9a-f]{32}\.(png|jpg|webp|glb)", name)
+    m = re.fullmatch(r"(cut-)?[0-9a-f]{32}\.(png|jpg|webp|glb)", name)
     path = (folder or DATA / "media") / name
     if not m or not path.is_file():
         return None
-    return path, {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "glb": "model/gltf-binary"}[m[1]]
+    return path, {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "glb": "model/gltf-binary"}["webp" if m[1] else m[2]]
 
 
 def clear(folder=None, keep=()):
-    """올린 파일을 지운다. keep: 상품 목록이 쓰는 이름."""
-    folder = folder or DATA / "media"
+    """올린 파일을 지운다. keep: 상품 목록이 쓰는 이름. 배경을 지운 그림과 원본은 함께 남긴다."""
+    folder, keep = folder or DATA / "media", {n.removeprefix(CUT) for n in keep}
     if not keep:
         shutil.rmtree(folder, ignore_errors=True)
     for path in folder.glob("*"):
-        if path.name not in keep:
+        if path.name.removeprefix(CUT) not in keep:
             try:
                 path.unlink(missing_ok=True)
             except OSError:  # Windows에서는 보내는 중인 파일을 지울 수 없다. 남아도 쓰이지 않는다

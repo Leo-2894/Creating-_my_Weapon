@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { opaqueBox } from '../web/core/image.mjs';
 import { pickVoice } from '../web/core/player.mjs';
 import { around, clear, hands, outline, reach, readFaces, readRig, vrmBones, vrmFaces } from '../web/core/rig.mjs';
+import { createScene } from '../web/core/scene.mjs';
 import { glide, pose } from '../web/core/stage.mjs';
 
 test('투명한 가장자리를 뺀 네모', () => {
@@ -12,6 +13,23 @@ test('투명한 가장자리를 뺀 네모', () => {
   data[3] = 5; // 거의 투명한 점은 세지 않는다
   assert.deepEqual(opaqueBox(data, 6, 5), { x: 2, y: 1, w: 3, h: 3 });
   assert.equal(opaqueBox(new Uint8Array(16), 2, 2), null);
+});
+
+test('배경은 다 읽은 뒤에 바꾸고, 늦게 읽힌 앞의 그림이 나중에 고른 배경을 덮지 않는다', async () => {
+  const [seen, wait] = [[], {}];
+  const paint = createScene((url, clear) => seen.push([url, clear]), (url) => new Promise((ok, no) => { wait[url] = { ok, no }; }));
+  const slow = paint('/a');
+  const quick = paint('/b');
+  assert.deepEqual(seen, []);
+  wait['/b'].ok();
+  await quick;
+  wait['/a'].ok();
+  await slow;
+  await paint('clear');
+  const broken = paint('/c');
+  wait['/c'].no();
+  await broken;
+  assert.deepEqual(seen, [['/b', false], [null, true], [null, false]]);
 });
 
 const FLAT = { x: 0, y: 0, tilt: 0, size: 1 };

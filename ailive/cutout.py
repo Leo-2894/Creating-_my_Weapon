@@ -15,6 +15,7 @@ from PIL import Image, ImageFilter, ImageOps
 log = logging.getLogger("ailive")
 MODEL = Path(os.environ.get("AILIVE_CUTOUT") or Path(__file__).resolve().parent.parent / "models/cutout/birefnet-lite.onnx")
 SIDE = 1024  # 모델이 받는 크기
+LONG = 1280  # 만든 그림의 긴 변. 화면이 사진을 줄이는 크기와 같다
 LEAST, MOST = 0.02, 0.95  # 남은 넓이가 이 밖이면 상품이 지워졌거나 배경이 남은 것이다. 시연용 11장은 0.26~0.59
 _one = threading.Lock()  # 한 번에 한 장. 여러 장이 겹치면 목소리가 늦는다
 
@@ -23,7 +24,8 @@ def _model(rgb):
     """1024×1024 그림(0~1) → 상품인 정도(0~1)."""
     import onnxruntime as ort  # 배경을 지울 때만 읽는다
     options = ort.SessionOptions()
-    options.intra_op_num_threads = min(8, os.cpu_count() or 1)  # 한 장에 약 7초, 메모리는 도는 동안 약 8GB
+    options.intra_op_num_threads = min(8, os.cpu_count() or 1)
+    options.enable_cpu_mem_arena = False  # 결과는 같고, 도는 동안의 메모리가 약 7.7GB에서 6.4GB로 준다
     net = ort.InferenceSession(MODEL, options, providers=["CPUExecutionProvider"])  # 쓰고 나면 메모리를 돌려준다
     x = (rgb - np.float32([0.485, 0.456, 0.406])) / np.float32([0.229, 0.224, 0.225])
     y = net.run(None, {net.get_inputs()[0].name: x.transpose(2, 0, 1)[None]})[-1].squeeze()
@@ -42,13 +44,14 @@ def _edges(rgb, alpha):
 
 
 def cutout(image, model=_model):
-    """(배경을 지운 그림, ""), 이미 투명하면 (그대로, ""), 지우지 못하면 (None, 까닭). 오래 걸리므로 다른 스레드에서 부른다."""
+    """(배경을 지우고 빈 가장자리를 자른 그림, ""). 원본을 그대로 쓸 때는 (None, 까닭). 오래 걸리므로 다른 스레드에서 부른다."""
     image = ImageOps.exif_transpose(image)
     if "A" in image.getbands() or "transparency" in image.info:
         rgba = image.convert("RGBA")
         if (np.asarray(rgba)[..., 3] < 128).mean() >= LEAST:
-            return rgba, ""
+            return None, "이미 투명한 그림이라 그대로 씁니다."
     image = image.convert("RGB")
+    image.thumbnail((LONG, LONG))
     try:
         with _one:
             mask = model(np.asarray(image.resize((SIDE, SIDE), Image.BILINEAR), np.float32) / 255)
@@ -61,4 +64,5 @@ def cutout(image, model=_model):
     alpha = np.asarray(Image.fromarray(mask.astype(np.float32)).resize(image.size, Image.BILINEAR)).clip(0, 1)
     alpha = np.where(alpha < 0.02, 0, np.where(alpha > 0.98, 1, alpha))
     color = _edges(np.asarray(image, np.float32), alpha)
-    return Image.fromarray(np.dstack([color, alpha * 255]).round().astype(np.uint8), "RGBA"), ""
+    out = Image.fromarray(np.dstack([color, alpha * 255]).round().astype(np.uint8), "RGBA")
+    return out.crop(out.getchannel("A").point(lambda a: 255 * (a > 8)).getbbox()), ""  # 상품의 아래 끝이 그림의 아래 끝이어야 바닥에 놓인다

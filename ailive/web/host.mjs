@@ -72,6 +72,7 @@ async function load() {
 
 function hear(m) {
   if (m.t === 'state' && show && m.state !== show.state) api('GET', 'show').then(take).catch((e) => alertUser(e.message));
+  if (m.t === 'stage' && show) { form.stage = m.stage; drawStages(); }
   if (m.t === 'say') $('now').textContent = m.text;
   if (m.t === 'cost') cost(m);
 }
@@ -100,10 +101,32 @@ function draw() {
     el('h3', { textContent: '답하지 못한 질문' }), el('ul', {}, ...show.summary.unanswered.map((q) => el('li', { textContent: q })))] : []));
   $('card').replaceChildren(...show.cards.map((c) => el('option', { value: c.id, textContent: `${c.name} (${c.field})`, selected: c.id === form.card })));
   $('spin').value = form.spin_people;
+  drawStages();
   drawCharacter();
   drawGoods();
   drawScript();
 }
+let own = null; // 올린 배경 그림
+function drawStages() {
+  if (form.stage.startsWith('/media/')) own = form.stage;
+  $('stages').replaceChildren(...Object.entries({ ...show.stages, ...(own ? { [own]: '내 그림' } : {}) }).map(([stage, name]) => {
+    const seen = el('i', { className: { plain: 'plain', clear: 'see' }[stage] ?? '' });
+    if (stage.startsWith('/')) seen.style.backgroundImage = `url("${stage}")`;
+    const pick = el('button', { type: 'button' }, seen, name);
+    pick.setAttribute('aria-pressed', stage === form.stage);
+    pick.onclick = act(() => setStage(stage));
+    return pick;
+  }));
+  $('preview').style.backgroundImage = form.stage.startsWith('/') ? `url("${form.stage}")` : '';
+  $('preview').classList.toggle('see', form.stage === 'clear');
+}
+const setStage = (stage) => api('PUT', 'stage', { stage }); // 바뀐 소식은 모든 화면과 함께 받는다
+$('stageFile').onchange = act(async () => {
+  const [f] = $('stageFile').files;
+  $('stageFile').value = '';
+  const url = f && await put(f, 'stage');
+  if (url) await setStage(url);
+});
 const mine = () => studio.saved.find((a) => a.image === form.character.image); // 지금 고른 저장한 캐릭터
 function drawCharacter() {
   $('mouthSize').value = form.character.mouth?.size ?? 0.12;
@@ -222,18 +245,30 @@ function goodForm(p, redraw, views) {
   const photos = el('div', { className: 'photos' }, ...p.photos.map((u, n) => {
     const drop = el('button', { textContent: '빼기', type: 'button' });
     drop.onclick = () => { p.photos.splice(n, 1); redraw(); };
-    return el('figure', {}, el('img', { src: u, alt: `사진 ${n + 1}` }), el('figcaption', { textContent: notes.get(u) ?? '' }), drop);
+    const swap = (label, to) => {
+      const b = el('button', { textContent: label, type: 'button' });
+      b.setAttribute('aria-pressed', isCut(u) === (to === cut));
+      b.onclick = act(async () => {
+        if (isCut(u) === (to === cut)) return;
+        said.textContent = to === cut ? CUTTING : '';
+        try { const got = await hold(() => to(u)); p.photos = p.photos.map((x) => (x === u ? got : x)); } finally { redraw(); }
+      });
+      return b;
+    };
+    return el('figure', {}, el('img', { src: u, alt: `사진 ${n + 1}` }), el('div', { className: 'bar', role: 'group', ariaLabel: `사진 ${n + 1}의 배경` }, swap('투명', cut), swap('원본', whole)), el('figcaption', { textContent: notes.get(u) ?? '' }), drop);
   }));
+  const said = el('p', { className: 'info' });
+  said.setAttribute('role', 'status');
   const file = el('input', { type: 'file', multiple: true, accept: 'image/png,image/webp,image/jpeg' });
   file.onchange = act(async () => {
     try {
-      for (const f of [...file.files].slice(0, 5 - p.photos.length)) { const u = await hold(() => put(f, 'photo')); if (u) p.photos.push(u); }
+      for (const f of [...file.files].slice(0, 5 - p.photos.length)) { said.textContent = CUTTING; const u = await hold(async () => { const url = await put(f, 'photo'); return url && cut(url); }); if (u) p.photos.push(u); }
     } finally { redraw(); } // 하나가 안 되어도 들어간 것은 보인다
   });
   return el('div', { className: 'good' },
     el('div', { className: 'nums' }, field('상품 이름', p.name, (v) => { p.name = v; }, { maxLength: 40 }), field('가격(원)', p.price || '', (v) => { p.price = v; }, { type: 'number', min: 1 }), field('수량', p.stock, (v) => { p.stock = v; }, { type: 'number', min: 1 })),
     field('상품 정보(소재, 크기, 쓰는 법처럼 사실만 적으세요)', p.info, (v) => { p.info = v; }, { rows: 5, maxLength: 4000 }),
-    el('label', {}, '사진 1~5장(20MB까지)', file), photos, solid(p, redraw, views));
+    el('label', {}, '사진 1~5장(20MB까지). 배경은 자동으로 지우고 원본도 남깁니다.', file), said, photos, solid(p, redraw, views));
 }
 const views = { show: [], edit: [] };
 const clear = (list) => list.splice(0).forEach((v) => v.dispose());
@@ -370,6 +405,16 @@ async function put(file, kind, tell) {
   notes.set(url, note);
   return url;
 }
+// 배경을 지운 그림의 주소. 지우지 못하면 까닭을 알리고 원본의 주소를 돌려준다(LC-130).
+const CUTTING = '사진의 배경을 지우는 중입니다(한 장에 10초쯤).';
+const isCut = (url) => /\/cut-[^/]+$/.test(url);
+const whole = async (url) => url.replace('/cut-', '/'); // 원본
+async function cut(url) {
+  const got = await api('POST', 'cutout', { url }).catch((e) => ({ url, why: `배경을 지우지 못했어요. 원본 사진을 씁니다. ${e.message}` }));
+  if (got.why) alertUser(got.why);
+  notes.set(got.url, [notes.get(url), got.why].filter(Boolean).join('\n'));
+  return got.url;
+}
 // 준비 내용을 저장한다. 고치던 대본은 남기고, 뺀 상품의 이야기는 빼고, 더한 상품의 이야기는 붙인다. 더한 것이 있으면 true.
 async function saveSetup() {
   const [mine, old] = [lines, new Set(show.setup.products.map((p) => p.id))];
@@ -399,8 +444,9 @@ async function bring(f) {
     let image = studio.saved.find((a) => source && (body ? a.body?.source : a.source) === source)?.image;
     if (!image) {
       const made = body && await (await import('./core/model.mjs')).shrinkBody(f, tell);
-      const url = await put(body ? new File([await fullPhoto(made.blob)], '정면.png') : f, 'character');
+      let url = await put(body ? new File([await fullPhoto(made.blob)], '정면.png') : f, 'character');
       if (!url) { tell(''); return; }
+      if (!body && url.startsWith('/media/')) { tell(CUTTING); url = await cut(url); }
       const got = await api('POST', 'avatars', { image: url, source: body ? null : source });
       image = got.image;
       if (body) await api('PUT', `avatars/${got.key}/body${source ? `?source=${source}` : ''}`, made.blob);
@@ -558,7 +604,7 @@ $('start').onclick = act(() => locked(async () => {
   take(await api('POST', 'start', { digest: show.digest }));
 }));
 for (const [id, order, ask] of [['pause', 'pause'], ['resume', 'resume'], ['stop', 'end', '방송을 끝낼까요? 하던 말도 바로 끊깁니다.'], ['new', 'new', '이 방송과 올린 그림을 지울까요?']]) {
-  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; take(await api('POST', order)); });
+  $(id).onclick = act(async () => { if (ask && !confirm(ask)) return; const data = await api('POST', order); if (order === 'new') own = null; take(data); });
 }
 
 (function frame() { const now = performance.now(); preview.draw(trying, now); requestAnimationFrame(frame); })();

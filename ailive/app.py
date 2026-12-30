@@ -23,13 +23,14 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 
-from . import files, motion, persona, script
+from . import cutout, files, motion, persona, script
 from .astra import Astra, AstraDown
 from .avatar import EXTRAS, POSES, Avatars
 from .brain import USAGE, Brain, Money
 from .goods import Goods
-from .show import Show, dump
+from .show import STAGE, Show, dump
 from .voice import VOICES, Voice
 
 log = logging.getLogger("ailive")
@@ -94,6 +95,25 @@ def file_of(url):
         return Avatars(None).file(m[1], "base.webp")
     path = HERE / "art" / Path(url).name
     return path if url.startswith("/art/") and path.is_file() else None
+
+
+# 방송 배경(LC-129): 화면에 보내는 값 → 이름. 이 밖에는 올린 그림의 주소다
+STAGES = {**{f"/art/stage-{k}.webp": v for k, v in (("studio", "밝은 스튜디오"), ("living", "따뜻한 거실"), ("kitchen", "주방"), ("evening", "저녁 조명"))}, "plain": "살구색", "clear": "투명"}
+
+
+def cut_out(path):
+    """배경을 지운 그림을 원본 옆에 저장한다. 그대로 두어야 하면 까닭을 돌려준다."""
+    try:
+        with Image.open(path) as im:
+            out, why = cutout.cutout(im)
+        if out:  # 만드는 도중의 파일을 다른 화면이 읽지 않게 다 쓴 뒤에 이름을 준다
+            new = path.with_name(f"{path.name}.new")
+            out.save(new, "WEBP", quality=92)
+            new.replace(path.with_name(files.CUT + path.name))
+        return why
+    except OSError:
+        log.warning("배경을 지운 그림을 저장하지 못함")
+        return "배경을 지운 그림을 저장하지 못했어요. 원본 사진을 씁니다."
 
 
 def own_file(url, name):
@@ -200,7 +220,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         show = app.state.show = Show(cfg, Brain(cfg, money, brain_call), voice or Voice(cfg["voice"]), hub.send)
         app.state.cards = persona.cards()
         app.state.avatars = Avatars(astra or Astra(cfg))
-        app.state.making = False
+        app.state.making, app.state.cutting = False, 0
         app.state.goods = Goods()
         show.watching = lambda: [who for _, role, who in hub.lines.values() if role == "guest"]
         show.look, show.voice_of, show.motions_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of
@@ -208,7 +228,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         app.state.busy = False
         if keep and saved.exists():  # 준비하던 방송을 이어서 연다
             old = json.loads(saved.read_text("utf-8"))
-            show.setup, show.script, show.approved = old["setup"], old["script"], old["approved"]
+            show.setup, show.script, show.approved = {"stage": STAGE, **old["setup"]}, old["script"], old["approved"]
         warm = asyncio.create_task(show.voice.warm()) if hasattr(show.voice, "warm") else None
 
         async def costs():
@@ -246,7 +266,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
 
     def as_host(show):
         return {"state": show.state, "setup": {**show.setup, "card": show.card and show.card["id"]}, "script": show.script, "digest": show.script and script.digest(show.script),
-                "approved": show.ready, "voices": VOICES, "fields": script.FIELDS, "parts": {k: v[0] for k, v in script.PARTS.items()}, "pools": {k: v[0].split(".")[0] for k, v in script.POOLS.items()}, "segment": cfg["segment"],
+                "approved": show.ready, "voices": VOICES, "fields": script.FIELDS, "parts": {k: v[0] for k, v in script.PARTS.items()}, "pools": {k: v[0].split(".")[0] for k, v in script.POOLS.items()}, "segment": cfg["segment"], "stages": STAGES,
                 "cards": [{**{k: c[k] for k in ("id", "name", "field", "image", "mouth")}, "voice": c["voice"]["name"]} for c in app.state.cards.values()], "cost": dump(show),
                 "busy": app.state.busy, "trouble": show.trouble, **({"summary": show.summary()} if show.state == "ended" else {})}
 
@@ -288,7 +308,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
 
     @app.post("/api/host/files/{kind}")
     async def upload(kind: str, request: Request, show=Depends(host)):
-        draft_only(show)
+        if kind != "stage":  # 배경은 방송 중에도 바꾼다
+            draft_only(show)
         most, data = files.LIMITS.get(kind, 0), bytearray()
         async for part in request.stream():
             data += part
@@ -301,6 +322,36 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         if kind == "character" and (url := app.state.avatars.known(bytes(data))):  # 전에 자세를 만든 그림이면 그것을 쓴다
             return {"url": url, **about}
         return {"url": f"/media/{name}", **about}
+
+    @app.post("/api/host/cutout")
+    async def cut_photo(request: Request, show=Depends(host)):
+        """올린 그림의 배경을 지운다(LC-130). 전에 지웠으면 그것을 쓴다. url은 방송에 쓸 그림이고, 원본이면 why에 까닭이 있다."""
+        draft_only(show)  # 방송 중에 돌리면 목소리가 늦는다
+        url = shaped(lambda d: d["url"])(await request.json())
+        path = file_of(url)
+        if not path or path.name.startswith(files.CUT) or path.suffix == ".glb" or url.startswith("/avatar/"):
+            raise HTTPException(422, "올린 그림이 아닙니다.")
+        cut = f"{url.rpartition('/')[0]}/{files.CUT}{path.name}"
+        if file_of(cut):
+            return {"url": cut, "why": ""}
+        app.state.cutting += 1
+        try:
+            why = await asyncio.to_thread(cut_out, path)
+        finally:
+            app.state.cutting -= 1
+        return {"url": url if why else cut, "why": why}
+
+    @app.put("/api/host/stage")
+    async def put_stage(request: Request, show=Depends(host)):
+        """방송 배경. 배경만 따로 알려 하던 말과 화면이 다시 시작하지 않는다."""
+        stage = shaped(lambda d: d["stage"])(await request.json())
+        if not isinstance(stage, str) or stage not in STAGES and not (stage.startswith("/media/") and (files.find(stage[7:]) or ("", ""))[1].startswith("image/")):
+            raise HTTPException(422, "배경의 주소가 올바르지 않습니다.")
+        show.setup["stage"] = stage
+        if show.state == "draft":  # 방송 중의 준비 내용에는 팔린 수량이 있어 저장하지 않는다
+            keep_draft(show)
+        hub.send({"t": "stage", "stage": stage})
+        return {"stage": stage}
 
     # ---- 움직이는 진행자(LC-99, LC-100) ----
     def saved_avatar(key):
@@ -487,7 +538,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     @app.put("/api/host/setup")
     async def put_setup(request: Request, show=Depends(host)):
         draft_only(show)
-        new = read_setup(await request.json(), app.state.cards, show.products)
+        new = {**read_setup(await request.json(), app.state.cards, show.products), "stage": show.setup["stage"]}
         goods = lambda s: [{k: p[k] for k in ("id", "name", "price", "info", "blanks")} for p in s["products"]]  # noqa: E731
         if show.script and (goods(new) != goods(show.setup) or new["card"] != show.card):
             show.approved = None  # 근거가 바뀌었으니 대본을 다시 보고 승인한다
@@ -560,6 +611,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
                 raise HTTPException(409, f"상품 {len(show.products)}개의 방송 길이는 {low}분부터 {high}분까지입니다. 방송 길이를 다시 정하세요.")
         if order == "start" and making:
             raise HTTPException(409, "자세를 만드는 중입니다. 다 만든 뒤 시작하세요.")
+        if order == "start" and app.state.cutting:
+            raise HTTPException(409, "사진의 배경을 지우는 중입니다. 다 지운 뒤 시작하세요.")
         do = {"start": show.start, "pause": show.pause, "resume": show.resume, "end": show.finish}.get(order)
         if not do:
             raise HTTPException(404, "모르는 명령입니다.")

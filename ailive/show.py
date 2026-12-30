@@ -30,6 +30,7 @@ ANGLES = ("상품을 처음 보는 손님에게 설명한다", "채팅에서 나
 CHATTY = ("상품 정보는 꺼내지 않는다. 이 상품이 있는 하루의 한 장면을 떠올려 수다를 떤다", "상품 정보는 꺼내지 않는다. 손님이 한 말 하나를 골라 이야기를 이어 간다. 없으면 이 상품과 이어진 사소한 취향이나 고민을 말한다",
           "상품 정보는 꺼내지 않는다. 방금 한 말을 스스로 받아 엉뚱한 상상을 보탠다", "상품 정보는 꺼내지 않는다. 고를 때 망설이는 마음에 맞장구친다")  # 이미 한 이야기를 다시 할 때
 KEEP_VOICES = 60
+STAGE = "/art/stage-studio.webp"  # 고르지 않았을 때의 방송 배경
 MOST_WAITING = 3  # 반응을 기다리는 일반 채팅 묶음의 수. 넘으면 반응하지 않는다
 MOST_CHATS = 12  # 한 묶음에서 모델에 넘기는 채팅의 수
 TALK_S = 180  # 이 안에 두 명이 같은 것을 말하면 그 이야기를 당긴다
@@ -125,7 +126,7 @@ class Show:
     # ---- 준비 ----
     def reset(self):
         self.state = "draft"  # draft → live ⇄ paused → ended
-        self.setup = {"card": None, "minutes": 15, "spin_people": self.cfg["tap"]["people"], "character": None, "products": []}
+        self.setup = {"card": None, "minutes": 15, "spin_people": self.cfg["tap"]["people"], "character": None, "products": [], "stage": STAGE}
         self.script, self.approved = None, None
         self._clear()
 
@@ -277,7 +278,7 @@ class Show:
         """방금 들어온 사람에게 보내는 지금의 모습."""
         out = {"t": "state", "state": self.state, "now": self.stamp(), "minutes": self.setup["minutes"], "card": self.card["name"] if self.setup["card"] else None,
                "character": self.look(self.setup["character"]), "products": [{k: p.get(k) for k in ("id", "name", "price", "stock", "photos", "model", "demo")} for p in self.products],
-               "current": self.current, "chats": self.chats[-50:], "ends": self.stamp(self.end_at) if self.end_at else None,
+               "current": self.current, "chats": self.chats[-50:], "stage": self.setup.get("stage", STAGE), "ends": self.stamp(self.end_at) if self.end_at else None,
                **self._asks_until()}
         if self.state == "ended":
             out["summary"] = self.summary()
