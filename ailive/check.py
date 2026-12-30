@@ -29,7 +29,9 @@ HUMAN = re.compile(r"(?:저는|제가)[^.!?]{0,20}\s사람(?:이라서?(?![고�
 MEASURE = ("원", "ml", "g", "cm", "%")
 TITLES = ("손", "사장", "선생", "판매자", "부모", "어머", "아버", "형", "누", "언니", "스", "해", "달", "별", "왕", "주인", "고객", "이웃")
 DAY_IS = re.compile(r"(?:의|를|가|도|에도)?\s?(?:일과|시작|보내|마무리|마감|끝|정리|닫|여는|열|중|몇 번)")  # '하루를 시작할 때', '하루 끝에'
-LASTS = re.compile(r"버티|버텨|돌아가|유지|지속|쓸 수|쓰실 수|써요|씁니다|쓴다|써도|가능|충분|거뜬|넉넉|끄떡|가요|갑니다|간다")  # 얼마나 가는지 말한다
+LASTS = re.compile(r"버티|버텨|돌아가|유지|지속|쓸 수|쓰실 수|써요|씁니다|쓴다|써도|가능|충분|거뜬|넉넉|끄떡|가요|갑니다|간다|(?:틀어|켜|둬|놔)도|지\s?않(?:아|습|고)")  # 얼마나 가는지 말한다
+NOT_A_DAY = re.compile(r"^[^.!?]{0,12}?(?:힘들|어렵|어려|무리|(?<!뿐 )(?<!뿐만 )(?:아니|아닙)|모자라|부족|못\s?(?:가|버|쓰|써|틀|켜|돌|견|해|하)|안\s?(?:돼|되|됩|가|갑|버))(?![^.!?,]{0,4}(?:않|없))"
+                       r"|^[^.!?]{0,12}?(?:가|버티|쓰|틀|켜|돌아가|견디|유지하|유지되)지(?:는|도|를)?\s?(?:않|못)")  # '하루 종일은 힘들고', '하루는 버티지 못해요'
 ORDER = re.compile(r"(?:첫|처음|다음|마지막|(?:첫|두|세|네|다섯)\s?번째)(?:으로)?\s?(?:(?:소개|보여|만나)\S*\s)?(?:상품|제품|아이템)")  # 차례는 방송 중에 바뀔 수 있다
 COUNTS = ("개", "명", "가지", "회", "번째", "분", "잔", "컵", "초", "통", "병", "세트", "상자", "박스", "장", "묶음")
 
@@ -69,9 +71,14 @@ def mask(text):
 
 def measure(source, n):
     """수 바로 뒤의 단위. lc가 모르는 dB, W 같은 단위도 'dB'와 '데시벨'을 같게 본다. 모르면 None."""
-    tail = source[n.end:]
+    tail = source[n.cut:]  # '34cm'는 엔진이 단위까지 읽고 '34cm니까'는 수만 읽는다. 둘 다 수 바로 뒤에서 본다
     found = [name for short, name in UNITS.items() if re.match(rf"\s?(?:{re.escape(short)}(?![a-z])|{name})", tail, re.IGNORECASE)]
     return max(found, key=len) if found else None
+
+
+def amounts(text):
+    """글에 나온 수와 단위. '34cm예요'와 '34cm니까'는 같다."""
+    return {(n.value, measure(text, n) or n.unit) for n in read(text)}
 
 
 def nick(raw):
@@ -87,6 +94,21 @@ def call(who):
 
 def same(a, b):
     return SequenceMatcher(None, plain(a), plain(b)).ratio()
+
+
+def nums(text):
+    """글에 숫자로 적힌 수."""
+    return {n.rstrip(".,").replace(",", "") for n in re.findall(r"\d[\d,.]*", text)}
+
+
+def won(text):
+    """글에 나온 값(원). '28,000 원'과 '2만 8천 원'도 같은 값이다."""
+    return [n.value for n in read(text) if n.unit == "원"]
+
+
+def again(text, before):
+    """앞에서 한 말을 되풀이하는가. 문장이 닮았어도 앞에 없던 수가 있으면 새로운 말이다."""
+    return same(text, before) > 0.72 and nums(text) <= nums(before)
 
 
 COMMON = re.compile(r"인가요|예요|이에요|주세요|궁금해요|혹시|이거|그거|좀|저기요")
@@ -113,6 +135,8 @@ def a_day(before, after, heard):
     """'하루'가 얼마나 가는지가 아니라 오늘이나 손님의 하루를 말하는가: '오늘 하루', '바쁜 하루', '하루를 시작할 때', 손님이 말한 하루"""
     last = before[-2:-1] if before.endswith(" ") else ""
     fine = before.rstrip().endswith("오늘") or "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 == 4 or DAY_IS.match(after) or "하루" in heard
+    if "하루" in heard and NOT_A_DAY.search(after):
+        return True  # 손님이 물은 하루를 아니라고 바로잡는다
     return bool(fine) and not LASTS.search(after[:16])
 
 
@@ -181,6 +205,6 @@ def copied(text, card, recent):
     """예문을 베꼈거나 이미 한 말과 거의 같은가."""
     if any(same(text, e[2]) > 0.75 for e in card["examples"]):
         return "예문을 그대로 베낌"
-    if any(same(text, r) > 0.72 for r in recent):
+    if any(again(text, r) for r in recent):
         return "이미 한 말과 거의 같음"
     return None
