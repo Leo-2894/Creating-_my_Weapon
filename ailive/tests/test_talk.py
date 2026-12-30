@@ -562,6 +562,19 @@ class Human(unittest.TestCase):
             return [m["text"] for m in rows(show, "chat")]
         self.assertEqual(["반가워요, 잘 오셨어요."], run(go()))
 
+    def test_the_same_phrase_is_not_worn_out(self):
+        """정보가 두 줄뿐인 상품에서 같은 구절을 문장만 바꿔 되풀이하지 않는다. 100초가 지나면 다시 말할 수 있다."""
+        async def go():
+            show = await on(wordy())
+            topic = {**show.script["topics"][0], "must": False}
+            show.queue.clear()
+            show.timeline.append({"at": show.now() - show.began, "text": "이 토스터는 식빵 두 장을 한 번에 구워요."})
+            got = [show._worn(x, topic) for x in ("정보에는 식빵 두 장을 한 번에 굽는다고 적혀 있어요.", "식빵 냄새에 잠이 깨는 아침도 있죠.")]
+            show.timeline[-1]["at"] -= 101
+            show.timeline[:] = show.timeline[-1:]
+            return [*got, show._worn("정보에는 식빵 두 장을 한 번에 굽는다고 적혀 있어요.", topic)]
+        self.assertEqual([True, False, False], run(go()))
+
     def test_numbers_and_the_ai_joke_are_not_worn_out(self):
         async def go():
             show = await on()

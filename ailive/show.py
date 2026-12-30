@@ -35,7 +35,7 @@ TOO_OLD_S = 90  # 이보다 오래된 일반 채팅에는 반응하지 않는다
 HOP_S = 8  # 다음 상품으로 넘어가는 말의 길이(초)
 THINK_AHEAD = 3  # 미리 답을 만들어 둘 질문의 수. 질문이 몰려도 대본을 만들 차례가 온다
 ASKED = re.compile(r"물으셨|물으신|물어보셨|물어보신|물어봐\s?주|말씀하셨|말씀하신|채팅에\s?[^.!?]{0,20}(?:왔|나왔|올라|있네|있었)")  # 손님이 한 말을 받는 말
-WORN_S = 100  # 이 안에 말한 수(가격, 크기)는 소개에서 다시 말하지 않는다
+WORN_S = 100  # 이 안에 말한 수(가격, 크기)와 네 낱말 구절은 소개에서 다시 말하지 않는다
 JOKE_S = 300  # "저는 AI라" 하는 농담을 다시 해도 되는 때
 JOKE = re.compile(r"AI(?:라|이라|니까|이니까|인데|여서|답게|주제에)")
 WHO = "○○"  # 정해 둔 문장에서 부를 이름이 들어갈 자리
@@ -1055,11 +1055,12 @@ class Show:
         return says, tired
 
     def _worn(self, text, topic):
-        """방금 말한 수를 또 말하거나, AI라는 농담을 또 하는가. 처음 하는 꼭 할 이야기는 막지 않는다."""
+        """방금 말한 수나 네 낱말이 이어지는 구절을 또 말하거나, AI라는 농담을 또 하는가. 처음 하는 꼭 할 이야기는 막지 않는다."""
         since = lambda s: [*(x["text"] for x in self.timeline if x["at"] > self.now() - self.began - s), *(x.text for x in self.queue)]  # noqa: E731
         nums = lambda x: {n.rstrip(".,") for n in re.findall(r"\d[\d,.]+", x)}  # noqa: E731 - 두 자리부터 본다
-        must = topic.get("must") and not self.told.get(topic["id"])
-        return not must and bool(nums(text) & nums(" ".join(since(WORN_S)))) or bool(JOKE.search(text)) and any(JOKE.search(x) for x in since(JOKE_S))
+        runs = lambda xs: {tuple(w[i:i + 4]) for w in (re.findall(r"\w+", x) for x in xs) for i in range(len(w) - 3)}  # noqa: E731
+        must, near = topic.get("must") and not self.told.get(topic["id"]), since(WORN_S)
+        return not must and bool(nums(text) & nums(" ".join(near)) or runs([text]) & runs(near)) or bool(JOKE.search(text)) and any(JOKE.search(x) for x in since(JOKE_S))
 
     def _fit(self, texts, topic, ask, ready):
         """흐름에 맞지 않는 문장을 뺀다: 물으면 안 되는 자리의 질문, 되풀이한 '정보에 없다', 세 번 이어지는 첫마디나 끝말, 이미 한 말, 방금 말한 수. ready: 앞에 이미 고른 문장"""
@@ -1077,7 +1078,8 @@ class Show:
             return []
         done = self.used | {check.plain(s.text) for s in self.queue}
         waiting = {s.topic for s in self.queue}
-        return [s for t in self.script["topics"] if t["product"] == self.here and t.get("part") != "bridge" and t["id"] not in waiting and self._open(t) for s in self._plain(t) if check.plain(s.text) not in done and not check.asks(s.text)][:1]
+        left = [s for t in self.script["topics"] if t["product"] == self.here and t.get("part") != "bridge" and t["id"] not in waiting and self._open(t) for s in self._plain(t) if check.plain(s.text) not in done and not check.asks(s.text)]
+        return sorted(left, key=lambda s: self._worn(s.text, topic))[:1]  # 방금 한 말과 덜 겹치는 것부터
 
     def _plain(self, topic):
         faces = ("happy", "relaxed", "neutral")
