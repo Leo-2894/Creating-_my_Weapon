@@ -60,6 +60,8 @@ async def go(a, out):
     show.start()
     for e in PLAN["events"]:
         await asyncio.sleep(max(0, show.began + e["at"] - show.now()))
+        if not a.fake and sum(not x for _, x in sounds) > 5:  # 소리가 없으면 말의 길이가 어림이라 비교할 수 없다
+            sys.exit("목소리를 제때 만들지 못해 멈춤. 컴퓨터가 한가할 때 다시 한다.")
         do = getattr(show, e["do"], None)  # 고치기 전 코드는 누르기(tap)와 들어온 손님(join)을 모른다
         if e["do"] in ("chat", "ask"):
             no = do(e["nick"], e["text"], e["nick"])
@@ -79,7 +81,7 @@ async def go(a, out):
     for r in rows:
         if r["kind"] == "script":
             times[r["product"]] = [times.get(r["product"], [r["at"]])[0], round(r["at"] + r["s"], 1)]
-    result = {"by_ai": by_ai, "usd": {"대본": round(ready, 4), "방송": round(money.usd - ready, 4)}, "calls": money.calls, "답한 시간": took, "답하지 않음": list(asked), "가장 긴 빈틈": max(gaps), "상품마다의 시각": times,
+    result = {"by_ai": by_ai, "usd": {"대본": round(ready, 4), "방송": round(money.usd - ready, 4)}, "calls": money.calls, "답한 시간": took, "답하지 않음": list(asked), "소리 없는 말": sum(not x for _, x in sounds), "가장 긴 빈틈": max(gaps), "상품마다의 시각": times,
               "상품마다 쓴 시간": getattr(show, "spent", None),
               "비슷한 말": twins, "묻지 않은 '정보에 없다'": none, "script": show.script, "says": rows}
     (out / "talk.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), "utf-8")
