@@ -687,7 +687,10 @@ class Show:
         if not isinstance(text, str) or len(text) > 60 or self._bad(text) or check.asks(text) and self.asked_last or not await self._verified(text):
             if topic["lines"][0].startswith(topic["title"]):
                 return  # 상품 정보를 그대로 읽는 이야기라 부를 이름이 없다
-            text = self.lines.line("return", topic=self._title(nxt.topic))
+            for _ in range(script.MANY):  # 잡담 뒤에는 "답변 됐을까요"라고 하지 않는다
+                text = self.lines.line("return", topic=self._title(nxt.topic))
+                if job.kind != "chat" or not re.search(r"답|궁금|질문", text):
+                    break
         say = await self._voice(Say("return", text, "relaxed", "intro", nxt.product))
         if self.back_for is job:  # 그사이 다음 질문에 답했으면 그쪽의 말을 쓴다
             self.back = say
@@ -833,6 +836,8 @@ class Show:
             say = replace(base, text=base.text.replace(WHO, to) if WHO in base.text else f"{to}, {base.text}" if to else base.text)
             job.say, job.data["named"] = await self._voice(say), 1
             self.wake.set()
+            for s in job.data.get("more", []):  # 반응이 짧아도 끝나기 전에 이어서 할 말의 소리가 있게 미리 만든다
+                await self._voice(s)
             return
         while job.data.get("named", 0) < (n := len(job.data["chats"])):
             who = calls(name for name, _ in job.data["chats"][:n])
@@ -932,7 +937,8 @@ class Show:
 
     async def _go_on(self, job):
         """채팅에 반응하는 동안 이어서 할 말의 소리를 만들어, 하던 소개보다 먼저 한다."""
-        says = [await self._voice(s) for s in job.data.get("more", [])]
+        await asyncio.wait([job.task])
+        says = job.data.get("more", [])
         if middle := bool(self.queue) and not self.queue[0].first:  # 이야기 도중에 반응했으면 돌아가는 말로 잇는다
             await self._plan_back(job)
             says, self.back = [*says, *([self.back] if self.back else [])], None

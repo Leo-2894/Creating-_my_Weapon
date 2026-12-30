@@ -497,12 +497,14 @@ class Human(unittest.TestCase):
             show = await on(brain)
             for t in show.script["topics"]:
                 t["title"] = "생김새"
+            show.lines.lines["return"] = ["답변 됐을까요? 다시 {topic} 볼게요.", "그럼 {topic} 마저 볼게요."]
             await asyncio.sleep(at)
             show.chat("별", "안녕하세요", "w1")
             sent = show.now()
             await speaking(show, "chat")
             took = show.now() - sent
             await asyncio.sleep(15)
+            self.assertFalse([m for m in rows(show, "return") if "답변" in m["text"]])
             return took, [m["kind"] for m in rows(show)]
         got = [run(go(at)) for at in range(0, 24, 3)]
         self.assertLess(max(t for t, _ in got), 20)  # 10초 모으고 하던 문장까지
