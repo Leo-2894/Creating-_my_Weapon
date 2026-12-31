@@ -34,3 +34,14 @@ jobs:
           python -c "import wave; w = wave.open('/tmp/silent.wav', 'wb'); w.setparams((1, 2, 16000, 0, 'NONE', '')); w.writeframes(bytes(32000 * 8)); w.close()"
           python -m devtools.send_audio /tmp/silent.wav
           python -m devtools.read_events --mock --seconds 5
+  ailive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+      - run: pip install -r ailive/requirements.txt
+      - run: python -m unittest discover -s ailive/tests -t .  # 가짜 AI와 가짜 목소리로 한다
+      - run: node --test ailive/tests/core.test.mjs

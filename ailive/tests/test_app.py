@@ -1,0 +1,244 @@
+"""서버: 진행자 권한, 올리는 파일의 형식, 방송 준비부터 시작까지(LC-95, LC-96)."""
+import io
+import json
+import struct
+import tempfile
+import time
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest import mock
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from ailive import check, files, script
+from ailive.app import create
+from ailive.fake import FakeVoice, fake_brain
+from ailive.goods import Goods
+
+KEY = {"X-Host-Key": "열쇠-시험".encode().hex()}
+SETUP = {"card": "salgu", "minutes": 5, "character": {"image": "/art/salgu.webp", "mouth": {"x": 0.5, "y": 0.4, "size": 0.1}},
+         "products": [{"name": "구름 머그컵", "price": 12000, "stock": 10, "info": "도자기로 만들었다. 용량은 350ml이다.", "photos": ["/art/mug.webp"], "blanks": []}]}
+
+
+def picture(kind, size=(40, 30)):
+    out = io.BytesIO()
+    Image.new("RGB", size, "orange").save(out, kind)
+    return out.getvalue()
+
+
+def glb(doc=None, version=2, tail=b""):
+    text = json.dumps(doc or {"asset": {"version": "2.0"}, "meshes": [{"primitives": []}]}).encode()
+    text += b" " * (-len(text) % 4)
+    return struct.pack("<4sIII4s", b"glTF", version, 20 + len(text), len(text), b"JSON") + text + tail
+
+
+class Server(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.enterContext(mock.patch.object(files, "DATA", Path(self.dir.name)))
+        self.web = self.enterContext(TestClient(create(fake_brain, FakeVoice(), KEY["X-Host-Key"], usage=None)))
+
+    def test_guests_cannot_run_the_show(self):
+        for method, path in (("GET", "show"), ("POST", "start"), ("POST", "pause"), ("POST", "end"), ("POST", "new"), ("PUT", "setup"), ("PUT", "script"), ("POST", "approve"), ("POST", "files/photo"),
+                             ("GET", "goods"), ("POST", "goods"), ("PUT", "goods/g1"), ("DELETE", "goods/g1")):
+            for headers in ({}, {"X-Host-Key": "틀림".encode().hex()}):
+                self.assertEqual(403, self.web.request(method, f"/api/host/{path}", headers=headers, json={}).status_code, path)
+
+    def test_files_are_checked_by_content(self):
+        send = lambda kind, data: self.web.post(f"/api/host/files/{kind}", headers=KEY, content=data)  # noqa: E731
+        for kind in ("PNG", "JPEG", "WEBP"):
+            r = send("photo", picture(kind))
+            self.assertEqual(200, r.status_code)
+            got = self.web.get(r.json()["url"])
+            self.assertEqual((200, f"image/{kind.lower()}"), (got.status_code, got.headers["content-type"]))
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+        for bad in (svg, b"<html></html>", b"", picture("GIF"), picture("PNG")[:60], b"\x89PNG\r\n\x1a\n" + b"x" * 90):
+            self.assertEqual(415, send("photo", bad).status_code, bad[:20])
+        self.assertEqual(413, send("photo", b"\x89PNG" + b"0" * (20 * files.MB)).status_code)
+        self.assertEqual(3, len(list((Path(self.dir.name) / "media").iterdir())))
+        self.assertEqual(404, self.web.get("/media/..%2Fhost-key").status_code)
+
+    def test_3d_files_are_checked_by_content(self):
+        send = lambda data: self.web.post("/api/host/files/model", headers=KEY, content=data)  # noqa: E731
+        r = send(glb())
+        self.assertEqual(200, r.status_code)
+        self.assertEqual("model/gltf-binary", self.web.get(r.json()["url"]).headers["content-type"])
+        base = {"asset": {"version": "2.0"}, "meshes": [{}]}
+        for bad in (b"", b"glTF", picture("PNG"), glb(version=1), glb(tail=b"more"), glb()[:-4], glb({"asset": {"version": "2.0"}}), glb({**base, "images": [{"uri": "https://example.com/a.png"}]}),
+                    glb({**base, "buffers": [{"uri": "../host-key"}]}), glb([1])):
+            self.assertEqual(415, send(bad).status_code, bad[:30])
+        self.assertEqual(413, send(b"glTF" + b"0" * (50 * files.MB)).status_code)
+        self.assertEqual(415, self.web.post("/api/host/files/photo", headers=KEY, content=glb()).status_code)
+
+    def test_limits_stay_after_reload(self):
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        self.web.put("/api/host/setup", headers=KEY, json=SETUP)
+        do("approve", {"digest": do("script").json()["digest"]})
+        do("start")
+
+        def send(kind, text):
+            """새로 접속해 하나를 보내고 답을 받는다."""
+            with self.web.websocket_connect("/ws") as ws:
+                ws.send_json({"t": kind, "nick": "민트", "text": text})
+                while (m := ws.receive_json())["t"] != "no" and not m.get("took"):
+                    pass
+                return m
+        self.assertIn("ailive-guest", self.web.get("/").cookies)
+        self.assertNotIn("ailive-guest", self.web.get("/").cookies)  # 한 번 준 번호를 그대로 쓴다
+        self.assertEqual("ask", send("ask", "용량이 얼마예요?")["took"])
+        self.assertIn("초 뒤에", send("ask", "색은요?")["why"])
+        self.assertEqual("chat", send("chat", "안녕하세요")["took"])
+        self.assertIn("초 뒤에", send("chat", "또 왔어요")["why"])
+        self.web.cookies.clear()  # 다른 브라우저
+        self.web.get("/")
+        self.assertEqual("ask", send("ask", "색은요?")["took"])
+
+    def test_goods_list(self):
+        call = lambda how, path="", body=None: self.web.request(how, f"/api/host/goods{path}", headers=KEY, json=body)  # noqa: E731
+        first = call("GET").json()["goods"]
+        self.assertEqual({"패션": 2, "뷰티": 2, "식품": 2, "가전": 2, "가구·침구": 2}, Counter(g["field"] for g in first))
+        for g in first:
+            self.assertTrue(g["demo"] and g["price"] and g["stock"] and len(g["info"].splitlines()) >= 8, g["name"])
+            self.assertEqual(200, self.web.get(g["photos"][0]).status_code)
+            for t in script.plain_topics({**g, "blanks": []}):
+                self.assertEqual([], check.problems(t["lines"][0], [g["info"], f"{g['price']:,}원"], {"never": []}), g["name"])
+        up = lambda: self.web.post("/api/host/files/photo", headers=KEY, content=picture("PNG")).json()["url"]  # noqa: E731
+        good = {"name": "나무 주걱", "price": 3000, "stock": 5, "info": "나무로 만들었다.", "photos": [up()], "model": None}
+        for bad in ({**good, "photos": []}, {**good, "info": ""}, {**good, "photos": good["photos"] * 6}, {**good, "name": ""}, {**good, "stock": 0}, None):
+            self.assertEqual(422, call("POST", body=bad).status_code)
+        made = call("POST", body=good).json()
+        self.assertEqual(("나무 주걱", False, 11), (made["goods"][0]["name"], made["goods"][0]["demo"], len(made["goods"])))
+        self.assertEqual(5000, call("PUT", f"/{made['saved']}", {**good, "price": 5000}).json()["goods"][0]["price"])
+        self.assertEqual((404, 404), (call("PUT", "/none", good).status_code, call("DELETE", "/none").status_code))
+        self.assertEqual(9, sum(g["demo"] for g in call("DELETE", f"/{first[0]['id']}").json()["goods"]))
+        loose = up()  # 어느 상품에도 넣지 않은 사진
+        self.web.put("/api/host/setup", headers=KEY, json={**SETUP, "products": [{**good, "from": made["saved"]}]})
+        self.web.app.state.show.product("p1")["stock"] = 1  # 방송에서 팔렸다
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError):  # Windows에서 보내는 중인 파일
+            files.clear(keep={"없음"})
+        self.assertEqual(200, self.web.post("/api/host/new", headers=KEY).status_code)
+        self.assertEqual((200, 404), (self.web.get(good["photos"][0]).status_code, self.web.get(loose).status_code))
+        again = Goods().all()  # 껐다 켠 것처럼 파일에서 다시 읽는다
+        self.assertEqual((10, 5, 5000), (len(again), again[0]["stock"], again[0]["price"]))
+
+    def test_only_the_script_on_the_screen_goes_on_air(self):
+        self.web.put("/api/host/setup", headers=KEY, json=SETUP)
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        seen = do("script").json()
+        long = {**seen["script"], "topics": [{**seen["script"]["topics"][0], "lines": [f"{i}번째 줄이에요." for i in range(9)]}]}
+        got = self.web.put("/api/host/script", headers=KEY, json=long)
+        self.assertEqual((422, True), (got.status_code, "8줄" in got.json()["detail"]))  # 말없이 자르지 않는다
+        new = self.web.put("/api/host/script", headers=KEY, json={**seen["script"], "open": ["안녕하세요, AI 진행자예요."]}).json()
+        do("approve", {"digest": new["digest"]})  # 다른 탭에서 고쳐 승인했다
+        self.assertEqual(409, do("start", {"digest": seen["digest"]}).status_code)
+        self.assertEqual(200, do("start", {"digest": new["digest"]}).status_code)
+
+    def test_prepare_approve_start(self):
+        put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d)  # noqa: E731
+        good = SETUP["products"][0]
+        for bad in ({**SETUP, "card": "없음"}, {**SETUP, "minutes": 41}, {**SETUP, "products": []}, {**SETUP, "products": [{**good, "price": -1}]},
+                    {**SETUP, "products": [{**good, "photos": ["https://example.com/a.png"]}]}, {**SETUP, "products": [{**good, "name": ""}]},
+                    {**SETUP, "products": ["머그컵"]}, {**SETUP, "products": [{**good, "blanks": [1]}]}, {**SETUP, "character": "살구"}, [1], None):
+            self.assertEqual(422, put(bad).status_code)
+        self.assertEqual(200, put(SETUP).status_code)
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        self.assertEqual(409, do("start").status_code)
+        made = do("script").json()
+        self.assertIn("배송", [b["label"] for b in made["setup"]["products"][0]["blanks"]])
+        self.assertEqual(409, do("start").status_code)
+        self.assertEqual(200, do("approve", {"digest": made["digest"]}).status_code)
+        # 값이 바뀌면 승인이 풀린다
+        self.assertFalse(put({**SETUP, "products": [{**good, "price": 9000}]}).json()["approved"])
+        put(SETUP)
+        self.assertEqual(200, do("approve", {"digest": do("script").json()["digest"]}).status_code)
+        # 상품을 빼고 더해도 고친 대본은 남고, 이야기가 다른 상품에 붙지 않는다
+        made = self.web.get("/api/host/show", headers=KEY).json()
+        cup = made["setup"]["products"][0]
+        cup["blanks"][0]["value"] = "두꺼운 도자기"
+        spoon = {**good, "name": "나무 주걱", "price": 3000, "info": "나무로 만들었다."}
+        two = put({**SETUP, "products": [cup, spoon]}).json()
+        self.assertFalse(two["approved"])
+        self.assertEqual(made["script"]["topics"], [t for t in two["script"]["topics"] if t["product"] == cup["id"]])
+        self.assertIn("나무로 만들었다.", [x for t in two["script"]["topics"] if t["product"] != cup["id"] for x in t["lines"]])
+        cup, spoon = two["setup"]["products"]
+        self.assertEqual("두꺼운 도자기", cup["blanks"][0]["value"])  # 채운 빈칸은 남는다
+        self.assertIn("배송", [b["label"] for b in spoon["blanks"]])  # 더한 상품에도 빈칸이 나온다
+        towel = {**good, "name": "수건", "info": "면으로 만들었다."}
+        swapped = put({**SETUP, "products": [spoon, towel]}).json()
+        ids = [p["id"] for p in swapped["setup"]["products"]]
+        self.assertEqual(spoon["id"], ids[0])
+        self.assertNotIn(ids[1], (cup["id"], spoon["id"]))
+        self.assertEqual(set(ids), {t["product"] for t in swapped["script"]["topics"]})
+        self.assertNotIn("도자기", json.dumps(swapped["script"], ensure_ascii=False))
+        do("new")
+        put(SETUP)
+        none = self.web.put("/api/host/script", headers=KEY, content="null")
+        self.assertEqual((409, "대본을 먼저 만들어 주세요."), (none.status_code, none.json()["detail"]))
+        self.assertEqual(200, do("approve", {"digest": do("script").json()["digest"]}).status_code)
+        with self.web.websocket_connect("/ws") as ws:
+            self.assertEqual("draft", ws.receive_json()["state"])
+            self.assertEqual("me", ws.receive_json()["t"])
+            self.assertEqual("live", do("start").json()["state"])
+            self.assertEqual("live", ws.receive_json()["state"])
+            say = ws.receive_json()
+            self.assertEqual(("say", "open"), (say["t"], say["kind"]))
+            ws.send_json({"t": "buy", "nick": "민트", "product": "p1", "qty": 99})
+            while (m := ws.receive_json())["t"] != "no":
+                pass
+            self.assertIn("10개까지", m["why"])
+            time.sleep(0.8)  # 연달아 보내면 막힌다
+            ws.send_json({"t": "chat", "nick": "민트\ud800", "text": "hi \ud800"})  # 깨진 글자가 모두의 화면을 멈추지 않는다
+            ws.send_json({"t": "ping", "c": "아님"})
+            ws.send_json({"t": "ping", "c": 1})
+            while (m := ws.receive_json())["t"] != "chat":
+                pass
+            self.assertEqual(("민트", "hi"), (m["nick"], m["text"]))
+            while (m := ws.receive_json())["t"] != "pong":
+                pass
+            self.assertEqual(1, m["c"])
+        self.assertEqual("ended", do("end").json()["state"])
+        self.assertEqual("draft", do("new").json()["state"])
+        self.assertFalse((Path(self.dir.name) / "media").exists())
+
+    def test_same_name_is_a_new_product(self):
+        """이름이 같아도 번호 없이 온 것은 새 상품이다. 뺀 상품의 이야기를 물려받지 않는다."""
+        put = lambda d: self.web.put("/api/host/setup", headers=KEY, json=d).json()  # noqa: E731
+        old = put(SETUP)["setup"]["products"][0]
+        made = self.web.post("/api/host/script", headers=KEY).json()
+        self.assertIn("도자기", json.dumps(made["script"], ensure_ascii=False))
+        self.web.post("/api/host/approve", headers=KEY, json={"digest": made["digest"]})
+        steel = put({**SETUP, "products": [{**SETUP["products"][0], "info": "스테인리스로 만들었다."}]})
+        self.assertNotEqual(old["id"], steel["setup"]["products"][0]["id"])
+        self.assertNotIn("도자기", json.dumps(steel["script"], ensure_ascii=False))
+        self.assertIn("스테인리스", json.dumps(steel["script"], ensure_ascii=False))
+        self.assertFalse(steel["approved"])
+
+    def test_same_product_added_back_gets_its_stories(self):
+        """빈칸이 없는 상품을 빼고 글까지 똑같이 다시 더해도 새 상품이다. 자기 이야기를 갖고 다시 승인받는다."""
+        found = {f: f"{f}은 가나다" for f in script.FIELDS}
+        goods = [{**SETUP["products"][0], "name": f"머그컵 {n}", "info": ". ".join(found.values())} for n in "가나다"]
+
+        async def brain(model, messages, limit):  # 일곱 칸을 모두 정보에서 찾은 답
+            return json.dumps({"fields": {f"p{i}": found for i in range(1, 4)}}, ensure_ascii=False), (1, 0, 1)
+
+        for n, at, to in ((1, 0, 0), (2, 0, 0), (2, 0, 1), (2, 1, 1), (3, 0, 0), (3, 0, 2), (3, 1, 1), (3, 1, 2), (3, 2, 2)):
+            with self.subTest(상품=n, 뺀_자리=at, 더한_자리=to), TestClient(create(brain, FakeVoice(), KEY["X-Host-Key"], usage=None)) as web:
+                call = lambda method, path, d=None: web.request(method, f"/api/host/{path}", headers=KEY, json=d).json()  # noqa: E731
+                call("POST", "new")
+                call("PUT", "setup", {**SETUP, "products": goods[:n]})
+                call("POST", "approve", {"digest": call("POST", "script")["digest"]})
+                kept = call("GET", "show")["setup"]["products"]
+                self.assertEqual([[]] * n, [p["blanks"] for p in kept])
+                self.assertTrue(call("PUT", "setup", {**SETUP, "products": kept})["approved"])  # 그대로 저장하면 승인이 남는다
+                back = {k: v for k, v in kept.pop(at).items() if k != "id"}
+                kept.insert(to, back)
+                now = call("PUT", "setup", {**SETUP, "products": kept})
+                self.assertFalse(now["approved"])
+                self.assertEqual({p["id"] for p in now["setup"]["products"]}, {t["product"] for t in now["script"]["topics"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

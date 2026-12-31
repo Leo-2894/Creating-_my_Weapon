@@ -1,0 +1,26 @@
+header { display: flex; gap: 16px; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--card); position: sticky; top: 0; z-index: 2; }
+header h1 { font-size: 19px; flex: 1; } #cost { font-size: 14px; color: var(--soft); }
+main, #login { max-width: 980px; margin: 0 auto; padding: 16px; } #login p { margin: 8px 0; } #loginForm { display: flex; gap: 8px; }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin-bottom: 16px; display: grid; gap: 12px; }
+.panel h2 { font-size: 18px; } label { display: grid; gap: 4px; font-weight: 600; font-size: 15px; } label input, label textarea, label select { font-weight: 400; }
+.two { display: grid; grid-template-columns: 1fr 260px; gap: 20px; } .two > div { display: grid; gap: 12px; align-content: start; }
+.character { background: linear-gradient(160deg, #fff1e6, #ffc9a3); border-radius: 14px; padding: 10px; min-height: 260px; --tall: 300px; cursor: crosshair; }
+#flatMouth { display: grid; gap: 12px; } #moving, #voiceBox { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; } #moving h3 { font-size: 16px; } fieldset { border: 0; padding: 0; margin: 0; } legend { font-weight: 600; font-size: 15px; } fieldset label { display: flex; align-items: center; min-height: 40px; } input[type=radio] { width: 20px; height: 20px; }
+#login2 { background: #fff3bf; border-radius: 12px; padding: 12px; } #wish { flex: 1; min-width: 220px; }
+#poses { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; } #poses figure { margin: 0; border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: grid; gap: 6px; align-content: start; font-size: 14px; }
+#poses .shot { position: relative; background: var(--paper); border-radius: 8px; aspect-ratio: 820 / 1024; cursor: crosshair; display: grid; place-items: center; text-align: center; color: var(--soft); } #poses .shot img { width: 100%; display: block; } #poses .shot i { position: absolute; width: 5px; height: 5px; border-radius: 50%; background: var(--main); translate: -50% -50%; } #poses .off img { opacity: .3; } #poses button { padding: 4px 10px; min-height: 34px; }
+.bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .short { max-width: 160px; } .info { color: var(--soft); font-size: 14px; white-space: pre-line; }
+.good { border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: grid; gap: 10px; margin-bottom: 10px; }
+#catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 10px; } #catalog figure { margin: 0; border: 1px solid var(--line); border-radius: 14px; padding: 10px; display: grid; gap: 6px; align-content: start; } #catalog figure.on { border: 2px solid var(--main); padding: 9px; }
+#catalog img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: var(--paper); } #catalog small { color: var(--soft); } #catalog .bar button { padding: 4px 10px; min-height: 36px; } .panel h3 { font-size: 16px; }
+dialog { border: 0; border-radius: 16px; padding: 18px; width: min(760px, 94vw); max-height: 90vh; overflow: auto; } dialog::backdrop { background: #0006; } dialog > .bar { margin-top: 12px; } .wrong { color: var(--bad); white-space: pre-line; }
+.nums { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 10px; } .photos { display: flex; gap: 8px; flex-wrap: wrap; }
+.photos figure { margin: 0; width: 110px; font-size: 12px; color: var(--soft); } .photos img { width: 110px; height: 90px; object-fit: contain; background: var(--paper); border-radius: 8px; }
+.solid { height: 220px; max-width: 320px; background: var(--paper); border-radius: 10px; }
+.blanks { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; background: #fff9db; border-radius: 12px; padding: 12px; }
+.topic { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 8px; display: grid; gap: 6px; } .topic .bar input[type=text] { flex: 1; font-weight: 700; }
+.topic .bar label { display: flex; align-items: center; } input[type=checkbox] { width: 20px; height: 20px; } input[type=range] { padding: 0; }
+#draft.writing [inert] > * { opacity: .45; } #draft.writing .panel[inert]::before { content: "대본을 쓰는 동안 잠가 둡니다. 다 쓰면 다시 고칠 수 있어요."; position: sticky; top: 72px; z-index: 1; background: #fff3bf; border-radius: 12px; padding: 12px; font-weight: 700; }
+#alert { background: #ffe3e3; color: var(--bad); padding: 12px 20px; white-space: pre-line; position: sticky; top: 64px; z-index: 2; } #ready { color: var(--good); font-weight: 700; } #now { font-size: 18px; line-height: 1.5; }
+@media (max-width: 720px) { .two, .nums { grid-template-columns: 1fr; } }
+.two > .character { align-content: stretch; } /* 3D가 칸을 채운다 */
