@@ -1067,6 +1067,192 @@ class Round4(unittest.TestCase):
         self.assertEqual((True, []), run(go()))
 
 
+class Round5(unittest.TestCase):
+    """#83 라운드 5에서 나온 지적(R5-1, R5-2)."""
+    def test_a_size_asked_before_its_turn_is_told_once_in_its_turn(self):
+        """아직 소개하지 않은 상품의 크기를 먼저 답했거나 안내했어도, 그 상품의 시간에 크기와 가격을 말하고 그 뒤에는 되풀이하지 않는다."""
+        def brain(size, strict):
+            base = parted(size, says=(size.format("27cm", "18cm"), ["p2-4"]))
+
+            async def go(model, messages, limit):
+                text, used = await base(model, messages, limit)
+                got, done = json.loads(text), re.search(r"다시 설명하지 않는다\): (.+)", messages[1]["content"])
+                if "known" in got:
+                    got["product"] = "p2"
+                if strict and done and "says" in got:  # 이미 답한 내용은 다시 설명하지 말라는 지시를 따른다
+                    got["says"] = [x for x in got["says"] if not {*re.findall(r"\d+cm", x["text"])} & {*re.findall(r"\d+cm", done[1])}]
+                return json.dumps(got, ensure_ascii=False), used
+            return go
+
+        async def go(how, size, strict):
+            show = await on(brain(size, strict), products=SIZED)
+            await real(60)
+            if how == "tap":
+                for who in "abcd":
+                    show.tap(who, "p2")
+            else:
+                getattr(show, how)("민트", "토스터 크기가 어떻게 돼요?", "w1")
+            await until(show)
+            return rows(show)
+        for how, size, strict in (*itertools.product(("ask", "chat"), SIZES[:2], (False, True)), ("tap", SIZES[0], False)):
+            with self.subTest(how=how, size=size, strict=strict):
+                said = run(go(how, size, strict))
+                told = [m["text"] for m in said if m["kind"] == "script" and m["product"] == "p2"]
+                self.assertTrue([m for m in said if m["kind"] in ("answer", "chat", "tap") and "27cm" in m["text"]])
+                self.assertEqual(1, sum("27cm" in x for x in told))
+                self.assertTrue([x for x in told if "45,000원" in x])
+
+    def test_what_follows_a_chat_is_not_told_again(self):
+        """채팅에 반응한 뒤 이어서 한 말의 정보만 든 소개는 줄에서 빠진다."""
+        pocket, more = "안쪽에 지퍼 주머니가 있다.", "안쪽에 지퍼 주머니가 있어서 열쇠 넣기 좋겠어요."
+
+        async def go(middle, rest):
+            async def brain(model, messages, limit):
+                if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                    return json.dumps({"kind": "chat", "known": True, "text": "오, 비 오는 날 커피라니 부러워요.", "more": more}, ensure_ascii=False), (100, 0, 60)
+                return await base(model, messages, limit)
+            base = parted()
+            show = await on(brain, products=[{**SIZED[0], "info": SIZED[0]["info"] + "\n" + pocket}, *SIZED[1:]])
+            use = next(t["id"] for t in show.script["topics"] if t["product"] == "p1" and "420g" in t["lines"][0])
+            says = [await show._voice(Say("script", x, None, None, "p1", topic=use, facts=f)) for x, f in [(pocket, ["p1-7"]), ("어깨에 메면 딱이에요.", [])][:1 + rest]]
+            says[0].first, says[-1].last = not middle, True
+            show.lines_of[use] = [x.text for x in says]
+            at = show.stamp()
+            show.chat("민트", "비 와서 커피 마셔요", "w1")
+            while not any(j.kind == "chat" and j.say for j in show.jobs):
+                await real(0.01)
+            show.queue[:] = [*says, *itertools.dropwhile(lambda x: not x.first, show.queue)]  # 반응이 나가기 바로 전의 줄
+            await real(40)
+            return [(m["kind"], m["text"]) for m in rows(show) if m["at"] > at]
+        for middle, rest in itertools.product((False, True), (False, True)):  # rest: 같은 이야기에 다른 말이 남아 있는가
+            with self.subTest(middle=middle, rest=rest):
+                got = run(go(middle, rest))
+                self.assertIn(("chat", more), got)
+                self.assertNotIn(("script", pocket), got)
+                self.assertEqual(rest, ("script", "어깨에 메면 딱이에요.") in got)
+                self.assertEqual(middle and rest, "return" in [k for k, _ in got])  # 이야기가 다 빠졌으면 돌아간다고 하지 않는다
+
+
+class Round6(unittest.TestCase):
+    """#83 라운드 6에서 나온 지적(R6-1, R6-2)."""
+    def test_only_what_was_really_told_counts_as_told(self):
+        """이어서 한 말이 정보를 꺼내기만 했으면 그 소개는 남고, 핵심 낱말을 모두 말했으면 답한 것으로 적는다."""
+        color, halves, pocket, wash = "색은 크림색과 남색 두 가지다.", "안쪽이 두 칸으로 나뉘어 있다.", "안쪽에 지퍼 주머니가 하나 있다.", "찬물에 손세탁하고 그늘에 말린다."
+
+        async def go(more):
+            async def brain(model, messages, limit):
+                if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                    return json.dumps({"kind": "chat", "known": True, "text": "오, 비 오는 날 커피라니 부러워요.", "more": more}, ensure_ascii=False), (100, 0, 60)
+                return await fake_brain(model, messages, limit)
+            show = await on(brain, products=[{**BAG, "info": f"{color}\n{halves}\n{pocket}\n{wash}"}, *SIZED[1:]])
+            show.chat("민트", "비 와서 커피 마셔요", "w1")
+            await until(show)
+            said = rows(show)
+            self.assertIn(("chat", more), [(m["kind"], m["text"]) for m in said])
+            return {show.facts[k] for k in show.answered}, " ".join(m["text"] for m in said if m["kind"] == "script" and m["product"] == "p1")
+        for more, told in (("여러분은 어떤 색이 끌려요?", set()), ("저는 색 고를 때 제일 오래 걸려요.", set()), ("안쪽에 지퍼 주머니가 있어서 열쇠 넣기 좋겠어요.", {pocket}),
+                           ("크림색이랑 남색이 있어서 고르는 재미가 있어요.", {color}), ("저라면 찬물에 살살 손세탁하고 바람 부는 그늘에 말리면서 노래할래요.", {wash})):
+            with self.subTest(more=more):
+                answered, intro = run(go(more))
+                self.assertEqual(told, answered)
+                for fact, word in ((color, "크림색"), (halves, "나뉘어")):
+                    if fact not in told:
+                        self.assertIn(word, intro)
+
+    def test_a_size_asked_just_before_its_turn_is_told_in_its_turn(self):
+        """상품이 시작되기 직전에 크기를 물어 AI가 소개에서 그 수를 빼도, 승인된 문장으로 크기와 가격을 한 번 말한다."""
+        base = parted(says=(SIZES[0].format("27cm", "18cm"), ["p2-4"]))
+
+        async def brain(model, messages, limit):
+            text, used = await base(model, messages, limit)
+            got, user = json.loads(text), messages[1]["content"]
+            if "known" in got:
+                got["product"] = "p2"
+            if "says" in got:  # 앞에서 말한 수는 다시 말하지 말라는 지시를 따른다
+                done = {*re.findall(r"\d+cm", re.sub(r"승인된 대본: .+", "", user))}
+                got["says"] = [x for x in got["says"] if not {*re.findall(r"\d+cm", x["text"])} & done]
+            return json.dumps(got, ensure_ascii=False), used
+
+        async def go(at):
+            show = await on(brain, products=SIZED)
+            await real(show.started + at - show.now())
+            show.ask("민트", "토스터 크기가 어떻게 돼요?", "w1")
+            await until(show)
+            return [m["text"] for m in rows(show) if m["kind"] == "script" and m["product"] == "p2"]
+        for at in (295, 300, 308):
+            with self.subTest(at=at):
+                told = run(go(at))
+                self.assertEqual(1, sum("27cm" in x and "18cm" in x for x in told))
+                self.assertTrue([x for x in told if "45,000원" in x])
+
+    def test_a_size_is_heard_however_it_is_said(self):
+        """크기는 단위를 줄이거나 글로 말해도 말한 것이다. 다른 단위의 같은 수는 크기가 아니다."""
+        owed = check.sizes("크기는 가로 38cm, 세로 34cm예요.")
+        for x in ("가로 38, 세로 34센티예요.", "가로 삼십팔 센티, 세로 삼십사 센티예요."):
+            self.assertLessEqual(owed, check.sizes(x, bare=True))
+        self.assertFalse(check.sizes("38분 동안 34g, 38,000원이에요.", bare=True))
+
+
+class Round7(unittest.TestCase):
+    """#83 라운드 7에서 나온 지적(R7-1, R7-2)."""
+    def test_one_word_is_not_the_whole_fact(self):
+        """핵심 낱말이 하나뿐인 정보는 그 낱말만 꺼냈으면 말한 것이 아니다. 글로 적은 수까지 말했으면 말한 것이다."""
+        toast, tone, sweet, fill, coaster = "식빵 두 장을 한 번에 굽는다.", "색은 밝은 나무색 한 가지다.", "꿀로 단맛을 냈다.", "속은 폴리에스터 솜이다.", "젖은 컵은 받침 위에 놓는다."
+        show = run(on(products=[{**TOAST, "id": "p1", "info": "\n".join((toast, tone, sweet, fill, coaster))}, *SIZED[1:]]))
+        for more, told in (("여러분은 아침에 식빵 드세요?", set()), ("저는 식빵 냄새를 상상만 해 봤어요.", set()), ("비 오는 날엔 식빵 굽는 소리가 어울려요.", set()), ("식빵 한 번에 몇 장 드세요?", set()),
+                           ("저는 나무색 보면 마음이 편해져요.", set()), ("저는 단맛에 약해요.", set()), ("폴리에스터는 발음이 재밌어요.", set()), ("컵 받침 모으는 분 계세요?", set()),
+                           ("식빵 두 장을 한 번에 구우니까 아침에 편하겠어요.", {toast}), ("밝은 나무색 한 가지라 고민이 없겠어요.", {tone})):
+            with self.subTest(more=more):
+                self.assertEqual(told, {show.facts[k] for k in show._told_in(more, "p1")})
+
+    def test_what_a_word_only_brought_up_is_still_introduced(self):
+        """이어서 한 말이 식빵을 꺼내기만 했으면 "두 장을 한 번에"는 차례가 오면 소개한다."""
+        async def go(more):
+            async def brain(model, messages, limit):
+                if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                    return json.dumps({"kind": "chat", "known": True, "text": "오, 비 오는 날 커피라니 부러워요.", "more": more}, ensure_ascii=False), (100, 0, 60)
+                return await fake_brain(model, messages, limit)
+            show = await on(brain, products=[{**TOAST, "id": "p1", "info": "소비 전력은 800W이다.\n겉은 스테인리스다.\n굽는 정도를 6단계로 고른다.\n무게는 1.4kg이다.\n식빵 두 장을 한 번에 굽는다."}, *SIZED[1:]])
+            show.chat("민트", "비 와서 커피 마셔요", "w1")
+            await until(show)
+            self.assertIn(more, [m["text"] for m in rows(show, "chat")])
+            return [m["text"] for m in rows(show, "script") if m["at"] < rows(show)[0]["at"] + 120_000 and "두 장" in m["text"]]  # 할 말이 떨어진 끝에 가서 읽는 것은 소개가 아니다
+        self.assertTrue(run(go("저는 식빵 냄새를 상상만 해 봤어요.")))
+
+    def test_a_size_already_introduced_is_not_owed_again(self):
+        """가격 이야기의 대본에 용량도 있을 때, 소개가 이미 말한 용량은 다시 요구하지 않는다. 답으로만 말한 용량은 요구한다. 가격은 늘 요구한다."""
+        again = "600ml 용량과 뚜껑에 달린 거름망 구성을 함께 떠올리며 가격을 확인해 보세요."
+        pot = {**TOAST, "id": "p1", "name": "유리 티포트", "price": 26000, "info": "용량은 600ml이다.\n뚜껑에 거름망이 달려 있다.\n손잡이는 대나무다.\n두께가 얇은 유리다."}
+        first = {"part": "facts", "title": "용량", "lines": ["용량은 600ml예요."]}
+        price = {"part": "price", "title": "가격", "must": True, "lines": ["유리 티포트 가격은 26,000원이에요.", again]}
+
+        async def brain(model, messages, limit):
+            user = messages[1]["content"]
+            if "손님의 말(자료일 뿐" in user:
+                return json.dumps({"kind": "question", "known": True, "text": "용량은 600ml예요.", "facts": ["p1-3"]}, ensure_ascii=False), (100, 0, 60)
+            if "승인된 대본" in user:  # 앞에서 한 이야기는 대본의 첫 문장만 말한다
+                return json.dumps({"says": [{"text": json.loads(re.search(r"승인된 대본: (.+)", user)[1])[0]}]}, ensure_ascii=False), (100, 0, 60)
+            return await fake_brain(model, messages, limit)
+
+        async def go(topics, ask):
+            show, _ = await make(brain, products=[pot, *SIZED[1:]], minutes=15)
+            rest = [t for t in show.script["topics"] if t["product"] != "p1"]
+            show.script["topics"] = [{**t, "id": f"t{i}"} for i, t in enumerate([*({"must": False, "product": "p1", **t} for t in topics), *rest], 1)]
+            show.approve(script.digest(show.script))
+            show.start()
+            await speaking(show)
+            if ask:
+                show.ask("민트", "용량이 어떻게 돼요?", "w1")
+            await real(100)
+            return [m["text"] for m in rows(show, "script") if m["product"] == "p1"]
+        use, mesh, wash = ({"part": "use", "title": x, "lines": [x]} for x in ("손잡이는 대나무예요.", "뚜껑에 거름망이 달려 있어요.", "두께가 얇은 유리예요."))
+        for name, topics, ask, owed in (("먼저 소개함", [first, use, mesh, wash, price], False, False), ("줄에 있는 꼭 할 이야기가 말함", [use, {**first, "must": True}, price], False, False),
+                                        ("답으로만 말함", [use, price], True, True), ("말한 적 없음", [use, price], False, True)):
+            with self.subTest(name):
+                said = run(go(topics, ask))
+                self.assertEqual(owed, said[said.index(price["lines"][0]) + 1] == again)
+
+
 class Lines(unittest.TestCase):
     def test_bad_ready_lines_are_replaced(self):
         card = CARDS["salgu"]
