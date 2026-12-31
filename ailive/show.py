@@ -598,6 +598,18 @@ class Show:
                 out.add(k)
         return out
 
+    def _told_in(self, text, pid):
+        """글이 핵심 낱말과 수를 빠짐없이 말한 상품 정보의 번호. 꺼내기만 한 정보를 말한 것으로 치면 그 소개가 방송 내내 나오지 않는다."""
+        said, nums, out = keys(text), check.nums(text), set()
+        for k in self._facts_in(text, pid):
+            v = re.sub(r"이?다\.?$", "", self.facts[k])
+            words = keys(v) - keys(self.product(pid)["name"]) - {"가지", "이고"}
+            if len(words) > 2 and "가" <= v[-1:] <= "힣" and (ord(v[-1]) - 0xAC00) % 28 == 4:
+                words.discard(v.split()[-1])  # '말린다', '닫는다'는 말할 때 '말리면', '닫아서'로 바뀐다. 다른 낱말이 둘 이상 있으면 그것으로 본다
+            if words and all(any(w in s for s in said) for w in words) and check.nums(v) <= nums and (check.NOT.search(text) or not check.NOT.search(v)):
+                out.add(k)
+        return out
+
     def _about(self, text):
         """손님의 말이 가리키는 이야기. 모르면 None."""
         if PRICE.search(text):
@@ -933,7 +945,7 @@ class Show:
             if not why:
                 final = line
                 job.data["back"] = got.get("back")
-                job.data["more"] = [Say("chat", x, got.get("face"), None, shown["id"], facts=sorted(self._facts_in(x, shown["id"]))) for x in more if fine]
+                job.data["more"] = [Say("chat", x, got.get("face"), None, shown["id"], facts=sorted(self._told_in(x, shown["id"]))) for x in more if fine]
                 break
         got = got if isinstance(got, dict) else {}
         p = self.product(got.get("product")) or shown
@@ -1047,8 +1059,8 @@ class Show:
                     break
         except BrainDown:
             pass
-        if self._owed(topic) - Counter(check.won(" ".join(s.text for s in says))):
-            says = []  # 꼭 할 말(가격)이 빠졌다. 한 번 했으면 다시 요구하지 않는다: 같은 가격 문장이 되풀이된다
+        if self._owed(topic) - self._said_of(" ".join(s.text for s in says)):
+            says = []  # 꼭 할 말(가격, 크기)이 빠졌다. 한 번 했으면 다시 요구하지 않는다: 같은 가격 문장이 되풀이된다
         if not says:
             plain = self._plain(topic)
             fit = self._fit([s.text for s in plain], topic, ask, [])
@@ -1062,11 +1074,17 @@ class Show:
         return says
 
     def _owed(self, topic):
-        """이 이야기에서 꼭 말해야 하는 가격과 그 수. 견줄 때는 두 상품 모두다. 이미 했거나 가격 이야기가 아니면 없다."""
+        """이 이야기에서 꼭 말해야 하는 가격과 크기. 견줄 때는 두 상품의 가격이다. 이미 했거나 꼭 할 이야기가 아니면 없다."""
         if topic.get("part") == "both":
             return Counter(self.product(pid)["price"] for pid in topic["both"])
-        price = self.product(topic["product"])["price"]
-        return Counter([price] if topic.get("must") and not self.told.get(topic["id"]) and any(price in check.won(x) for x in topic["lines"]) else [])
+        if not self._unsaid_must(topic):
+            return Counter()
+        price, text = self.product(topic["product"])["price"], " ".join(topic["lines"])
+        return Counter([*[price] * (price in check.won(text)), *check.sizes(text)])
+
+    def _said_of(self, text):
+        """글이 말한 가격과 크기. _owed와 견준다."""
+        return Counter([*check.won(text), *check.sizes(text, bare=True)])
 
     async def _made_up(self, topic, before, ask, angle):
         """AI가 만든 이야기 하나. (쓸 수 있는 말, 맞는 말이지만 되풀이라서 뺀 것이 있는가)"""
@@ -1087,7 +1105,7 @@ class Show:
             if topic.get("part") != "bridge" and check.ORDER.search(whole):
                 continue  # 소개하는 순서는 바뀔 수 있다
             owed = self._owed(topic)
-            if whole and not self._bad(whole, heard="\n".join(guests.values()), fresh=not set(owed) & {*check.won(whole)}, pid=p["id"], topic=topic):  # 다른 상품의 가격 문장과 숫자만 달라도 처음 말하는 가격이다
+            if whole and not self._bad(whole, heard="\n".join(guests.values()), fresh=not owed.keys() & self._said_of(whole).keys(), pid=p["id"], topic=topic):  # 다른 상품의 가격 문장과 숫자만 달라도 처음 말하는 가격이다
                 cited = s["facts"] if isinstance(s.get("facts"), list) else []
                 kept = self._fit(check.sentences(whole), topic, ask, [x for _, xs, _ in picked for x in xs])
                 tired = tired or not kept
@@ -1113,8 +1131,8 @@ class Show:
         """흐름에 맞지 않는 문장을 뺀다: 물으면 안 되는 자리의 질문, 되풀이한 '정보에 없다', 세 번 이어지는 첫마디나 끝말, 이미 한 말, 방금 말한 수. ready: 앞에 이미 고른 문장"""
         out, before, owed = [], [*self.said[-2:], *(s.text for s in self.queue), *ready], self._owed(topic)
         for x in texts:
-            if (owed - Counter(check.won(" ".join([*ready, *out])))).keys() & {*check.won(x)}:
-                out.append(x)  # 처음 말하는 가격은 빼지 않는다
+            if (owed - self._said_of(" ".join([*ready, *out]))).keys() & self._said_of(x).keys():
+                out.append(x)  # 처음 말하는 가격과 크기는 빼지 않는다
                 continue
             twin = any(check.again(x, y) for y in [*self._before(x, topic["product"], topic), *ready, *out])
             if twin or self._worn(x, topic) or check.monotone(x, [*before, *out]) or check.asks(x) and (not ask or any(check.asks(y) for y in [*ready, *out])) or check.NONE.search(x) and topic["product"] in self.none_said:

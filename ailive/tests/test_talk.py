@@ -1133,6 +1133,66 @@ class Round5(unittest.TestCase):
                 self.assertEqual(middle and rest, "return" in [k for k, _ in got])  # 이야기가 다 빠졌으면 돌아간다고 하지 않는다
 
 
+class Round6(unittest.TestCase):
+    """#83 라운드 6에서 나온 지적(R6-1, R6-2)."""
+    def test_only_what_was_really_told_counts_as_told(self):
+        """이어서 한 말이 정보를 꺼내기만 했으면 그 소개는 남고, 핵심 낱말을 모두 말했으면 답한 것으로 적는다."""
+        color, halves, pocket, wash = "색은 크림색과 남색 두 가지다.", "안쪽이 두 칸으로 나뉘어 있다.", "안쪽에 지퍼 주머니가 하나 있다.", "찬물에 손세탁하고 그늘에 말린다."
+
+        async def go(more):
+            async def brain(model, messages, limit):
+                if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                    return json.dumps({"kind": "chat", "known": True, "text": "오, 비 오는 날 커피라니 부러워요.", "more": more}, ensure_ascii=False), (100, 0, 60)
+                return await fake_brain(model, messages, limit)
+            show = await on(brain, products=[{**BAG, "info": f"{color}\n{halves}\n{pocket}\n{wash}"}, *SIZED[1:]])
+            show.chat("민트", "비 와서 커피 마셔요", "w1")
+            await until(show)
+            said = rows(show)
+            self.assertIn(("chat", more), [(m["kind"], m["text"]) for m in said])
+            return {show.facts[k] for k in show.answered}, " ".join(m["text"] for m in said if m["kind"] == "script" and m["product"] == "p1")
+        for more, told in (("여러분은 어떤 색이 끌려요?", set()), ("저는 색 고를 때 제일 오래 걸려요.", set()), ("안쪽에 지퍼 주머니가 있어서 열쇠 넣기 좋겠어요.", {pocket}),
+                           ("크림색이랑 남색이 있어서 고르는 재미가 있어요.", {color}), ("저라면 찬물에 살살 손세탁하고 바람 부는 그늘에 말리면서 노래할래요.", {wash})):
+            with self.subTest(more=more):
+                answered, intro = run(go(more))
+                self.assertEqual(told, answered)
+                for fact, word in ((color, "크림색"), (halves, "나뉘어")):
+                    if fact not in told:
+                        self.assertIn(word, intro)
+
+    def test_a_size_asked_just_before_its_turn_is_told_in_its_turn(self):
+        """상품이 시작되기 직전에 크기를 물어 AI가 소개에서 그 수를 빼도, 승인된 문장으로 크기와 가격을 한 번 말한다."""
+        base = parted(says=(SIZES[0].format("27cm", "18cm"), ["p2-4"]))
+
+        async def brain(model, messages, limit):
+            text, used = await base(model, messages, limit)
+            got, user = json.loads(text), messages[1]["content"]
+            if "known" in got:
+                got["product"] = "p2"
+            if "says" in got:  # 앞에서 말한 수는 다시 말하지 말라는 지시를 따른다
+                done = {*re.findall(r"\d+cm", re.sub(r"승인된 대본: .+", "", user))}
+                got["says"] = [x for x in got["says"] if not {*re.findall(r"\d+cm", x["text"])} & done]
+            return json.dumps(got, ensure_ascii=False), used
+
+        async def go(at):
+            show = await on(brain, products=SIZED)
+            await real(show.started + at - show.now())
+            show.ask("민트", "토스터 크기가 어떻게 돼요?", "w1")
+            await until(show)
+            return [m["text"] for m in rows(show) if m["kind"] == "script" and m["product"] == "p2"]
+        for at in (295, 300, 308):
+            with self.subTest(at=at):
+                told = run(go(at))
+                self.assertEqual(1, sum("27cm" in x and "18cm" in x for x in told))
+                self.assertTrue([x for x in told if "45,000원" in x])
+
+    def test_a_size_is_heard_however_it_is_said(self):
+        """크기는 단위를 줄이거나 글로 말해도 말한 것이다. 다른 단위의 같은 수는 크기가 아니다."""
+        owed = check.sizes("크기는 가로 38cm, 세로 34cm예요.")
+        for x in ("가로 38, 세로 34센티예요.", "가로 삼십팔 센티, 세로 삼십사 센티예요."):
+            self.assertLessEqual(owed, check.sizes(x, bare=True))
+        self.assertFalse(check.sizes("38분 동안 34g, 38,000원이에요.", bare=True))
+
+
 class Lines(unittest.TestCase):
     def test_bad_ready_lines_are_replaced(self):
         card = CARDS["salgu"]
