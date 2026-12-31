@@ -1,14 +1,15 @@
 // 화면을 모르는 동작의 시험. 실행: node --test ailive/tests/core.test.mjs
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { dip, shape, warp } from '../web/core/character.mjs';
+import { bend, dip, lean, shape, warp } from '../web/core/character.mjs';
 import { snap } from '../web/core/face.mjs';
 import { createSteps, FOLLOW, plant, share, spin } from '../web/core/gait.mjs';
 import { floorOf, opaqueBox } from '../web/core/image.mjs';
 import { pickVoice } from '../web/core/player.mjs';
 import { around, clear, hands, outline, reach, readFaces, readRig, vrmBones, vrmFaces } from '../web/core/rig.mjs';
 import { createScene } from '../web/core/scene.mjs';
-import { accents, glide, life, pose, SOLID } from '../web/core/stage.mjs';
+import { accents, breath, glide, life, pose, SOLID } from '../web/core/stage.mjs';
 
 test('투명한 가장자리를 뺀 네모', () => {
   const data = new Uint8Array(6 * 5 * 4);
@@ -169,11 +170,60 @@ test('다리 뼈가 골반에 이어져 있을 때만 다리로 움직인다', (
 test('2D 그림은 발을 두고 휘며, 바뀌는 동안 입의 자리가 같다', () => {
   assert.ok(dip(-1) === 0 && dip(130) === 1 && Math.abs(dip(1200)) < 0.01);
   for (let u = 1; u < 1000; u += 1) assert.ok(Math.abs(dip(u) - dip(u - 1)) < 0.03);
-  assert.equal(warp({ x: 0.5, y: 0.2 }, { x: 0.5, y: 0.2 }, 0.8), 'skewX(0deg) scaleY(1)');
-  const [skew, tall] = warp({ x: 0.5, y: 0.2 }, { x: 0.45, y: 0.3 }, 0.8).match(/-?[\d.]+(?=deg|\))/g).map(Number);
+  const same = warp({ x: 0.5, y: 0.2 }, { x: 0.5, y: 0.2 }, 0.8);
+  assert.ok(same.tall === 1 && [0, 0.3, 0.8].every((h) => same.push(h) === 0));
+  const { tall, push } = warp({ x: 0.5, y: 0.2 }, { x: 0.45, y: 0.3 }, 0.8);
   assert.ok(Math.abs(0.98 - (0.98 - 0.2) * tall - 0.3) < 1e-9); // 높이
-  assert.ok(Math.abs(0.5 - ((0.98 - 0.3) * Math.tan((skew * Math.PI) / 180)) / 0.8 - 0.45) < 1e-9); // 옆
-  assert.ok(!shape({ tilt: 5, x: 0.05, y: 0.03, squash: 0, size: 1, weight: 1, look: 1, nod: 0, beat: 1 }, 0.8).includes('translateX'));
+  assert.ok(Math.abs(0.5 + push(0.98 - 0.2) / 0.8 - 0.45) < 1e-9); // 옆
+  assert.ok(push(0) === 0 && Math.abs(push(0.4)) < Math.abs(push(0.78)) / 6); // 발은 두고 다리는 거의 그대로다
+  const far = warp({ x: 0.48, y: 0.23 }, { x: 0.52, y: 0.16 }, 0.8); // 입의 자리가 가장 다른 두 그림
+  assert.ok((Math.atan(far.push(0.45) / 0.45) * 180) / Math.PI < 0.8);
+  assert.ok(!/translateX|rotate|skew/.test(shape({ y: 0.03, squash: 0, size: 1, nod: 0, beat: 1 })));
+});
+// 화면과 같은 차례로 1초에 60번 그려 본다. 발에서 골반과 머리까지의 선이 수직에서 벗어난 각도(도)
+const MOVES = JSON.parse(readFileSync(new URL('../motions.json', import.meta.url), 'utf8'));
+const [MOUTH, WIDE] = [0.82, 0.8];
+function lines(move, style, from = 0) {
+  const total = 1000 * move.flat.reduce((n, x) => n + x.s, 0);
+  const say = { ...long, at: from + 400, ms: total + 3000, mouth: '0123897310'.repeat(30), when: move.when, moves: move };
+  const go = glide(85, { hip: 100, chest: 125, head: 155 });
+  const out = [];
+  for (let t = from; t < from + total + 4800; t += 1000 / 60) {
+    const p = pose(say, t, () => true, style);
+    const v = go({ ...lean(p, WIDE), squash: p.squash, y: p.y, beat: p.beat, nod: p.life.nod }, 1000 / 60, p.speed);
+    const low = v.squash + Math.max(0, v.y) + 0.008 * v.beat + 0.003 * v.nod + 0.006 * breath(t); // shape()와 같다
+    const line = (h) => (Math.atan((bend(h, v, MOUTH) * (1 + low / 2)) / (h * (1 - low))) * 180) / Math.PI;
+    out.push({ hip: line(0.58 * MOUTH), head: line(MOUTH), top: line(1.15 * MOUTH), at: [bend(0.58 * MOUTH, v, MOUTH), bend(MOUTH, v, MOUTH), MOUTH * low - Math.min(0, v.y)], chest: v.chest });
+  }
+  return out;
+}
+test('모션 82개의 모든 때에 다리는 거의 서 있고 머리는 발 위에 남는다', () => {
+  assert.equal(MOVES.length, 82);
+  const [card, big] = [{ speed: 1.1, size: 0.7, rest: 1.4 }, { speed: 1.5, size: 1.5, rest: 0.5 }];
+  let most = 0;
+  for (const move of MOVES) for (const style of [undefined, card, big]) for (const from of [0, 4700]) {
+    const seen = lines(move, style, from);
+    const far = (k) => Math.max(...seen.map((x) => Math.abs(x[k])));
+    assert.ok(far('hip') <= 2, `${move.id} 골반 ${far('hip')}`);
+    assert.ok(far('head') <= 5 && far('top') <= 5, `${move.id} 머리 ${far('head')} ${far('top')}`);
+    most = Math.max(most, far('chest'));
+    for (let i = 1; i < seen.length; i += 1) assert.ok(Math.abs(seen[i].head - seen[i - 1].head) < 0.4, `${move.id} 갑자기 기운다`);
+    // 어느 2초에도 골반이나 머리가 키의 0.6% 넘게 움직인다
+    for (let i = 120; i < seen.length; i += 20) {
+      const [hip, side, up] = [0, 1, 2].map((k) => { const part = seen.slice(i - 120, i).map((x) => x.at[k]); return Math.max(...part) - Math.min(...part); });
+      assert.ok(Math.max(hip, Math.hypot(side, up)) > 0.006, `${move.id} ${style?.size} ${i} 굳는다`);
+    }
+  }
+  assert.ok(most > 4); // 허리 위는 눈에 띄게 기운다
+});
+test('몸은 골반, 가슴, 머리 순서로 휘고 꺾이는 곳이 없다', () => {
+  const v = lean({ tilt: 7, x: 0, beat: 0, solid: { tip: 0 }, life: { weight: 0, look: 0, tip: 0 } }, WIDE);
+  assert.ok(v.hip < 0 && v.chest > 4 && Math.abs(v.head) < v.chest / 3); // 골반은 반대쪽으로 빠지고 머리는 거의 바로 선다
+  const step = (h) => bend(h + 0.004, v, MOUTH) - bend(h, v, MOUTH);
+  for (let h = 0.004; h < 1; h += 0.004) assert.ok(Math.abs(step(h) - step(h - 0.004)) < 0.0001, `${h}`);
+  const at = (goal) => { const go = glide(85, { hip: 100, chest: 125, head: 155 }); go({ hip: 0, chest: 0, head: 0 }, 16); let out; for (let i = 0; i < 12; i += 1) out = go(goal, 16); return out; };
+  const late = at({ hip: 1, chest: 1, head: 1 });
+  assert.ok(late.hip > late.chest && late.chest > late.head);
 });
 
 test('브라우저가 대신 읽을 때 같은 성별의 한국어 목소리를 고른다', () => {

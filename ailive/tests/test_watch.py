@@ -27,7 +27,7 @@ addEventListener('load', async () => {
     // 화면을 꽉 채우는 상품 사진과, 화면 코드가 만드는 것과 같은 자세 그림(움직이기 전이라 transform이 없다)
     $('photo').src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900"/></svg>');
     await $('photo').decode();
-    $('character').innerHTML = `<div class="flat"><div class="body many"><div class="pose" style="z-index:1"><img src="${$('photo').src}"></div></div></div>`;
+    $('character').innerHTML = `<div class="flat"><div class="body many"><div class="pose" style="z-index:1"><img src="${$('photo').src}"><canvas></canvas></div></div></div>`;
     await d.querySelector('.pose img').decode();
     $('caption').textContent = '자막이 두 줄이 될 만큼 긴 말을 합니다. '.repeat(3);
     $('askedWho').textContent = '손님'; $('askedText').textContent = '질문입니다. '.repeat(9); $('toast').textContent = '세 개 팔렸어요';
