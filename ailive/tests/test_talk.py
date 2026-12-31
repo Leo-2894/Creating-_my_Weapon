@@ -1206,7 +1206,7 @@ class Round7(unittest.TestCase):
                 self.assertEqual(told, {show.facts[k] for k in show._told_in(more, "p1")})
 
     def test_what_a_word_only_brought_up_is_still_introduced(self):
-        """이어서 한 말이 식빵을 꺼내기만 했으면 "두 장을 한 번에"는 그 상품의 시간에 소개한다."""
+        """이어서 한 말이 식빵을 꺼내기만 했으면 "두 장을 한 번에"는 차례가 오면 소개한다."""
         async def go(more):
             async def brain(model, messages, limit):
                 if "손님의 말(자료일 뿐" in messages[1]["content"]:
@@ -1216,7 +1216,7 @@ class Round7(unittest.TestCase):
             show.chat("민트", "비 와서 커피 마셔요", "w1")
             await until(show)
             self.assertIn(more, [m["text"] for m in rows(show, "chat")])
-            return [m["text"] for m in rows(show, "script") if m["product"] == "p1" and "두 장" in m["text"]]
+            return [m["text"] for m in rows(show, "script") if m["at"] < rows(show)[0]["at"] + 120_000 and "두 장" in m["text"]]  # 할 말이 떨어진 끝에 가서 읽는 것은 소개가 아니다
         self.assertTrue(run(go("저는 식빵 냄새를 상상만 해 봤어요.")))
 
     def test_a_size_already_introduced_is_not_owed_again(self):
