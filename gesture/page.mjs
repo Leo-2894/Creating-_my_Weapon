@@ -1,9 +1,8 @@
-// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs, 손 기록은 record.mjs, 영상 위의 손 표시는 overlay.mjs, 구체와 실행 효과는 hologram.mjs가 정한다.
+// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs, 손 기록은 record.mjs, 손 표시와 실행 효과는 hologram.mjs가 정한다.
 import { ACTIONS, CONFIG, TAKES, createRecognizer, createTracker, labelOf, pack, unpack } from './motion.mjs';
 import { createRegistration } from './register.mjs';
 import { createExam, reportTables, reportText } from './exam.mjs';
 import { RECORD_PLAN, createRecording } from './record.mjs';
-import { createOverlay } from './overlay.mjs';
 import { createHologram, whoMoved } from './hologram.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -48,7 +47,7 @@ const RUN = {
 };
 
 const hologram = createHologram({
-  stage: $('stage'), canvas: $('hologram'), view: $('view'), title: $('effect'), product: $('productPanel'), chat: $('chat'), dialog: $('confirm'),
+  stage: $('stage'), canvas: $('hologram'), view: $('view'), title: $('effect'), product: $('productPanel'), chat: $('chat'), dialog: $('confirm'), marks: $('marks'),
 });
 // 효과가 크게 보여 줄 이름. 실행한 뒤에 부른다.
 const nameOf = (id) => (id === 'chat' ? `채팅 ${$('chat').hidden ? '숨김' : '보임'}` : labelOf(id));
@@ -192,7 +191,6 @@ let stream = null;
 let recognize = null; // 등록한 모션을 알아보는 규칙. null이면 다음 화면에서 새로 만든다
 const track = createTracker(); // 효과를 시작할 손을 찾는 데만 쓴다
 let frame = 0;
-const overlay = createOverlay($('overlay'));
 
 async function startCamera() {
   $('error').hidden = true;
@@ -209,6 +207,7 @@ async function startCamera() {
     $('video').srcObject = stream;
     await $('video').play();
     recognize = null;
+    hologram.camera(true);
     frame = $('video').requestVideoFrameCallback(look);
   } catch (e) {
     stopCamera();
@@ -222,7 +221,7 @@ function stopCamera() {
   stream?.getTracks().forEach((track) => track.stop());
   stream = null;
   $('video').srcObject = null;
-  overlay.clear();
+  hologram.camera(false);
   if (exam) finishExam();
   if (recording) finishRecording();
   closeRegistration();
@@ -248,7 +247,6 @@ function look() {
     return;
   }
   const now = performance.now();
-  overlay.draw(now, hands, video.videoWidth, video.videoHeight);
   hologram.follow(hands, wide);
   const tracks = track(now, hands);
   if (recording) {

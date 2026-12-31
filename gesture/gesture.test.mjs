@@ -754,6 +754,16 @@ test('한두 화면만 놓친 손은 길이 이어지고, 0.2초 넘게 사라�
   }
 });
 
+test('빛 꼬리에 쓰는 길은 놓친 손의 것도 이어질 수 있는 0.2초 동안 남고, 관절을 함께 준다', () => {
+  const step = createTrails(true);
+  const hands = Array.from({ length: 5 }, (_, i) => spot(0.3 + i * 0.01));
+  hands.forEach((points, i) => step(i * FRAME, [points]));
+  const [kept] = step(160 + CONFIG.lostMs, []);
+  assert.deepEqual(kept.map(({ points }) => points), hands);
+  assert.equal(kept.at(-1).t, 160);
+  assert.deepEqual(step(161 + CONFIG.lostMs, []), []);
+});
+
 test('손 옆에 다른 손이 나타나면 원래 손의 길은 그대로이고, 나타난 손은 새로 시작한다', () => {
   const step = createTrails();
   for (let i = 0; i < 10; i += 1) step(i * FRAME, [spot(0.5)]);
