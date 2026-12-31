@@ -126,7 +126,6 @@ function refresh() {
   }
   $('camera').textContent = stream ? '카메라 끄기' : '카메라 켜기';
   $('camera').disabled = busy;
-  $('config').hidden = Boolean(recording); // 앞뒤로 멈추라는 글이라 손 기록 중에는 감춘다
   $('record').textContent = recording ? '기록 그만두기' : '손 기록';
   $('record').disabled = closing || (!recording && (!stream || busy));
   $('exam').textContent = exam ? '시험 그만두기' : '시험 시작';
@@ -294,8 +293,8 @@ function showRegistration() {
   const name = `"${labelOf(registering)}" 모션`;
   const left = Math.ceil(v.leftMs / 1000);
   const [big, small, proceed] = {
-    count: [String(left), `${name} ${v.take}/${TAKES}번째. 손을 화면 안에 들고 멈춘 채 기다리세요.`],
-    take: ['지금!', `${name} ${v.take}/${TAKES}번째. 모션을 한 번 하고 그대로 멈추세요.`],
+    count: [String(left), `${name} ${v.take}/${TAKES}번째. 손을 화면 안에 들고 기다리세요.`],
+    take: ['지금!', `${name} ${v.take}/${TAKES}번째. 모션을 한 번 하세요. 앞뒤로 멈추지 않아도 됩니다. 남은 시간 ${left}초`],
     rejected: ['다시 해 주세요', v.retry ? `${v.reason} 손을 들고 있으면 잠시 뒤 저절로 다시 시작합니다.` : v.reason, '다시 하기'],
     checkReady: ['세 번 모두 됐습니다', '이제 30초 동안 이 모션을 하지 않고 평소처럼 설명해 보세요. 잘못 알아보는지 셉니다.', '검사 시작'],
     check: ['평소처럼 설명하세요', `남은 시간 ${left}초 · 잘못 알아본 수 ${v.wrong}번`],
@@ -335,8 +334,8 @@ function showGuide() {
   const [big, small] = {
     ready: isTalk
       ? ['상품을 들고 평소처럼 설명할 준비를 하세요', '등록한 모션은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.']
-      : ['상품을 들고 모션을 할 준비를 하세요', '안내가 나오면 그 기능에 등록한 모션을 한 번 하고 멈추세요. 준비되면 "준비됐어요"를 누르세요.'],
-    rest: ['손을 멈추고 기다리세요', count],
+      : ['상품을 들고 모션을 할 준비를 하세요', '안내가 나오면 그 기능에 등록한 모션을 한 번 하세요. 준비되면 "준비됐어요"를 누르세요.'],
+    rest: ['다음 안내를 기다리세요', count],
     go: [`${name}!`, count],
     talk: ['상품을 들고 평소처럼 설명하세요', `남은 시간 ${Math.floor(Math.ceil(v.leftMs / 1000) / 60)}분 ${Math.ceil(v.leftMs / 1000) % 60}초`],
   }[v.phase];
@@ -471,7 +470,7 @@ window.addEventListener('beforeunload', (e) => { if (recording) e.preventDefault
 
 // ---- 시작 ----
 
-$('config').textContent = `모션은 ${CONFIG.minMs / 1000}~${CONFIG.maxMs / 1000}초로 하고, 하기 전과 한 뒤에 손을 ${CONFIG.stillMs / 1000}초 넘게 멈춰야 알아봅니다.`;
+$('config').textContent = `모션은 ${CONFIG.minMs / 1000}~${CONFIG.maxMs / 1000}초로 합니다. 앞뒤로 멈추지 않아도 됩니다.`;
 showProduct();
 loadMotions();
 buildRows();

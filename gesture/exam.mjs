@@ -100,14 +100,14 @@ export function createExam(plan = PLAN) {
   };
 }
 
-const sec = (ms, digits = 2) => (ms === null ? '-' : `${(ms / 1000).toFixed(digits)}초`);
+const sec = (ms) => (ms === null ? '-' : `${(ms / 1000).toFixed(2)}초`);
 
 // 화면의 표와 복사할 글이 같은 내용을 쓴다. 횟수, 시간, 기준값만 담고 손 좌표는 담지 않는다.
 export function reportTables(r) {
   return [
     { title: `조건 (${r.finished ? '끝까지 함' : '끝까지 하지 않음'})`,
-      head: ['모션 앞뒤로 멈추는 시간', '모션의 길이', '같은 모션으로 보는 차이', '움직인 폭', '걸린 시간'],
-      rows: [[sec(CONFIG.stillMs, 1), `${CONFIG.minMs / 1000}~${CONFIG.maxMs / 1000}초`, `${CONFIG.sameMax} 이하`, `${CONFIG.sizeMax}배 안`, `${CONFIG.tempoMax}배 안`]] },
+      head: ['모션의 길이', '같은 모션으로 보는 차이', '움직인 폭', '걸린 시간'],
+      rows: [[`${CONFIG.minMs / 1000}~${CONFIG.maxMs / 1000}초`, `${CONFIG.sameMax} 이하`, `${CONFIG.sizeMax}배 안`, `${CONFIG.tempoMax}배 안`]] },
     { title: '상품을 든 채 한 모션', head: ['모션', '잰 횟수', '성공', '기준', '다른 모션으로 알아봄', '안내 전에 알아봄', '모션을 시작해 알아볼 때까지(가운데 값)'],
       rows: [
         ...r.rows.map((x) => [labelOf(x.target), `${x.tries}/${r.plan.tries}`, `${x.ok}번`, `${r.plan.okMin}번 이상`, `${x.wrong}번`, `${x.early}번`, sec(x.medianMs)]),
