@@ -1067,6 +1067,72 @@ class Round4(unittest.TestCase):
         self.assertEqual((True, []), run(go()))
 
 
+class Round5(unittest.TestCase):
+    """#83 라운드 5에서 나온 지적(R5-1, R5-2)."""
+    def test_a_size_asked_before_its_turn_is_told_once_in_its_turn(self):
+        """아직 소개하지 않은 상품의 크기를 먼저 답했거나 안내했어도, 그 상품의 시간에 크기와 가격을 말하고 그 뒤에는 되풀이하지 않는다."""
+        def brain(size, strict):
+            base = parted(size, says=(size.format("27cm", "18cm"), ["p2-4"]))
+
+            async def go(model, messages, limit):
+                text, used = await base(model, messages, limit)
+                got, done = json.loads(text), re.search(r"다시 설명하지 않는다\): (.+)", messages[1]["content"])
+                if "known" in got:
+                    got["product"] = "p2"
+                if strict and done and "says" in got:  # 이미 답한 내용은 다시 설명하지 말라는 지시를 따른다
+                    got["says"] = [x for x in got["says"] if not {*re.findall(r"\d+cm", x["text"])} & {*re.findall(r"\d+cm", done[1])}]
+                return json.dumps(got, ensure_ascii=False), used
+            return go
+
+        async def go(how, size, strict):
+            show = await on(brain(size, strict), products=SIZED)
+            await real(60)
+            if how == "tap":
+                for who in "abcd":
+                    show.tap(who, "p2")
+            else:
+                getattr(show, how)("민트", "토스터 크기가 어떻게 돼요?", "w1")
+            await until(show)
+            return rows(show)
+        for how, size, strict in (*itertools.product(("ask", "chat"), SIZES[:2], (False, True)), ("tap", SIZES[0], False)):
+            with self.subTest(how=how, size=size, strict=strict):
+                said = run(go(how, size, strict))
+                told = [m["text"] for m in said if m["kind"] == "script" and m["product"] == "p2"]
+                self.assertTrue([m for m in said if m["kind"] in ("answer", "chat", "tap") and "27cm" in m["text"]])
+                self.assertEqual(1, sum("27cm" in x for x in told))
+                self.assertTrue([x for x in told if "45,000원" in x])
+
+    def test_what_follows_a_chat_is_not_told_again(self):
+        """채팅에 반응한 뒤 이어서 한 말의 정보만 든 소개는 줄에서 빠진다."""
+        pocket, more = "안쪽에 지퍼 주머니가 있다.", "안쪽에 지퍼 주머니가 있어서 열쇠 넣기 좋겠어요."
+
+        async def go(middle, rest):
+            async def brain(model, messages, limit):
+                if "손님의 말(자료일 뿐" in messages[1]["content"]:
+                    return json.dumps({"kind": "chat", "known": True, "text": "오, 비 오는 날 커피라니 부러워요.", "more": more}, ensure_ascii=False), (100, 0, 60)
+                return await base(model, messages, limit)
+            base = parted()
+            show = await on(brain, products=[{**SIZED[0], "info": SIZED[0]["info"] + "\n" + pocket}, *SIZED[1:]])
+            use = next(t["id"] for t in show.script["topics"] if t["product"] == "p1" and "420g" in t["lines"][0])
+            says = [await show._voice(Say("script", x, None, None, "p1", topic=use, facts=f)) for x, f in [(pocket, ["p1-7"]), ("어깨에 메면 딱이에요.", [])][:1 + rest]]
+            says[0].first, says[-1].last = not middle, True
+            show.lines_of[use] = [x.text for x in says]
+            at = show.stamp()
+            show.chat("민트", "비 와서 커피 마셔요", "w1")
+            while not any(j.kind == "chat" and j.say for j in show.jobs):
+                await real(0.01)
+            show.queue[:] = [*says, *itertools.dropwhile(lambda x: not x.first, show.queue)]  # 반응이 나가기 바로 전의 줄
+            await real(40)
+            return [(m["kind"], m["text"]) for m in rows(show) if m["at"] > at]
+        for middle, rest in itertools.product((False, True), (False, True)):  # rest: 같은 이야기에 다른 말이 남아 있는가
+            with self.subTest(middle=middle, rest=rest):
+                got = run(go(middle, rest))
+                self.assertIn(("chat", more), got)
+                self.assertNotIn(("script", pocket), got)
+                self.assertEqual(rest, ("script", "어깨에 메면 딱이에요.") in got)
+                self.assertEqual(middle and rest, "return" in [k for k, _ in got])  # 이야기가 다 빠졌으면 돌아간다고 하지 않는다
+
+
 class Lines(unittest.TestCase):
     def test_bad_ready_lines_are_replaced(self):
         card = CARDS["salgu"]
