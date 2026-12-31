@@ -1,4 +1,4 @@
-// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길, 손 기록의 테스트. 실행: node --test gesture/gesture.test.mjs
+// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길, 실행 효과의 자리, 손 기록의 테스트. 실행: node --test gesture/gesture.test.mjs
 // 손 좌표는 모두 지어낸 것이다. 통과해도 실제 손을 잘 알아본다는 증거는 아니다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,10 +6,11 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ACTIONS, CONFIG, TAKES, createRecognizer, pack, sameMotion, unpack } from './motion.mjs';
+import { ACTIONS, CONFIG, TAKES, createRecognizer, createTracker, pack, sameMotion, unpack } from './motion.mjs';
 import { STEPS, createRegistration } from './register.mjs';
 import { PLAN, createExam, reportText } from './exam.mjs';
 import { TRAIL_MS, createTrails } from './overlay.mjs';
+import { toScreen, whoMoved } from './hologram.mjs';
 import { RECORD_PLAN, createRecording } from './record.mjs';
 import { createPage } from './serve.mjs';
 
@@ -758,6 +759,55 @@ test('손 옆에 다른 손이 나타나면 원래 손의 길은 그대로이고
   for (let i = 0; i < 10; i += 1) step(i * FRAME, [spot(0.5)]);
   const trails = step(400, [spot(0.7), spot(0.5)]);
   assert.deepEqual(trails.map((trail) => [trail.length, trail.at(-1).at]), [[11, knuckle(spot(0.5))], [1, knuckle(spot(0.7))]]);
+});
+
+// ---- 실행 효과의 자리 ----
+
+test('효과의 자리는 영상처럼 좌우가 뒤집히고, 영상이 상자보다 넓거나 좁아도 영상 위에 놓인다', () => {
+  const box = { left: 100, top: 10, width: 400, height: 300 };
+  assert.deepEqual(toScreen([0, 0], 4 / 3, box), [500, 10]); // 영상의 왼쪽 위는 화면의 오른쪽 위다
+  assert.deepEqual(toScreen([4 / 3, 1], 4 / 3, box), [100, 310]);
+  assert.deepEqual(toScreen([2, 0.5], 2, box), [100, 160]);
+  assert.deepEqual(toScreen([2, 0], 2, box), [100, 60]); // 위아래가 남는다
+  assert.deepEqual(toScreen([0, 0.5], 1, box), [450, 160]); // 양옆이 남는다
+});
+
+// 실행될 때까지 두 규칙에 같은 손을 넣고, 효과를 시작할 손을 묻는다.
+function moverOf(scenes) {
+  const [track, step] = [createTracker(), createRecognizer(MOTIONS)];
+  for (const [i, hands] of scenes.entries()) {
+    const tracks = track(i * FRAME, hands);
+    const { fired, startedAt } = step(i * FRAME, hands);
+    if (fired) return { fired, hands, ...whoMoved(tracks, i * FRAME, startedAt, MOTIONS[fired]) };
+  }
+  return null;
+}
+
+test('효과는 모션을 한 손에서, 그 손이 움직인 쪽으로 시작한다', () => {
+  for (const [name, id, [dx, dy]] of [['right', 'next', [1, 0]], ['up', 'end', [0, -1]]]) {
+    const { fired, hands, points, dir } = moverOf(alone(motion(name)));
+    assert.equal(fired, id);
+    assert.equal(points, hands[0]);
+    assert.ok(Math.hypot(dir[0] - dx, dir[1] - dy) < 0.1, `${name}: ${dir}`);
+  }
+});
+
+test('두 손이 보이면 더 크게 움직인 손이 아니라 등록한 모션을 한 손에서 시작한다', () => {
+  const scenes = motion('right').map((p, i) => [hand([3 * Math.sin(i / 5), 0], { at: [0.9, 0.3] }), hand(p, { at: [0.3, 0.75] })]);
+  for (const order of [(h) => h, (h) => h.toReversed()]) {
+    const { fired, hands, points, dir } = moverOf(scenes.map(order));
+    assert.equal(fired, 'next');
+    assert.equal(points, order(hands)[1]);
+    assert.ok(dir[0] > 0.9, `${dir}`);
+  }
+});
+
+test('제자리에서 한 모션은 방향이 없고, 손이 없으면 효과를 시작할 손도 없다', () => {
+  const track = createTracker();
+  let tracks;
+  for (let i = 0; i <= 10; i += 1) tracks = track(i * FRAME, [hand([0, 0], { shape: i < 5 ? OPEN : FIST })]);
+  assert.equal(whoMoved(tracks, 10 * FRAME, 0, MOTIONS.next).dir, null);
+  assert.equal(whoMoved(track(11 * FRAME, []), 11 * FRAME, 0, MOTIONS.next), null);
 });
 
 // ---- 손 기록 (R-1) ----

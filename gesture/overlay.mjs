@@ -49,12 +49,14 @@ export function createOverlay(canvas) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, width, height);
       ctx.scale(height, height);
-      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'butt'; // 옅은 선의 둥근 끝이 겹치면 점으로 보인다
       for (const trail of step(t, hands)) {
-        for (let i = 1; i < trail.length; i += 1) line([trail[i - 1].at, trail[i].at], `rgb(255 200 0 / ${1 - trail[i].age})`, 0.016);
+        for (let i = 1; i < trail.length; i += 1) line([trail[i - 1].at, trail[i].at], `rgb(255 142 38 / ${0.8 * (1 - trail[i].age)})`, 0.014);
       }
-      // 밝은 옷과 어두운 배경에서 모두 보이게 어두운 테두리를 먼저 그린다.
-      for (const [color, w] of [['rgb(0 0 0 / .6)', 0.014], ['#3df5ff', 0.007]]) {
+      ctx.lineCap = 'round';
+      // 밝은 옷과 어두운 배경에서 모두 보이게 어두운 테두리를 먼저 그리고, 그 위에 넓고 옅은 빛과 밝은 선을 겹친다.
+      for (const [color, w] of [['rgb(0 0 0 / .5)', 0.016], ['rgb(255 142 38 / .35)', 0.03], ['#ffe2b0', 0.006]]) {
         for (const points of hands) for (const bone of BONES) line(bone.map((j) => points[j]), color, w);
       }
     },

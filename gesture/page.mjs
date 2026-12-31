@@ -1,9 +1,10 @@
-// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs, 손 기록은 record.mjs, 영상 위의 손 표시는 overlay.mjs가 정한다.
-import { ACTIONS, CONFIG, TAKES, createRecognizer, labelOf, pack, unpack } from './motion.mjs';
+// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs, 손 기록은 record.mjs, 영상 위의 손 표시는 overlay.mjs, 구체와 실행 효과는 hologram.mjs가 정한다.
+import { ACTIONS, CONFIG, TAKES, createRecognizer, createTracker, labelOf, pack, unpack } from './motion.mjs';
 import { createRegistration } from './register.mjs';
 import { createExam, reportTables, reportText } from './exam.mjs';
 import { RECORD_PLAN, createRecording } from './record.mjs';
 import { createOverlay } from './overlay.mjs';
+import { createHologram, whoMoved } from './hologram.mjs';
 
 const $ = (id) => document.getElementById(id);
 const MODELS = new URL('../models/gesture/', import.meta.url).href;
@@ -28,7 +29,7 @@ function showProduct() {
   [$('product').textContent, $('detail').textContent] = PRODUCTS[product];
 }
 
-// 기능마다 할 일. 무엇을 했는지를 글로 돌려준다. 기능을 더할 때는 motion.mjs의 ACTIONS와 여기에만 더한다.
+// 기능마다 할 일. 무엇을 했는지를 글로 돌려준다. 기능을 더할 때는 motion.mjs의 ACTIONS, 여기, hologram.mjs의 EFFECTS에 더한다.
 const RUN = {
   next() {
     product = (product + 1) % PRODUCTS.length;
@@ -46,8 +47,18 @@ const RUN = {
   },
 };
 
-function run(id, how) {
-  $('did').textContent = `${how}: ${RUN[id]()}`;
+const hologram = createHologram({
+  stage: $('stage'), canvas: $('hologram'), view: $('view'), title: $('effect'), product: $('productPanel'), chat: $('chat'), dialog: $('confirm'),
+});
+// 효과가 크게 보여 줄 이름. 실행한 뒤에 부른다.
+const nameOf = (id) => (id === 'chat' ? `채팅 ${$('chat').hidden ? '숨김' : '보임'}` : labelOf(id));
+
+// hand: 모션을 한 손. 버튼으로 실행하면 없다
+function run(id, how, hand = null) {
+  const change = () => { $('did').textContent = `${how}: ${RUN[id]()}`; };
+  // 등록, 검사, 시험, 손 기록 중이거나 끝난 방송을 또 끝내려 할 때는 효과를 보여 주지 않는다.
+  if (registration || exam || recording || (id === 'end' && !live)) change();
+  else hologram.play(id, change, () => nameOf(id), hand, $('video').videoWidth / $('video').videoHeight);
 }
 
 function endBroadcast() {
@@ -179,6 +190,7 @@ function showError(e) {
 
 let stream = null;
 let recognize = null; // 등록한 모션을 알아보는 규칙. null이면 다음 화면에서 새로 만든다
+const track = createTracker(); // 효과를 시작할 손을 찾는 데만 쓴다
 let frame = 0;
 const overlay = createOverlay($('overlay'));
 
@@ -225,9 +237,10 @@ function look() {
   const video = $('video');
   frame = video.requestVideoFrameCallback(look);
   const started = performance.now();
+  const wide = video.videoWidth / video.videoHeight;
   let hands;
   try {
-    const wide = video.videoWidth / video.videoHeight; // 모델의 좌표는 가로와 세로가 각각 0~1이라 비율을 되돌린다
+    // 모델의 좌표는 가로와 세로가 각각 0~1이라 비율을 되돌린다.
     hands = recognizer.recognizeForVideo(video, started).landmarks.map((points) => points.map((p) => [p.x * wide, p.y]));
   } catch (e) {
     stopCamera();
@@ -236,6 +249,8 @@ function look() {
   }
   const now = performance.now();
   overlay.draw(now, hands, video.videoWidth, video.videoHeight);
+  hologram.follow(hands, wide);
+  const tracks = track(now, hands);
   if (recording) {
     if (closing) return;
     recording.step(now, hands, now - started);
@@ -262,7 +277,13 @@ function look() {
     if (result.fired) $('did').textContent = `알아봤습니다: ${labelOf(result.fired)}`;
     exam.step(now, result);
     showGuide();
-  } else if (result.fired) run(result.fired, '모션');
+  } else if (result.fired) run(result.fired, '모션', whoMoved(tracks, now, result.startedAt, motions[result.fired]));
+}
+
+// 버튼은 무대 아래에 있으므로, 안내가 보이는 곳으로 옮긴다.
+function openGuide() {
+  $('guide').hidden = false;
+  $('guide').scrollIntoView();
 }
 
 // ---- 등록 ----
@@ -273,8 +294,9 @@ let registering = null; // 등록하고 있는 기능 id
 function startRegistration(id) {
   registering = id;
   registration = createRegistration(id, motions);
+  hologram.stop();
   $('did').textContent = '';
-  $('guide').hidden = false;
+  openGuide();
   $('quit').hidden = false;
   showRegistration();
   refresh();
@@ -284,6 +306,7 @@ function closeRegistration() {
   if (!registration) return;
   registration = null;
   recognize = null;
+  hologram.rings(null);
   for (const id of ['guide', 'proceed', 'save', 'again', 'quit']) $(id).hidden = true;
   refresh();
 }
@@ -300,6 +323,7 @@ function showRegistration() {
     check: ['평소처럼 설명하세요', `남은 시간 ${left}초 · 잘못 알아본 수 ${v.wrong}번`],
     decide: [`잘못 알아본 수: ${v.wrong}번`, `평소 설명에서 ${name}을 이만큼 잘못 알아봤습니다. "쓰기"를 눌러야 쓸 수 있습니다.`],
   }[v.phase];
+  hologram.rings(v.phase.startsWith('check') || v.phase === 'decide' ? TAKES : v.take - 1);
   setText($('guideBig'), big);
   setText($('guideSmall'), small);
   setText($('proceed'), proceed ?? '');
@@ -350,9 +374,10 @@ async function keepAwake() {
 
 function startExam() {
   exam = createExam();
+  hologram.stop();
   recognize = null;
   $('did').textContent = '';
-  $('guide').hidden = false;
+  openGuide();
   $('result').hidden = true;
   showGuide();
   refresh();
@@ -417,8 +442,9 @@ function openFile() {
 function startRecording() {
   $('error').hidden = true;
   recording = createRecording(openFile());
+  hologram.stop();
   $('did').textContent = '';
-  $('guide').hidden = false;
+  openGuide();
   showRecording();
   refresh();
   keepAwake();
