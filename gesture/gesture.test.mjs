@@ -1,4 +1,4 @@
-// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길, 실행 효과의 자리, 손 기록의 테스트. 실행: node --test gesture/gesture.test.mjs
+// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길, 실행 효과의 자리, 손가락 튕기기, 손 기록의 테스트. 실행: node --test gesture/gesture.test.mjs
 // 손 좌표는 모두 지어낸 것이다. 통과해도 실제 손을 잘 알아본다는 증거는 아니다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +10,7 @@ import { ACTIONS, CONFIG, TAKES, createRecognizer, createTracker, pack, sameMoti
 import { STEPS, createRegistration } from './register.mjs';
 import { PLAN, createExam, reportText } from './exam.mjs';
 import { TRAIL_MS, createTrails } from './overlay.mjs';
+import { FLICK, createFlicks } from './flick.mjs';
 import { toScreen, whoMoved } from './hologram.mjs';
 import { RECORD_PLAN, createRecording } from './record.mjs';
 import { createPage } from './serve.mjs';
@@ -818,6 +819,57 @@ test('제자리에서 한 모션은 방향이 없고, 손이 없으면 효과를
   for (let i = 0; i <= 10; i += 1) tracks = track(i * FRAME, [hand([0, 0], { shape: i < 5 ? OPEN : FIST })]);
   assert.equal(whoMoved(tracks, 10 * FRAME, 0, MOTIONS.next).dir, null);
   assert.equal(whoMoved(track(11 * FRAME, []), 11 * FRAME, 0, MOTIONS.next), null);
+});
+
+// ---- 손가락 튕기기 (꾸미기) ----
+
+const moved = (shape, changes) => shape.map((p, j) => changes[j] ?? p);
+const PINCH = moved(FIST, { 4: [-0.2, -1.15], 8: [-0.1, -1.6], 12: [-0.12, -1.2] }); // 엄지와 가운뎃손가락을 맞댄 손
+const SNAPPED = moved(PINCH, { 12: [0.05, -0.45], 4: [-0.35, -1.2] }); // 가운뎃손가락이 손바닥을 때린 손
+const CURLED = moved(FIST, { 8: [-0.25, -0.6] });
+const POINTING = moved(FIST, { 8: OPEN[8] });
+const blend = (a, b, u) => a.map((p, j) => p.map((v, k) => v + (b[j][k] - v) * u));
+
+// 앞 모양으로 있다가 ms 동안 뒤 모양으로 바꾸고 그대로 있는다. 튕긴 것으로 본 자리들을 돌려준다. at: 화면마다의 손 자리, drop: 놓친 화면
+function flicksOf(before, after, ms, { at = () => [0, 0], drop = [] } = {}) {
+  const [step, find, found] = [createTrails(true), createFlicks(), []];
+  for (let i = 0; i < 40; i += 1) {
+    const shape = blend(before, after, Math.max(0, Math.min(1, ((i - 15) * FRAME) / ms)));
+    const hit = find(i * FRAME, step(i * FRAME, drop.includes(i) ? [] : [hand(at(i), { shape })]));
+    if (hit) found.push(hit);
+  }
+  return found;
+}
+
+test('손가락을 튕기면 그 손끝에서 한 번만 나온다', () => {
+  for (const ms of [40, 80]) {
+    const snaps = flicksOf(PINCH, SNAPPED, ms);
+    assert.equal(snaps.length, 1, `맞대고 튕김 ${ms}ms`);
+    assert.deepEqual(snaps[0], hand([0, 0], { shape: SNAPPED })[12]);
+    assert.equal(flicksOf(CURLED, POINTING, ms).length, 1, `튕겨 펴기 ${ms}ms`);
+  }
+  assert.equal(flicksOf(PINCH, SNAPPED, 40, { drop: [16] }).length, 1, '튕기는 순간을 한 화면 놓침');
+});
+
+test('천천히 펴거나, 손을 다 펴거나, 가만히 있거나, 손 전체를 휘두르면 튕긴 것이 아니다', () => {
+  assert.deepEqual(flicksOf(PINCH, SNAPPED, 600), []);
+  assert.deepEqual(flicksOf(CURLED, POINTING, 600), []);
+  assert.deepEqual(flicksOf(FIST, OPEN, 80), []);
+  assert.deepEqual(flicksOf(POINTING, CURLED, 80), [], '폈던 손가락을 접음');
+  for (const shape of [OPEN, FIST, PINCH]) {
+    assert.deepEqual(flicksOf(shape, shape, 40), []);
+    assert.deepEqual(flicksOf(shape, shape, 40, { at: (i) => [2 * Math.sin(i / 3), 0] }), []);
+  }
+});
+
+test('손끝을 한 화면만 잘못 보거나 쉬는 시간 안에 또 튕기면 더 나오지 않는다', () => {
+  const run = (shapeAt) => {
+    const [step, find] = [createTrails(true), createFlicks()];
+    return Array.from({ length: 60 }, (_, i) => find(i * FRAME, step(i * FRAME, [hand([0, 0], { shape: shapeAt(i) })]))).filter(Boolean).length;
+  };
+  assert.equal(run((i) => (i === 20 ? SNAPPED : PINCH)), 0);
+  const often = run((i) => (i % 10 < 5 ? PINCH : SNAPPED)); // 0.4초마다 튕김
+  assert.ok(often >= 1 && often <= Math.ceil((60 * FRAME) / FLICK.restMs), `${often}번`);
 });
 
 // ---- 손 기록 (R-1) ----

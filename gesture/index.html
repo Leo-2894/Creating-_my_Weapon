@@ -9,29 +9,30 @@
 <title>모션 등록 시험</title>
 <link rel="icon" href="data:,">
 <style>
-  :root { color-scheme: dark; --line: rgb(255 142 38 / .4); --main: #ff8e26; --bright: #ffe2b0; --back: #080503; --red: #ff543c; }
+  /* 색은 모두 여기서 정한다. 무대에 그리는 빛(orb.mjs)도 --main, --bright, --deep을 쓴다. 값은 빨강 초록 파랑이다. */
+  :root { color-scheme: dark; --main: 70 205 255; --bright: 215 247 255; --deep: 64 104 255; --back: 3 7 14; --face: 8 24 38; --text: 198 224 238; --red: 255 84 60; --red-back: 43 11 6; --red-text: 255 210 201; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; padding: 20px; font: 16px/1.5 system-ui, "Malgun Gothic", sans-serif; color: #f3dcc0; background: var(--back); overflow-x: clip; }
+  body { margin: 0; padding: 20px; font: 16px/1.5 system-ui, "Malgun Gothic", sans-serif; color: rgb(var(--text)); background: rgb(var(--back)); overflow-x: clip; }
   main { max-width: 1160px; margin: 0 auto; display: grid; gap: 16px; }
-  h1 { font-size: 22px; margin: 0; color: var(--bright); }
-  h2 { font-size: 17px; margin: 0 0 8px; color: var(--bright); }
+  h1 { font-size: 22px; margin: 0; color: rgb(var(--bright)); }
+  h2 { font-size: 17px; margin: 0 0 8px; color: rgb(var(--bright)); }
   p { margin: 0; }
-  section { background: rgb(255 142 38 / .05); border: 1px solid var(--line); border-radius: 4px; padding: 16px; }
-  button { font: inherit; padding: 8px 14px; border: 1px solid var(--main); border-radius: 4px; background: #1d1108; color: var(--bright); cursor: pointer; }
-  button.main { background: var(--main); color: #1a0d02; font-weight: 700; }
+  section { background: rgb(var(--main) / .05); border: 1px solid rgb(var(--main) / .4); border-radius: 4px; padding: 16px; }
+  button { font: inherit; padding: 8px 14px; border: 1px solid rgb(var(--main)); border-radius: 4px; background: rgb(var(--face)); color: rgb(var(--bright)); cursor: pointer; }
+  button.main { background: rgb(var(--main)); color: rgb(var(--back)); font-weight: 700; }
   button:disabled { opacity: .5; cursor: default; }
   button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
-  input { accent-color: var(--main); }
+  input { accent-color: rgb(var(--main)); }
   .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .cols { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
-  .fake { color: #c9a888; font-size: 14px; }
-  #error, #notice { border: 2px solid var(--red); color: #ffd2c9; background: #2b0b06; white-space: pre-line; }
-  #guide { font-size: 34px; font-weight: 700; text-align: center; background: #1d1108; color: #fff; border-color: var(--main); padding: 10px 16px; line-height: 1.3; }
+  .fake { color: rgb(var(--text) / .8); font-size: 14px; }
+  #error, #notice { border: 2px solid rgb(var(--red)); color: rgb(var(--red-text)); background: rgb(var(--red-back)); white-space: pre-line; }
+  #guide { font-size: 34px; font-weight: 700; text-align: center; background: rgb(var(--face)); color: #fff; border-color: rgb(var(--main)); padding: 10px 16px; line-height: 1.3; }
   #guide small { display: block; font-size: 18px; font-weight: 400; min-height: 1.5em; }
   #marks { margin-right: 14px; }
-  #marks i { display: inline-block; width: 22px; height: 22px; margin-right: 6px; border: 3px dashed rgb(255 142 38 / .55); border-radius: 50%; vertical-align: 1px; }
-  #marks i.on { border: 4px solid var(--bright); box-shadow: 0 0 12px var(--main), inset 0 0 8px var(--main); }
+  #marks i { display: inline-block; width: 22px; height: 22px; margin-right: 6px; border: 3px dashed rgb(var(--main) / .55); border-radius: 50%; vertical-align: 1px; }
+  #marks i.on { border: 4px solid rgb(var(--bright)); box-shadow: 0 0 12px rgb(var(--main)), inset 0 0 8px rgb(var(--main)); }
   #guide .buttons { justify-content: center; font-size: 16px; font-weight: 400; }
 
   /* 무대: 뒤에서부터 영상, 구체와 손의 빛, 상품 판과 채팅 판, 기능 이름 */
@@ -40,29 +41,29 @@
   /* 손의 빛을 그리는 자리(hologram.mjs의 toScreen)는 이 크기, 맞추는 법, 좌우 뒤집기를 따른다. */
   #video { width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); opacity: .45; }
   #hologram { position: absolute; inset: 0 -14%; width: 128%; height: 100%; pointer-events: none; }
-  .panel { position: absolute; z-index: 2; top: 24%; width: 25%; padding: 1.4cqi; font-size: clamp(12px, 1.55cqi, 17px); background: rgb(20 10 3 / .78); border-color: var(--main); box-shadow: 0 0 18px rgb(255 142 38 / .25), 5px 5px 0 -1px var(--back), 5px 5px 0 0 rgb(255 142 38 / .3); }
+  .panel { position: absolute; z-index: 2; top: 24%; width: 25%; padding: 1.4cqi; font-size: clamp(12px, 1.55cqi, 17px); background: rgb(var(--face) / .82); border-color: rgb(var(--main)); box-shadow: 0 0 18px rgb(var(--main) / .25), 5px 5px 0 -1px rgb(var(--back)), 5px 5px 0 0 rgb(var(--main) / .3); }
   .panel h2 { font-size: 1em; }
   .panel.left { left: 1%; transform: perspective(900px) rotateY(16deg); }
   .panel.right { right: 1%; transform: perspective(900px) rotateY(-16deg); }
-  .panel .name { font-size: 1.25em; font-weight: 700; color: var(--bright); }
+  .panel .name { font-size: 1.25em; font-weight: 700; color: rgb(var(--bright)); }
   .panel ul { margin: 0; padding-left: 1.2em; }
   .ghost { pointer-events: none; }
-  #effect { position: absolute; z-index: 3; top: 4%; left: 0; right: 0; text-align: center; font-size: clamp(26px, 5.4cqi, 56px); font-weight: 800; line-height: 1.2; color: #fff; text-shadow: 0 0 6px #000, 0 0 22px var(--main); pointer-events: none; }
+  #effect { position: absolute; z-index: 3; top: 4%; left: 0; right: 0; text-align: center; font-size: clamp(26px, 5.4cqi, 56px); font-weight: 800; line-height: 1.2; color: #fff; text-shadow: 0 0 6px #000, 0 0 22px rgb(var(--main)); pointer-events: none; }
   @media (max-width: 700px) {
     .panel { position: static; width: auto; margin-top: 8px; }
     #stage { width: 100%; aspect-ratio: auto; }
     #view { position: relative; height: auto; }
   }
 
-  #did { font-size: 19px; font-weight: 700; min-height: 1.5em; color: var(--bright); }
+  #did { font-size: 19px; font-weight: 700; min-height: 1.5em; color: rgb(var(--bright)); }
   table { border-collapse: collapse; margin: 4px 0 16px; }
   td button { margin: 2px 6px 2px 0; }
-  th, td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
-  dialog { border: 2px solid var(--red); border-radius: 4px; padding: 24px; background: #2b0b06; color: #ffd2c9; box-shadow: 0 0 40px rgb(255 84 60 / .5); }
+  th, td { border: 1px solid rgb(var(--main) / .4); padding: 4px 10px; text-align: left; }
+  dialog { border: 2px solid rgb(var(--red)); border-radius: 4px; padding: 24px; background: rgb(var(--red-back)); color: rgb(var(--red-text)); box-shadow: 0 0 40px rgb(var(--red) / .5); }
   dialog::backdrop { background: rgb(0 0 0 / .35); }
   dialog h2 { font-size: 24px; color: #fff; }
-  dialog button { border-color: var(--red); background: #1a0603; color: #fff; }
-  dialog button.main { background: var(--red); color: #1a0301; }
+  dialog button { border-color: rgb(var(--red)); background: rgb(var(--back)); color: #fff; }
+  dialog button.main { background: rgb(var(--red)); color: rgb(var(--back)); }
 </style>
 </head>
 <body>

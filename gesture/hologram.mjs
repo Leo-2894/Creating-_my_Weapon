@@ -38,7 +38,9 @@ export function createHologram({ stage, canvas, view, title, product, chat, dial
   // 손 찾기와 같은 스레드에서 그리면 1초당 손을 찾는 횟수가 8%쯤 준다.
   const orb = new Worker(new URL('./orb.mjs', import.meta.url), { type: 'module' });
   const surface = canvas.transferControlToOffscreen();
-  orb.postMessage({ surface, calm: calm.matches }, [surface]);
+  const css = getComputedStyle(document.documentElement);
+  const colors = ['--main', '--bright', '--deep'].map((name) => css.getPropertyValue(name).trim());
+  orb.postMessage({ surface, colors, calm: calm.matches }, [surface]);
   let width = 0;
   let height = 0;
   let lit = null; // 등록 중이면 켜진 고리의 수

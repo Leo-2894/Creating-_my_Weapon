@@ -2,17 +2,19 @@
 // 자리는 모두 무대 왼쪽 위에서 잰 픽셀이고, "손"은 화면에 보이는 손바닥 크기다.
 import { CONFIG, TAKES } from './motion.mjs';
 import { createTrails } from './overlay.mjs';
+import { createFlicks } from './flick.mjs';
 import { toScreen } from './hologram.mjs';
 
 const FRAME_MS = 15; // 이보다 자주 그리지 않는다
 const EXCITED_MS = 1400; // 실행한 뒤 이만큼 고리가 빨리 돈다
 const BURST_MS = 800; // 실행할 때 손에서 터지는 빛
-// 손이 1초에 이만큼(손) 움직이면 빛이 살아나기 시작하고, 뒤의 값에서 가장 밝다.
+const FLICK_MS = 600; // 손가락을 튕길 때 터지는 빛
+const RIPPLE_MS = 650; // 빠른 손이 지나간 자리에서 퍼지는 물결
+// 손이 1초에 움직인 거리(손)로 세 단계를 만든다. 앞의 값에서 시작해 뒤의 값에서 가득하다.
 // 사용자의 손 기록에서 평소 설명은 가운데 값이 1.5, 넷에 셋이 3 아래였고, 모션은 6~8까지 갔다.
-const LIVELY = [2.5, 7];
-const SPARKS_MAX = 420;
-const MAIN = '255 142 38';
-const BRIGHT = '255 226 176';
+const STIR = [0.5, 2.5]; // 천천히: 가는 빛 꼬리와 고리 둘
+const LIVELY = [2.5, 7]; // 빠르게: 굵은 꼬리, 빛의 막, 손의 잔상, 물결, 조각
+const SPARKS_MAX = 700;
 
 const TIPS = [4, 8, 12, 16, 20];
 const PALM = [0, 5, 9, 13, 17];
@@ -21,6 +23,11 @@ const BONES = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 1
 // 고리: 반지름, 기울기 둘, 도는 빠르기
 const ORB = [[1.12, 0.5, 0.2, 0.5], [0.88, -1, 0.5, -0.8], [0.66, 1.1, -0.4, 1.2], [1.3, 0.15, 1.2, -0.35], [0.48, -0.4, -0.9, -1.7]];
 const AROUND = [[1.55, 0.5, 0.35, 0.9], [2, -0.75, 0.3, -0.7], [2.45, 0.3, -0.7, 0.5]]; // 손바닥 둘레. 등록할 때 한 번 성공할 때마다 하나씩 켜진다
+
+// 색은 index.html이 정해 보낸다: 기본, 밝은 색, 깊은 색
+let MAIN = '';
+let BRIGHT = '';
+let DEEP = '';
 
 let canvas = null;
 let ctx = null;
@@ -40,8 +47,11 @@ let spin = 0;
 let shrink = 0; // 구체가 작아진 정도 0~1
 let shown = 1; // 구체가 보이는 정도 0~1
 let sparks = [];
-let hands = []; // { trail, size, palm, live: 빛이 살아난 정도 0~1 }
+let flicks = []; // 손가락을 튕긴 자리 { t, at, size }
+let ripples = []; // 빠른 손이 지나간 자리 { t, at, size, live }
+let hands = []; // { trail, size, palm, stir, live: 두 단계의 빛이 살아난 정도 0~1 }
 let step = createTrails(true);
+let findFlick = createFlicks();
 let last = 0;
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -121,12 +131,17 @@ function drawFloor() {
 
 // ---- 손 ----
 
-// 다섯 손끝의 빛 꼬리. 빠를수록 길고 굵고 밝다. 놓친 손의 꼬리는 0.2초 동안 스러진다.
-function drawTails({ trail, size, live }, now) {
-  const lost = clamp((now - trail.at(-1).t) / CONFIG.lostMs);
-  const span = 200 + 700 * live;
-  const path = trail.filter((p) => now - p.t < span);
-  if (live < 0.03 || path.length < 3) return;
+// 지금 보이는 꼬리의 길이(ms)와 그만큼의 지나온 자리. 놓친 손의 것은 0.2초 동안 스러진다(left).
+function tailOf({ trail, stir, live }, now) {
+  const power = 0.35 * stir + 0.65 * live;
+  const span = 160 + 800 * power;
+  return { power, span, path: trail.filter((p) => now - p.t < span), left: 1 - clamp((now - trail.at(-1).t) / CONFIG.lostMs) };
+}
+
+// 다섯 손끝의 빛 꼬리. 빠를수록 길고 굵고 밝다.
+function drawTails(hand, now) {
+  const { power, span, path, left } = tailOf(hand, now);
+  if (power < 0.02 || path.length < 3) return;
   for (const j of TIPS) {
     for (let i = 1; i < path.length; i += 1) {
       const [a, b, c] = [path[Math.max(0, i - 2)], path[i - 1], path[i]].map((p) => p.points[j]);
@@ -135,27 +150,115 @@ function drawTails({ trail, size, live }, now) {
       ctx.beginPath();
       ctx.moveTo(...(i === 1 ? b : mix(a, b, 0.5)));
       ctx.quadraticCurveTo(...b, ...(i === path.length - 1 ? c : mix(b, c, 0.5)));
-      const alpha = live * u ** 1.4 * (1 - lost);
-      const w = size * (0.05 + 0.2 * live) * u;
-      stroke(MAIN, alpha * 0.3, w * 2.6);
+      const alpha = Math.min(1, power * 1.3) * u ** 1.3 * left;
+      const w = hand.size * (0.04 + 0.24 * power) * u;
+      stroke(DEEP, alpha * 0.45, w * 2.8);
       stroke(MAIN, alpha * 0.75, w);
       stroke(BRIGHT, alpha, w * 0.35);
     }
   }
 }
 
+// 다섯 손끝 사이에 펼쳐지는 빛의 막. 손이 쓸고 지나간 면이 얇은 천처럼 남는다.
+function drawVeil(hand, now) {
+  const { span, path, left } = tailOf(hand, now);
+  if (hand.live < 0.05) return;
+  for (let i = 1; i < path.length; i += 1) {
+    const u = 1 - (now - path[i].t) / span;
+    if (u <= 0) continue;
+    const [a, b] = [path[i - 1].points, path[i].points];
+    ctx.beginPath();
+    for (let k = 1; k < TIPS.length; k += 1) {
+      const [p, q] = [TIPS[k - 1], TIPS[k]];
+      ctx.moveTo(...a[p]);
+      ctx.lineTo(...a[q]);
+      ctx.lineTo(...b[q]);
+      ctx.lineTo(...b[p]);
+      ctx.closePath();
+    }
+    ctx.fillStyle = ink(i % 2 ? DEEP : MAIN, 0.26 * hand.live * u * left);
+    ctx.fill();
+  }
+}
+
+function bonesOf(points) {
+  ctx.beginPath();
+  for (const bone of BONES) for (const [i, j] of bone.entries()) (i ? ctx.lineTo(...points[j]) : ctx.moveTo(...points[j]));
+}
+
+// 빠른 손이 지나온 자리에 남는 손의 잔상
+function drawEchoes({ trail, size, live }, now) {
+  if (live < 0.1) return;
+  let from = trail.at(-1).at;
+  let n = 0;
+  for (const { t, at, points } of trail.toReversed()) {
+    if (n === 6 || now - t > 650) return;
+    if (dist(at, from) < size * 0.55) continue;
+    from = at;
+    n += 1;
+    bonesOf(points);
+    const alpha = live * (1 - n / 7) * (1 - (now - t) / 650);
+    stroke(DEEP, alpha * 0.55, size * 0.12);
+    stroke(MAIN, alpha * 0.8, size * 0.025);
+  }
+}
+
+function drawRipples(now) {
+  ripples = ripples.filter((r) => now - r.t < RIPPLE_MS);
+  for (const { t, at, size, live } of ripples) {
+    const u = (now - t) / RIPPLE_MS;
+    ctx.beginPath();
+    ctx.arc(...at, size * (0.5 + (1.4 + 1.6 * live) * ease(u)), 0, 7);
+    stroke(DEEP, 0.4 * live * (1 - u), 12 * (1 - u) + 2);
+    stroke(MAIN, 0.8 * live * (1 - u), 2);
+  }
+}
+
+// 손가락을 튕긴 자리에서 별 모양으로 한 번 터진다. 실행할 때의 둥근 빛과 모양이 다르고, 이름과 판이 없다.
+function drawFlicks(now) {
+  flicks = flicks.filter((f) => now - f.t < FLICK_MS);
+  for (const { t, at, size } of flicks) {
+    const u = (now - t) / FLICK_MS;
+    const R = Math.max(size * 2.6, height * 0.24) * (0.35 + 0.65 * ease(u * 1.6));
+    const alpha = (1 - u) ** 1.4;
+    glow(at, R * 0.9, 0.9 * alpha);
+    const spikes = (n, long, w, turn, color) => { // 가운데가 넓고 끝이 뾰족한 빛살
+      ctx.beginPath();
+      for (let k = 0; k < n; k += 1) {
+        const a = turn + (k / n) * 2 * Math.PI;
+        const side = [-Math.sin(a) * w, Math.cos(a) * w];
+        ctx.moveTo(at[0] + side[0], at[1] + side[1]);
+        ctx.lineTo(at[0] + Math.cos(a) * long, at[1] + Math.sin(a) * long);
+        ctx.lineTo(at[0] - side[0], at[1] - side[1]);
+      }
+      ctx.fillStyle = ink(color, alpha);
+      ctx.fill();
+    };
+    spikes(4, R * 1.5, R * 0.07 * (1 - u), Math.PI / 4, BRIGHT);
+    spikes(4, R * 1.05, R * 0.06 * (1 - u), 0, MAIN);
+    spikes(8, R * 0.7, R * 0.05 * (1 - u), Math.PI / 8, DEEP);
+    for (const [r, turn, color, w] of [[0.95, u * 1.2, BRIGHT, 3], [0.7, -u * 1.8, MAIN, 5], [1.2, u * 0.6, DEEP, 7]]) { // 돌며 퍼지는 육각형
+      line(Array.from({ length: 7 }, (_, k) => [at[0] + Math.cos(turn + (k * Math.PI) / 3) * R * r, at[1] + Math.sin(turn + (k * Math.PI) / 3) * R * r]), alpha * 0.9, w * (1 - u) + 0.8, color);
+    }
+  }
+}
+
 // 겹선으로 된 손, 밝은 마디, 손바닥 둘레의 고리. 멈춘 손은 은은하고 움직이면 밝아진다.
-function drawHand({ trail, size, palm, live }) {
+function drawHand({ trail, size, palm, stir, live }) {
   const { points } = trail.at(-1);
-  glow(palm, size * (1.1 + 1.2 * live), 0.16 + 0.45 * live);
+  // 밝은 옷과 밝은 배경에서도 보이게 어두운 바탕을 먼저 깐다.
+  ctx.globalCompositeOperation = 'source-over';
+  bonesOf(points);
+  stroke('0 0 0', 0.4, size * 0.2);
+  ctx.globalCompositeOperation = 'lighter';
+  glow(palm, size * (1.1 + 1.6 * live), 0.14 + 0.1 * stir + 0.45 * live);
 
   ctx.beginPath();
   for (const j of PALM) ctx.lineTo(...points[j]);
   ctx.fillStyle = ink(MAIN, 0.12 + 0.14 * live);
   ctx.fill();
 
-  ctx.beginPath();
-  for (const bone of BONES) for (const [i, j] of bone.entries()) (i ? ctx.lineTo(...points[j]) : ctx.moveTo(...points[j]));
+  bonesOf(points);
   stroke(MAIN, 0.14 + 0.2 * live, size * (0.2 + 0.14 * live));
   ctx.beginPath();
   const gap = size * 0.045;
@@ -189,10 +292,23 @@ function drawHand({ trail, size, palm, live }) {
   ctx.fillStyle = ink(BRIGHT, 0.95);
   ctx.fill();
 
-  const R = size * (0.92 + 0.22 * live);
+  if (live > 0.05) { // 손끝의 십자 섬광
+    ctx.beginPath();
+    for (const j of TIPS) {
+      const long = size * 0.65 * live;
+      for (const [x, y] of [[long, 0], [0, long * 1.4]]) {
+        ctx.moveTo(points[j][0] - x, points[j][1] - y);
+        ctx.lineTo(points[j][0] + x, points[j][1] + y);
+      }
+    }
+    stroke(MAIN, 0.4 * live, 7);
+    stroke(BRIGHT, 0.95 * live, 1.8);
+  }
+
+  const R = size * (0.92 + 0.08 * stir + 0.24 * live);
   AROUND.forEach((ring, n) => {
     const on = lit !== null && n < lit;
-    const alpha = on ? 0.95 : lit !== null ? 0.3 : n === 0 ? 0.32 + 0.6 * live : 0.9 * clamp(live * 1.6 - 0.3 * n);
+    const alpha = on ? 0.95 : lit !== null ? 0.3 : n === 0 ? 0.32 + 0.2 * stir + 0.45 * live : 0.95 * clamp((n === 1 ? 0.4 * stir : 0) + live * 1.6 - 0.2 * n);
     if (alpha < 0.03) return;
     drawRing(palm, ring, n, R, alpha, on ? 3.5 : 1.3 + 1.6 * live, on);
     if (on || calm) return;
@@ -241,10 +357,10 @@ function drawSparks() {
 }
 
 function moveSparks(dt) {
-  for (const { trail, live } of hands) {
-    if (live < 0.08 || trail.length < 2) continue;
+  for (const { trail, stir, live } of hands) {
+    if (stir < 0.2 || trail.length < 2) continue;
     const [a, b] = [trail.at(-2).points, trail.at(-1).points];
-    for (let n = 320 * live * dt + Math.random(); n >= 1; n -= 1) {
+    for (let n = (24 * stir + 560 * live) * dt + Math.random(); n >= 1; n -= 1) {
       const j = TIPS[Math.floor(Math.random() * TIPS.length)];
       const back = Math.atan2(a[j][1] - b[j][1], a[j][0] - b[j][0]); // 손이 지나온 쪽으로 흩어진다
       addSpark(mix(a[j], b[j], Math.random()), back + (Math.random() - 0.5) * 1.8, height * (0.05 + Math.random() * 0.35 * live), 0.5 + Math.random() * 0.7);
@@ -304,9 +420,18 @@ function paint(now) {
     drawOrb(height * 0.2 * (1 - 0.6 * shrink));
     ctx.globalAlpha = 1;
   }
-  for (const hand of hands) (calm ? drawPath(hand) : drawTails(hand, now));
+  if (calm) hands.forEach(drawPath);
+  else {
+    drawRipples(now);
+    for (const hand of hands) {
+      drawVeil(hand, now);
+      drawEchoes(hand, now);
+      drawTails(hand, now);
+    }
+  }
   for (const hand of hands) if (hand.seen) drawHand(hand);
   drawSparks();
+  drawFlicks(now);
   if (burst) drawBurst(now);
 }
 
@@ -316,8 +441,8 @@ function loop(now) {
   if (now - last < FRAME_MS || !width) return;
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  const live = Math.max(0, ...hands.map((hand) => hand.live));
-  spin += dt * (now - excitedAt < EXCITED_MS ? 3 : 0.5 + 3 * live);
+  const [stir, live] = ['stir', 'live'].map((key) => Math.max(0, ...hands.map((hand) => hand[key])));
+  spin += dt * (now - excitedAt < EXCITED_MS ? 3 : 0.5 + 0.5 * stir + 3.5 * live);
   shrink += (ending - shrink) * (1 - Math.exp(-dt * 9));
   shown += (!camera - shown) * (1 - Math.exp(-dt * 9));
   moveSparks(dt);
@@ -335,7 +460,8 @@ function still(now) {
 // 보이는 손을 받는다. 손 좌표는 motion.mjs와 같다.
 function follow(now, seen, wide) {
   const placed = seen.map((points) => points.map((p) => toScreen(p, wide, view)));
-  hands = step(now, placed).map((trail) => {
+  const trails = step(now, placed);
+  hands = trails.map((trail) => {
     const { t, points } = trail.at(-1);
     const size = Math.max(dist(points[0], points[9]), dist(points[5], points[17]), 1);
     // 손끝과 손목이 방금 0.25초 동안 움직인 빠르기
@@ -345,9 +471,18 @@ function follow(now, seen, wide) {
     return {
       trail, size, seen: t === now,
       palm: PALM.reduce((sum, j) => [sum[0] + points[j][0] / 5, sum[1] + points[j][1] / 5], [0, 0]),
+      stir: calm ? 0 : clamp((speed - STIR[0]) / (STIR[1] - STIR[0])),
       live: calm ? 0 : clamp((speed - LIVELY[0]) / (LIVELY[1] - LIVELY[0])),
     };
   });
+  if (calm) return;
+  for (const { palm, size, live } of hands) {
+    if (live > 0.2 && ripples.every((r) => dist(r.at, palm) > size * 1.3)) ripples.push({ t: now, at: palm, size, live });
+  }
+  const at = findFlick(now, trails);
+  if (!at) return;
+  flicks.push({ t: now, at, size: hands[0].size });
+  for (let k = 0; k < 96; k += 1) addSpark(at, ((k % 8) / 8) * 2 * Math.PI + (Math.random() - 0.5) * 0.3, height * (0.15 + Math.random() * 0.8), 0.3 + Math.random() * 0.5);
 }
 
 // 바뀐 것만 온다.
@@ -356,6 +491,7 @@ self.onmessage = ({ data }) => {
   if (data.surface) {
     canvas = data.surface;
     ctx = canvas.getContext('2d');
+    [MAIN, BRIGHT, DEEP] = data.colors;
   }
   if (data.size) {
     ({ width, height, ratio, pad, center, view } = data.size);
@@ -366,6 +502,7 @@ self.onmessage = ({ data }) => {
     ({ camera } = data);
     hands = [];
     step = createTrails(true);
+    findFlick = createFlicks();
   }
   if (data.hands && view) follow(now, data.hands, data.wide);
   if ('ending' in data) ({ ending } = data);
@@ -380,6 +517,8 @@ self.onmessage = ({ data }) => {
   if ('calm' in data) {
     ({ calm } = data);
     sparks = [];
+    flicks = [];
+    ripples = [];
     requestAnimationFrame(loop);
   }
   still(now);
