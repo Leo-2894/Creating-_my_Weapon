@@ -78,7 +78,7 @@ class Said(BaseModel):
 
 
 def make_app(listener, listed, classify):
-    """listed(줄들)는 마지막 줄이 욕설 목록에 걸리는지, classify(줄들, 채팅인가)는 분류기의 답이나 None을 돌려준다."""
+    """listed(줄들)는 마지막 줄이 욕설 목록이나 지정어에 걸린 까닭들을, classify(줄들, 채팅인가)는 분류기의 답이나 None을 돌려준다."""
     app = FastAPI(openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     one = threading.Lock()  # 목록 프로그램은 한 번에 하나만 답한다
@@ -86,7 +86,7 @@ def make_app(listener, listed, classify):
     @app.post("/list")
     def look_up(said: Said):
         with one:
-            return {"caught": listed(said.lines)}
+            return {"kinds": listed(said.lines)}
 
     @app.post("/look")
     def look(said: Said):

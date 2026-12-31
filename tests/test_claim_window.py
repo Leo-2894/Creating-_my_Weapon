@@ -81,7 +81,7 @@ class ClaimWindowTest(unittest.TestCase):
         self.dir = Path(folder.name)
         self.asked = []
         listener = Listener(TEAM, without_aws, make_usage(self.dir / "used.json", 1))
-        app = server.make_app(listener, lambda lines: self.asked.append(lines) or "목록" in lines[-1], lambda texts, chat: [{"kinds": texts, "chat": chat}])
+        app = server.make_app(listener, lambda lines: self.asked.append(lines) or ["욕"] * ("목록" in lines[-1]), lambda texts, chat: [{"kinds": texts, "chat": chat}])
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
@@ -99,7 +99,7 @@ class ClaimWindowTest(unittest.TestCase):
             return page.read().decode()
 
     def test_list_and_classifier(self):
-        self.assertEqual(json.loads(self.ask("/list", ["앞줄", "목록"])), {"caught": True})
+        self.assertEqual(json.loads(self.ask("/list", ["앞줄", "목록"])), {"kinds": ["욕"]})
         self.assertEqual(self.asked, [["앞줄", "목록"]])
         self.assertEqual(json.loads(self.ask("/look", ["하나", "둘"])), {"seen": [{"kinds": ["하나", "둘"], "chat": False}]})
         self.assertTrue(json.loads(self.ask("/look", ["하나"], chat=True))["seen"][0]["chat"])

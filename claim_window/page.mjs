@@ -20,7 +20,7 @@ const TROUBLE = {
 };
 
 const sound = new Sound(draw, {
-  list: async (lines) => (await post('/list', lines))?.caught ?? null,
+  list: async (lines) => (await post('/list', lines))?.kinds ?? null,
   look: async (lines, chat) => (await post('/look', lines, chat))?.seen ?? null,
 });
 let gate; // 시청자에게 나가는 소리. 마이크는 끄지 않는다

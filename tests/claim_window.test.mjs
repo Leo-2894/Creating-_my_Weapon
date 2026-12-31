@@ -5,7 +5,7 @@ import { CURSE, HOLD_MS, PLAIN, Sound, apologizes, endsSorry } from '../claim_wi
 
 const seen = (...kinds) => ({ kinds, top: [kinds[0] ?? '보장', kinds.length ? 0.9 : 0.01] });
 
-/** 글에 [몸]처럼 적은 묶음이 걸리고, 같은 문장에 "괜찮은"이 있으면 걸리지 않는다. "반"과 "쪽"이 이어지면 보장이 걸리고, "목록"은 욕설 목록에 걸린다.
+/** 글에 [몸]처럼 적은 묶음이 걸리고, 같은 문장에 "괜찮은"이 있으면 걸리지 않는다. "반"과 "쪽"이 이어지면 보장이 걸리고, "목록"은 욕설 목록에, "지정"은 지정어에 걸린다.
  * "~"로 끝난 줄은 문장이 끝나지 않은 것이다. */
 function start(t, { look, list } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -18,7 +18,7 @@ function start(t, { look, list } = {}) {
     return open.endsWith('~') && !chat ? [none, kinds(open)] : [kinds(open), none];
   };
   const sound = new Sound(() => {}, {
-    list: list ?? (async (lines) => lines.at(-1).includes('목록')),
+    list: list ?? (async (lines) => [...(lines.at(-1).includes('목록') ? [CURSE] : []), ...(lines.at(-1).includes('지정') ? ['지정어'] : [])]),
     look: look ?? (async (lines, chat) => { asked.push(lines); return answer(lines, chat); }),
   }, () => now);
   const say = async (text, more) => { await sound.hear(text, more); };
@@ -39,7 +39,7 @@ test('과장이나 욕설이 걸리면 끄고, 사과하면 켠다', async (t) =
   assert.deepEqual([sound.off, sound.note.viewer], [false, '방금 한 말을 사과했어요']);
   await say('목록에 있는 말');
   assert.deepEqual(sound.words, [CURSE]);
-  assert.equal(Object.keys(PLAIN).length, 7);
+  assert.equal(Object.keys(PLAIN).length, 8);
 });
 
 test('목록에 걸린 말은 분류기를 기다리지 않고 바로 끈다', async (t) => {
@@ -49,6 +49,22 @@ test('목록에 걸린 말은 분류기를 기다리지 않고 바로 끈다', a
   assert.deepEqual([sound.off, sound.words], [true, [CURSE]]);
   pass(60_000);
   assert.ok(sound.off);
+});
+
+test('지정어는 바로 끄고 까닭을 지정어라고 보이며, 사과하면 켠다. 채팅도 같다', async (t) => {
+  const { sound, pass } = start(t, { look: () => new Promise(() => {}) });
+  for (const chat of [false, true]) {
+    sound.startOver();
+    sound.hear('지정한 말~', { chat });
+    await until();
+    assert.deepEqual([sound.off, sound.words.map((kind) => PLAIN[kind])], [true, ['지정어']]);
+  }
+  const { sound: again, say } = start({ mock: { timers: { enable() {}, tick() {} } } });
+  await say('지정한 말~');
+  await say('죄송합니다');
+  assert.ok(again.off);
+  pass(HOLD_MS);
+  assert.deepEqual([again.off, again.note.viewer], [false, '방금 한 말을 사과했어요']);
 });
 
 test('문장이 끝나지 않은 줄을 분류기만 걸면 기다렸다가, 문장이 끝난 뒤에 붙인 답으로 정한다', async (t) => {

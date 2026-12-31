@@ -11,6 +11,7 @@ export const PLAIN = {
   보장: '효과나 안전을 약속한 말',
   '최고·유일': '최고이거나 하나뿐이라고 한 말',
   [CURSE]: '욕설이나 비방',
+  지정어: '지정어',
 };
 
 // 241의 SpeechProfanity와 같다. "죄송합니다만 품절이에요"는 사과가 아니다.
@@ -43,7 +44,7 @@ const NOTES = {
 
 /**
  * 방송 하나의 소리. 바뀔 때마다 changed를 부른다.
- * 둘 다 이을 앞줄들과 이번 줄을 받는다. ask.list는 욕설 목록에 걸리는지, ask.look은 [이번 줄에서 끝난 문장, 아직 끝나지 않은 문장]의 {kinds, top}을 돌려준다.
+ * 둘 다 이을 앞줄들과 이번 줄을 받는다. ask.list는 욕설 목록이나 지정어에 걸린 묶음들을, ask.look은 [이번 줄에서 끝난 문장, 아직 끝나지 않은 문장]의 {kinds, top}을 돌려준다.
  * 목록에 걸리면 바로 끄고, 분류기만 걸면 문장이 끝난 뒤에 그 문장의 줄을 모두 붙인 답으로 끈다.
  * 답을 못 받으면 둘 다 null이다.
  */
@@ -92,15 +93,15 @@ export class Sound {
     if (!chat) this.before = [...recent, line];
     this.lines = [...this.lines, line].slice(-5);
     // 목록의 답은 바로 와서, 분류기를 기다리지 않고 먼저 쓴다
-    const listed = this.ask.list(joined().slice(-FRONTS - 1)).then((caught) => {
-      if (caught && turn === this.turn) this.#caught(line, [CURSE]);
-      return caught;
+    const listed = this.ask.list(joined().slice(-FRONTS - 1)).then((kinds) => {
+      if (kinds && turn === this.turn) this.#caught(line, kinds);
+      return kinds;
     });
     // 말한 차례대로 묻고 쓴다. 앞줄이 걸렸는지 알아야 어디부터 붙일지 안다
     this.#queue = this.#queue.then(async () => {
       if (turn !== this.turn) return;
-      const [caught, seen] = await Promise.all([listed, this.ask.look(joined(), chat)]);
-      if (turn === this.turn) this.#answer(line, caught, seen);
+      const [kinds, seen] = await Promise.all([listed, this.ask.look(joined(), chat)]);
+      if (turn === this.turn) this.#answer(line, kinds, seen);
     });
     this.changed();
     return this.#queue;

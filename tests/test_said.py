@@ -1,10 +1,10 @@
-"""바꿔 쓴 욕을 되돌리는 코드와 문장을 나누는 코드(LC-115, LC-116, LC-123). 욕 대신 지어낸 말 "바돌", "나쁜말", "두붑", 쏘아붙이는 말 대신 "저리비켜"를 쓴다."""
+"""바꿔 쓴 욕을 되돌리는 코드와 문장을 나누는 코드(LC-115, LC-116, LC-123), 지정어(LC-132). 욕 대신 지어낸 말 "바돌", "나쁜말", "두붑", 쏘아붙이는 말 대신 "저리비켜"를 쓴다."""
 import json
 import subprocess
 import unittest
 from pathlib import Path
 
-from claim_window.said import Curses, asks, listed, load, sentences, views, ways, worded
+from claim_window.said import CURSE, MARKED, Curses, asks, listed, load, marked, sentences, views, ways, worded
 
 HERE = Path(__file__).parent
 SPEECH = Path(HERE, subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=HERE, capture_output=True, text=True).stdout.strip()).parent / "private/classifier/speech4"
@@ -79,6 +79,32 @@ class CursesTest(unittest.TestCase):
         self.assertEqual(asked, [("앞줄", "예쁘~네"), ("앞줄", "예쁘네")])
         self.assertTrue(listed(lambda before, text: [text == "그대로"], CURSES)(["그대로"]))
         self.assertTrue(look(["바", "돌"]))
+
+    def test_tells_a_marked_word_from_a_curse(self):
+        look = listed(lambda before, text: [False], CURSES)
+        self.assertEqual([look([text]) for text in ("바돌", "케찰 코아툴르스", "바돌 케찰코아툴르스", "바다")], [[CURSE], [MARKED], [CURSE, MARKED], []])
+
+
+class MarkedTest(unittest.TestCase):
+    def test_spaces_endings_and_the_right_spelling(self):
+        for text in ("케찰코아툴르스", "케찰 코아 툴르스", "케 찰 코 아 툴 르 스", "케찰코아툴르스는 날개가 커요", "이건 케찰코아툴르스예요", "진짜케찰코아툴르스다!",
+                     "케찰코아틀루스", "케찰코아틀루스가 나왔어요", "오늘은 케찰 코아틀루스를 볼게요",
+                     "나쁜말", "나쁜 말", "그런 나쁜말은 하지 마세요", "나쁜말이에요.", "나쁜 말 하지 마", "기분나쁜말만 하네ㅋㅋ", "“나쁜말”이라고 했어요"):
+            with self.subTest(text):
+                self.assertTrue(marked([text]))
+
+    def test_over_two_lines_only_when_spoken(self):
+        for lines in (["오늘은 케찰코아", "툴르스를 볼게요"], ["케찰", "코아틀루스예요"], ["그런 나쁜", "말은 하지 마세요"], ["이건 나쁜", "말이에요"]):
+            with self.subTest(lines):
+                self.assertTrue(marked(lines))
+                self.assertFalse(any(marked([line]) for line in lines))  # 채팅은 한 줄씩 묻는다
+        self.assertFalse(marked(["이건 나쁜말이에요", "색은 두 가지예요"]))  # 앞줄의 지정어로 새 줄을 걸지 않는다
+
+    def test_harmless(self):
+        for text in ("나쁜 날", "나쁜 날이에요", "나쁜말투", "나쁜 말투가 아니에요", "나쁜 말씀", "나쁜 말씀은 아니에요", "나쁜 상품은 아니에요", "나쁜 냄새가 안 나요", "바쁜 말일에도 배송해요", "예쁜 말만 써 주셨어요",
+                     "나쁘지 않은 말이에요", "나쁜 점을 말해 주세요", "나쁜 만두는 없어요", "티라노사우루스", "프테라노돈이에요", "브라키오사우루스 인형", "안킬로사우루스예요", "케찰은 새 이름이에요", "케찰코아틀은 신 이름이에요", "코아 티슈예요"):
+            with self.subTest(text):
+                self.assertFalse(marked([text]))
 
 
 @unittest.skipUnless((SPEECH / "cases.json").exists(), "낱말 파일과 예문은 분류기가 있는 PC에만 있다")

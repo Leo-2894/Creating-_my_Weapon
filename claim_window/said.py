@@ -1,4 +1,4 @@
-"""한 말에서 바꿔 쓴 욕을 원래 꼴로 되돌려 목록과 견주고, 한 줄을 문장으로 나눈다(LC-115, LC-116, LC-117, LC-123).
+"""한 말에서 바꿔 쓴 욕을 원래 꼴로 되돌려 목록과 견주고, 한 줄을 문장으로 나눈다(LC-115, LC-116, LC-117, LC-123, LC-132).
 
 학습, 기준 정하기, 시험, 창이 모두 이 파일을 쓴다. 표준 라이브러리만 쓴다.
 욕 낱말은 여기에 적지 않는다. private의 낱말 파일(load가 읽는 JSON)에 있다.
@@ -371,10 +371,36 @@ def asks(lines, chat=False):
     return [ask(parts), []] if ended(parts[-1]) else [ask(parts[:-1]), ask(parts[-1:])]
 
 
+CURSE, MARKED = "욕설·비방", "지정어"
+# 지정어. 한 줄에 하나씩 더하고 뺀다. True이면 소리가 비슷하게 적힌 꼴도 건다(like). 다른 말과 겹치지 않는 긴 말에만 쓴다
+MARKS = {
+    "케찰코아툴르스": True,
+    "나쁜말": False,
+}
+# 지정어 뒤에 붙어도 그 지정어인 말. word_mute/rules.mjs의 ENDS에 줄인 토씨 등을 더했다. "나쁜말투", "나쁜말씀"은 다른 말이다
+JOSA = r"(?=(?![가-힣])|이|가|은|는|을|를|도|만|의|에|엔|로|론|와|과|랑|야|요|들|같|뿐|대로|처럼|까지|까진|부터|부턴|조차|마저|마다|밖에|보다|보단|치고|하|했|해|할|한|임|입|인)"
+
+
+def pattern(word, sound):
+    """지정어를 찾는 정규식. 글자 사이를 띄어 써도 찾는다."""
+    letters = [f"[{''.join(c for c in map(chr, range(0xAC00, 0xD7A4)) if like(c, w))}]" for w in word] if sound else word
+    return r"\s*".join(letters) + ("" if sound else JOSA)
+
+
+MARK = re.compile("|".join(pattern(*mark) for mark in MARKS.items()))
+
+
+def marked(lines):
+    """마지막 줄에 지정어가 있는가. 앞줄에서 시작해 마지막 줄에서 끝난 것도 건다."""
+    front = "".join(f"{line} " for line in lines[:-1])
+    return any(m.end() > len(front) for m in MARK.finditer(front + lines[-1]))
+
+
 def listed(match, curses):
-    """코드로 욕을 거는 일 전부. match(앞줄, 글)는 팀의 목록이고, 원래 글과 되돌린 글을 모두 물어본다."""
+    """코드로 거는 일 전부. 걸린 까닭들을 돌려준다. match(앞줄, 글)는 팀의 목록이고, 원래 글과 되돌린 글을 모두 물어본다."""
     def look(lines):
         before, text = [*lines[-2:-1], ""][0], lines[-1]
         again = curses.restored(before), curses.restored(text)
-        return bool(match(before, text)[0] or again != (before, text) and match(*again)[0] or curses.find(lines))
+        cursed = match(before, text)[0] or again != (before, text) and match(*again)[0] or curses.find(lines)
+        return [CURSE] * bool(cursed) + [MARKED] * marked(lines)
     return look
