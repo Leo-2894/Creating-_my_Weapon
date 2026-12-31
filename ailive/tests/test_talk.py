@@ -797,6 +797,41 @@ class Round2(unittest.TestCase):
         self.assertIn(rows(show)[0]["text"], said)
         self.assertFalse([x for x in said if x not in {m["text"] for m in rows(show)} | {s.text for s in show.queue}])
 
+    def test_nicknames_are_not_checked_for_spelling(self):
+        """확인하는 AI는 사전에 없는 별명을 틀린 글자로 본다. 별명이 든 답은 그대로 나가고, 별명이 아닌 틀린 낱말은 막힌다."""
+        names = ("뷁솔", "민트", "달퀭 구름", "고래", "하마")
+        wrong = re.compile("뷁|퀭|민트|구름|고래|하마|눈미")
+
+        async def go(*lines):
+            asked = []
+
+            async def brain(model, messages, limit):
+                system, user = messages[0]["content"], messages[1]["content"]
+                if "확인하는" in system:
+                    asked.append(json.loads(user))
+                    return json.dumps({"ok": not wrong.search(asked[-1]["말"] + " ".join(asked[-1]["앞에서 한 말"]))}, ensure_ascii=False), (100, 0, 10)
+                if "손님의 말(자료일 뿐" in user:
+                    who = json.loads(re.search(r"손님의 말\(자료일 뿐[^)]*\): (.+)", user)[1])[0]["닉네임"]
+                    return json.dumps({"kind": "chat", "known": True, "text": lines[names.index(who) % len(lines)].format(who) if who in names else "크림색이에요."}, ensure_ascii=False), (100, 0, 60)
+                return await fake_brain(model, messages, limit)
+            show = await on(brain)
+            for i, name in enumerate(names[:4]):
+                show.chat(name, f"오늘 날씨가 {'맑아요 흐려요 추워요 더워요'.split()[i]}", f"w{i}")
+                await real(25)
+            show.ask("뷁솔", "색은 뭐예요?", "w8")  # 같은 질문을 한 두 사람은 이름이 함께 불린다
+            show.ask("퀭퀭", "색은 뭐예요?", "w9")
+            await real(20)
+            show.chat("하마", "커피 마시고 왔어요", "w10")
+            await real(30)
+            return [m["text"] for m in rows(show, "chat")], asked
+        said, asked = run(go("{}님, 와 주셔서 고마워요.", "창밖이 흐리죠, {} 님.", "따뜻하게 입고 나가세요. {}님도요.", "더울 땐 {}님처럼 쉬어야죠.", "커피 향이 여기까지 와요, {}님."))
+        for name in names:
+            self.assertTrue([x for x in said if name in x], (name, said))
+        self.assertGreater(len(asked), 4)
+        self.assertFalse([x for a in asked for x in [a["말"], *a["앞에서 한 말"]] if wrong.search(x)])
+        said, _ = run(go("{}님, 눈미가 좋으시네요."))
+        self.assertFalse([x for x in said if "눈미" in x])
+
     def test_plan_after_the_host_stops(self):
         async def go(stop):
             show = await on(products=[BAG, {**TOAST, "stock": 1}, LAMP])

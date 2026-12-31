@@ -865,8 +865,10 @@ class Show:
     async def _verified(self, text, asked=""):
         """상품 정보에 없는 말을 사실처럼 했는지 예비 모델이 한 번 더 본다. 볼 수 없으면 None이고, 말하지 않는다."""
         said = [*self.said, *([self.telling.text] if self.telling else []), *([] if asked else (s.text for s in self.queue))]
+        names = {*self.guests, *(c["nick"] for c in self.chats)}
+        bare, *said = (check.unnamed(x, names) for x in (text, *said[-150 if CLAIMS.search(text) else -10:]))
         try:
-            got, _ = await self.brain.ask(persona.VERIFY, persona.verify(self.facts.values(), asked, text, self._board(), said[-150 if CLAIMS.search(text) else -10:]), limit=80, note="확인", role="backup")
+            got, _ = await self.brain.ask(persona.VERIFY, persona.verify(self.facts.values(), asked, bare, self._board(), said), limit=80, note="확인", role="backup")
             return got.get("ok") is not False
         except BrainDown:
             return None

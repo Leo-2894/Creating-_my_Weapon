@@ -87,6 +87,12 @@ def call(who):
     return who if who == "손님" else f"{who}님"
 
 
+def unnamed(text, names):
+    """손님의 별명을 '손님'으로 바꾼 글. 말을 확인하는 AI가 사전에 없는 별명을 틀린 글자로 보고 답을 막지 않게 한다."""
+    parts = sorted({p for x in names if x for p in (x, x.split()[-1])}, key=len, reverse=True)
+    return re.sub(rf"(?<![가-힣A-Za-z0-9])(?:{'|'.join(map(re.escape, parts)) or '(?!)'})\s?님", "손님", text)
+
+
 def same(a, b):
     return SequenceMatcher(None, plain(a), plain(b)).ratio()
 
