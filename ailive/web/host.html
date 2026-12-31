@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>방송 준비</title>
-<link rel="icon" href="/art/salgu.webp">
+<link rel="icon" href="/web/icon.svg">
 <link rel="stylesheet" href="/web/base.css"><link rel="stylesheet" href="/web/host.css">
 </head>
 <body>
@@ -27,6 +27,7 @@
       <div class="two"><div><label>진행자 카드 <select id="card"></select></label>
         <label>캐릭터 파일(그림 PNG, WebP, JPG는 20MB까지, 3D GLB, VRM은 50MB까지) <input type="file" id="charFile" accept="image/png,image/webp,image/jpeg,.glb,.vrm,model/gltf-binary"></label>
         <p class="info">넣고 한 번 확인하면 자세와 모션, 목소리까지 이어서 만듭니다.</p>
+        <p id="noCharacter" role="status" hidden><b>캐릭터 파일을 넣어 주세요.</b> 넣지 않으면 방송에 진행자의 모습이 보이지 않고 목소리와 자막만 나갑니다.</p>
         <p id="charInfo" class="info"></p>
         <div id="flatMouth"><p>그림에서 <b>입을 한 번 눌러</b> 자리를 정하면 말할 때 입이 움직입니다. 정하지 않아도 됩니다.</p>
         <label>입 크기 <input type="range" id="mouthSize" min="0.02" max="0.4" step="0.01"></label>

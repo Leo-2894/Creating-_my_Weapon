@@ -16,6 +16,6 @@ def clip(v, limits):
 
 
 def table(own=None, style=None):
-    """이 캐릭터의 말투. own: 카드에 적은 것. style: 카드의 캐릭터가 아닐 때 맞출 움직임의 성격(빠르기, 쉬는 길이)."""
+    """이 캐릭터의 말투. own: 카드에 적은 것. style: 캐릭터에 따로 정한 움직임의 성격(빠르기, 쉬는 길이)."""
     speed, rest = (style or {}).get("speed", 1), (style or {}).get("rest", 1)
     return {when: {"pace": round(clip(t["pace"] + (speed - 1) * 0.15, PACE), 3), **{k: round(clip(t[k] * rest, REST)) for k in ("before", "after")}} for when, t in {**BASE, **(own or {})}.items()}

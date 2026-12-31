@@ -10,7 +10,6 @@ import logging
 import re
 import shutil
 import uuid
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -45,8 +44,8 @@ KEYS = {"초록 #00FF00": (0, 255, 0), "자홍 #FF00FF": (255, 0, 255)}
 TALL, WIDE = 1024, 820  # 맞춘 그림의 크기
 EXTRAS = ("motions", "voice")  # 자세 말고 캐릭터마다 만드는 것
 FACE_TALL = 640  # 입을 찾을 때 보내는 위쪽. 머리가 큰 캐릭터는 입이 가운데쯤에 있다
+GONE = ("84ba6ebcac499a6e", "1fb5f81ec8741380")  # 전에 기본이던 두 캐릭터의 그림. 자료 폴더에 남아 있어도 쓰지 않는다(LC-134)
 FOOT, BODY = 1008, 976  # 발끝의 자리와 원본 캐릭터의 키(점)
-ART = Path(__file__).parent / "art"  # 카드의 캐릭터는 자세와 움직임의 성격을 art/poses/<이름>/에 함께 둔다. 모양은 저장한 캐릭터의 폴더와 같다
 
 
 def excess(rgb, key):
@@ -180,20 +179,14 @@ class Avatars:
         new.write_text(json.dumps(info, ensure_ascii=False), "utf-8")
         new.replace(folder / "info.json")
 
-    def kit(self, image):
-        """카드의 캐릭터(/art/<이름>.webp)와 함께 둔 기록. 없으면 None."""
-        path = ART / "poses" / Path(image or "").stem / "info.json"
-        return json.loads(path.read_text("utf-8")) if (image or "").startswith("/art/") and path.is_file() else None
-
     def open(self, data, source=None):
         """캐릭터 그림(파일 내용)의 지문. 처음 보는 그림이면 폴더를 만든다. source: 줄이기 전 그림의 지문"""
         key = hashlib.sha256(data).hexdigest()[:16]
+        if key in GONE:
+            raise ValueError("더는 쓰지 않는 캐릭터입니다.")
         if not (self._path(key) / "base.webp").exists():
             with Image.open(io.BytesIO(data)) as im:
                 stand = anchor(im.convert("RGBA"))  # 쓸 수 없는 그림이면 저장하기 전에 던진다
-            kit = next((p for p in (ART / "poses").glob("*") if (ART / f"{p.name}.webp").read_bytes() == data), None)
-            if kit:  # 카드의 캐릭터를 고치기 시작했다. 함께 둔 자세를 이어서 쓴다
-                shutil.copytree(kit, self._path(key), dirs_exist_ok=True)
             self._keep(key, {**self.info(key), "source": source})
             stand.save(self._path(key) / "stand.webp", "WEBP", quality=90)  # 자세 그림과 같은 크기로 놓은 원본
             (self._path(key) / "base.webp").write_bytes(data)
@@ -203,6 +196,11 @@ class Avatars:
         m = re.fullmatch(r"/avatar/([0-9a-f]{16})/base\.webp", url or "")
         return m[1] if m and self.file(m[1], "base.webp") else None
 
+    def first(self):
+        """기본 캐릭터: 자료 폴더에 가장 먼저 넣은 것의 주소. 없으면 None"""
+        saved = self.all()
+        return saved[-1]["image"] if saved else None
+
     def known(self, data):
         """전에 넣은 그림이면 저장해 둔 주소."""
         return url if self.key_of(url := f"/avatar/{hashlib.sha256(data).hexdigest()[:16]}/base.webp") else None
@@ -210,13 +208,13 @@ class Avatars:
     def look(self, c):
         """화면에 넘길 모습: 원본에 만든 자세와 3D를 붙인다. 3D가 없으면 2D다."""
         key = self.key_of((c or {}).get("image"))
-        info, at = (self.info(key), f"/avatar/{key}/") if key else (self.kit((c or {}).get("image")), f"/art/poses/{Path((c or {}).get('image') or '').stem}/")
-        if not info:
+        if not key:
             return c and {**c, "kind": "2d"}
+        info, at = self.info(key), f"/avatar/{key}/"
         poses = {n: {"url": at + p["file"], "mouth": p["mouth"]} for n, p in info["poses"].items() if p["on"]}
         body = info["body"] and {"url": at + info["body"]["file"], "face": info["body"]["face"]}
         if poses:
-            poses["base"] = {"url": at + "stand.webp", "mouth": key and self._stand_mouth(key, c.get("mouth")) or info.get("stand")}
+            poses["base"] = {"url": at + "stand.webp", "mouth": self._stand_mouth(key, c.get("mouth")) or info.get("stand")}
         return {**c, "style": info.get("style"), "poses": poses, "body": body, "kind": "3d" if body and c.get("kind") == "3d" else "2d"}
 
     def _stand_mouth(self, key, mouth):
@@ -289,9 +287,8 @@ class Avatars:
 
     def style_of(self, c):
         """이 캐릭터의 움직임의 성격. 정하지 않았으면 None(보통)."""
-        image = (c or {}).get("image")
-        key = self.key_of(image)
-        return (self.info(key) if key else self.kit(image) or {}).get("style")
+        key = self.key_of((c or {}).get("image"))
+        return self.info(key).get("style") if key else None
 
     def set_style(self, key, style, by="host"):
         self._keep(key, {**self.info(key), "style": {**style, "by": by}})
@@ -345,7 +342,7 @@ class Avatars:
             path = self._path(key) / name
         except KeyError:
             return None
-        return path if re.fullmatch(r"((base|stand)\.webp|[a-z]+-[0-9a-f]{8}\.(webp|glb))", name) and path.is_file() else None
+        return path if key not in GONE and re.fullmatch(r"((base|stand)\.webp|[a-z]+-[0-9a-f]{8}\.(webp|glb))", name) and path.is_file() else None
 
     def base(self, key):
         """배경이 투명한 원본. 배경이 있는 그림이면 배경 없이 다시 그린 기본 자세를 쓴다."""

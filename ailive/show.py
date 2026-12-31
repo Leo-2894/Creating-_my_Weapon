@@ -99,8 +99,7 @@ class Show:
         self.motions = motion.builtin()
         self.look = lambda c: c  # 화면에 넘길 진행자의 모습. 서버가 저장한 자세와 3D를 붙인다
         self.motions_of = lambda c: []  # 이 캐릭터에 맞게 만든 모션. 서버가 붙인다
-        self.style_of = lambda c: None  # 저장한 캐릭터의 움직임의 성격. 서버가 붙인다
-        self.is_card = lambda c, card: (c or {}).get("image") in (None, card["image"])  # 카드의 캐릭터인가. 서버가 저장한 것까지 본다
+        self.style_of = lambda c: None  # 저장한 캐릭터의 움직임의 성격. 서버가 붙인다. 없으면 카드의 것을 쓴다
         self.voice_of = lambda c: None  # 저장한 캐릭터의 목소리. 서버가 붙인다
         self.watching = lambda: []  # 지금 보고 있는 화면마다 그 사람의 번호. 서버가 붙인다
         self.voices = {}  # 한마디 번호 → 소리
@@ -201,9 +200,9 @@ class Show:
         self.covers = {t["id"]: self._facts_in(" ".join([t["title"], *t["lines"]]), t["product"]) for t in self.script["topics"]}
         self.seen = set(self.watching())
         self.system = persona.system(self.card, self.facts, made)
-        self.moves = motion.Picker(motions, self.seed, (self.style_of(self.setup["character"]) or {}).get("often", ()))
-        c = self.setup["character"]
-        self.tones = tone.table(self.card.get("tone")) if self.is_card(c, self.card) else tone.table(style=self.style_of(c))
+        style = self.style_of(self.setup["character"])
+        self.moves = motion.Picker(motions, self.seed, (style or self.card.get("style") or {}).get("often", ()))
+        self.tones = tone.table(self.card.get("tone"), style)
         self.state, self.started = "live", self.now()
         self.began = self.last_chat = self.started
         self.here, self.low = self.products[0]["id"], min(self.cfg["segment"]["low_s"], self.setup["minutes"] * 60 / len(self.products))
@@ -270,8 +269,11 @@ class Show:
 
     def view(self):
         """방금 들어온 사람에게 보내는 지금의 모습."""
+        seen = self.look(self.setup["character"])
+        if seen and self.card and not seen.get("style"):
+            seen = {**seen, "style": self.card.get("style")}
         out = {"t": "state", "state": self.state, "now": self.stamp(), "minutes": self.setup["minutes"], "card": self.card["name"] if self.setup["card"] else None,
-               "character": self.look(self.setup["character"]), "products": [{k: p.get(k) for k in ("id", "name", "price", "stock", "photos", "model", "demo")} for p in self.products],
+               "character": seen, "products": [{k: p.get(k) for k in ("id", "name", "price", "stock", "photos", "model", "demo")} for p in self.products],
                "current": self.current, "chats": self.chats[-50:], "stage": self.setup.get("stage", STAGE), "ends": self.stamp(self.end_at) if self.end_at else None,
                **self._asks_until()}
         if self.state == "ended":

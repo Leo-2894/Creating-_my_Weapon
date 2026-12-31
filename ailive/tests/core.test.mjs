@@ -80,6 +80,18 @@ test('없는 자세는 기본 그림을 기울이는 것으로 대신한다', ()
   assert.ok(pose(SAY, 1600, () => false).squash > 0);
 });
 
+test('말을 시작하면 시선과 고개가 먼저 반응하고, 상황마다 다르다', () => {
+  const say = (when) => ({ ...SAY, ms: 3000, mouth: '0'.repeat(60), when, moves: { flat: [{ ...FLAT, pose: 'show', s: 3 }] } });
+  const at = (when, t, style) => pose(say(when), 1000 + t, () => true, style);
+  assert.deepEqual([at('price', 0).hold, at('price', 199).hold, at('price', 200).hold, pose(null, 0).hold], [true, true, false, false]);
+  const early = ['greet', 'intro', 'joke', 'unknown', 'praise'].map((w) => { const { x, y, tilt } = at(w, 300); return [x, y, tilt].map((v) => Math.round(v * 100)).join(); });
+  assert.equal(new Set(early).size, 5);
+  assert.ok(at('price', 300).tilt < -2 && Math.abs(at('price', 1500).tilt) < 1e-9);
+  const small = { speed: 1, size: 0.5, rest: 1 }; // 작게 움직이는 캐릭터도 농담에는 보통만큼 움직인다
+  assert.equal(at('joke', 300, small).tilt, at('joke', 300).tilt);
+  assert.ok(at('price', 300, small).tilt > at('price', 300).tilt / 1.9);
+});
+
 test('목표가 갑자기 바뀌어도 조금씩 다가간다', () => {
   const go = glide(80);
   assert.equal(go({ x: 0 }, 16).x, 0);

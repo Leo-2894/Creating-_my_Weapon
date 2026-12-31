@@ -271,7 +271,7 @@ class Studio(unittest.TestCase):
         self.assertEqual(11, self.astra.used)
         self.ask("DELETE", f"avatars/{key}")
         self.assertEqual([], self.ask("GET", "avatars")["saved"])
-        self.assertEqual("/art/salgu.webp", self.ask("GET", "show")["setup"]["character"]["image"])
+        self.assertIsNone(self.ask("GET", "show")["setup"]["character"]["image"])  # 기본 캐릭터가 없다
 
     def test_show_goes_on_when_logged_out(self):
         key, image = self.saved()
@@ -389,28 +389,6 @@ class Studio(unittest.TestCase):
         self.ask("POST", "start", 409)
         self.poses(key, ["idle"])
         self.ask("POST", "start")
-
-    def test_card_characters_come_with_their_own_poses_and_style(self):
-        show, looks = self.web.app.state.show, self.ask("GET", "avatars")["kits"]
-        self.assertEqual({"/art/salgu.webp", "/art/gajeon.webp"}, set(looks))
-        for image, look in looks.items():
-            self.assertEqual({*avatar.POSES, "base"}, set(look["poses"]))
-            for p in look["poses"].values():
-                with Image.open(io.BytesIO(self.web.get(p["url"]).content)) as im:
-                    self.assertEqual((avatar.WIDE, avatar.TALL), im.size)
-                self.assertTrue(0.4 < p["mouth"]["x"] < 0.6 and 0.4 < p["mouth"]["y"] < 0.6)
-            motion.style(look["style"], {m["id"] for m in motion.builtin()})  # 범위 안이고, 있는 모션만 적었다
-            self.assertEqual(look["style"], show.style_of({"image": image}))
-        lively, exact = (looks[f"/art/{n}.webp"]["style"] for n in ("salgu", "gajeon"))
-        self.assertTrue(lively["speed"] > 1.2 > 0.9 > exact["speed"] and lively["size"] >= 2 * exact["size"] and lively["rest"] < 1 < exact["rest"])
-        # 고치기 시작하면 저장한 캐릭터가 되고, 함께 있던 자세가 이어진다. 그림은 새로 만들지 않는다
-        got = self.ask("POST", "avatars", json={"image": "/art/salgu.webp"})
-        [one] = self.ask("GET", "avatars")["saved"]
-        self.assertEqual((set(avatar.POSES), lively, 0), (set(one["poses"]), one["style"], self.astra.used))
-        self.ask("PUT", f"avatars/{got['key']}/poses/bow", json={"on": False})
-        self.assertNotIn("bow", show.look({"image": got["image"]})["poses"])
-        self.assertIn("bow", show.look({"image": "/art/salgu.webp"})["poses"])  # 저장소의 것은 그대로다
-        self.assertEqual({}, show.look({"image": "/art/mug.webp"}).get("poses", {}))
 
     def test_empty_picture_is_refused_before_drawing(self):
         url = self.ask("POST", "files/character", content=png(Image.new("RGBA", (40, 40))))["url"]

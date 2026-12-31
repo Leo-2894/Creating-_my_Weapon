@@ -13,13 +13,14 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from ailive import check, cutout, files, script
+from ailive import avatar, check, cutout, files, persona, script
 from ailive.app import create
 from ailive.fake import FakeVoice, fake_brain
 from ailive.goods import Goods
 
 KEY = {"X-Host-Key": "열쇠-시험".encode().hex()}
-SETUP = {"card": "salgu", "minutes": 5, "character": {"image": "/art/salgu.webp", "mouth": {"x": 0.5, "y": 0.4, "size": 0.1}},
+CARD = persona.cards()["host"]
+SETUP = {"card": "host", "minutes": 5, "character": {"image": None, "mouth": None},
          "products": [{"name": "구름 머그컵", "price": 12000, "stock": 10, "info": "도자기로 만들었다. 용량은 350ml이다.", "photos": ["/art/mug.webp"], "blanks": []}]}
 THREE = {**SETUP, "minutes": 15, "products": [{**SETUP["products"][0], "name": n} for n in ("구름 머그컵", "노을 머그컵", "바다 머그컵")]}  # 시작할 수 있는 가장 적은 상품
 
@@ -83,19 +84,49 @@ class Server(unittest.TestCase):
         return do
 
     def test_an_older_draft_gets_the_tone(self):
-        """말투(LC-132)가 생기기 전에 저장한 방송을 다시 열어도 말투가 붙고 대본과 승인은 남는다. 저장한 캐릭터도 카드의 그림이면 카드의 말투를 쓴다."""
+        """말투(LC-132)가 생기기 전에 저장한 방송을 다시 열어도 말투가 붙고 대본과 승인은 남는다."""
         self.ready()
         path = Path(self.dir.name) / "show.json"
         old = json.loads(path.read_text("utf-8"))
         old["setup"]["card"].pop("tone")
         path.write_text(json.dumps(old, ensure_ascii=False), "utf-8")
         with TestClient(create(fake_brain, FakeVoice(), KEY["X-Host-Key"], usage=None)) as web:
-            image = web.post("/api/host/avatars", headers=KEY, json={"image": "/art/salgu.webp"}).json()["image"]
-            again = web.put("/api/host/setup", headers=KEY, json={**THREE, "products": old["setup"]["products"], "character": {"image": image, "mouth": None}}).json()
+            again = web.put("/api/host/setup", headers=KEY, json={**THREE, "products": old["setup"]["products"]}).json()
             self.assertTrue(again["script"])
             self.assertEqual(200, web.post("/api/host/start", headers=KEY).status_code)
             show = web.app.state.show
             self.assertEqual((show.card["tone"], True), (show.tones, "tone" in show.card))
+
+    def test_a_draft_of_a_host_that_is_gone(self):
+        """전에 있던 진행자로 저장한 방송도 열린다. 지금의 진행자와 이 컴퓨터의 기본 캐릭터로 바뀌고, 상품은 남고 대본은 다시 만든다(LC-134)."""
+        self.ready()
+        path, folder = Path(self.dir.name) / "show.json", Path(self.dir.name) / "avatar"
+        old = json.loads(path.read_text("utf-8"))
+        old["setup"]["card"].update(id="gone", name="없어진 진행자", image="/art/gone.webp")
+        gone = avatar.GONE[0]
+        for has in (False, True):  # 자료 폴더에 캐릭터가 없을 때와 있을 때
+            for image in ("/art/gone.webp", f"/avatar/{gone}/base.webp", "/media/none.png", None):
+                old["setup"]["character"] = {"image": image, "mouth": {"x": 0.5, "y": 0.4, "size": 0.1}, "kind": "2d"}
+                path.write_text(json.dumps(old, ensure_ascii=False), "utf-8")
+                for key in (gone, *(["0123456789abcdef"] if has else [])):  # 없어진 캐릭터는 남아 있어도 보이지 않는다
+                    (folder / key).mkdir(parents=True, exist_ok=True)
+                    Image.new("RGBA", (30, 60), "red").save(folder / key / "base.webp")
+                first = "/avatar/0123456789abcdef/base.webp" if has else None
+                with self.subTest(image=image, has=has), TestClient(create(fake_brain, FakeVoice(), KEY["X-Host-Key"], usage=None)) as web:
+                    got = web.get("/api/host/show", headers=KEY).json()
+                    self.assertEqual(("host", first, first, None), (got["setup"]["card"], got["first"], got["setup"]["character"]["image"], got["script"]))
+                    self.assertIn("대본은 다시", got["note"])
+                    self.assertEqual([p["name"] for p in old["setup"]["products"]], [p["name"] for p in got["setup"]["products"]])
+                    self.assertEqual([first] * has, [a["image"] for a in web.get("/api/host/avatars", headers=KEY).json()["saved"]])
+                    web.put("/api/host/setup", headers=KEY, json={**THREE, "products": got["setup"]["products"], "character": got["setup"]["character"]})
+                    made = web.post("/api/host/script", headers=KEY).json()
+                    self.assertEqual("", made["note"])
+                    web.post("/api/host/approve", headers=KEY, json={"digest": made["digest"]})
+                    self.assertEqual(200, web.post("/api/host/start", headers=KEY).status_code)
+                    with web.websocket_connect("/ws") as ws:
+                        seen = ws.receive_json()
+                    self.assertEqual(("live", "AI 진행자", first), (seen["state"], seen["card"], seen["character"]["image"]))
+                    self.assertEqual(CARD["style"], seen["character"]["style"])
 
     def test_stage_changes_on_every_screen(self):
         """방송 중에 바꾼 배경은 모든 화면과 늦게 들어온 화면이 같고, 하던 말은 다시 시작하지 않는다(LC-129)."""
@@ -106,7 +137,7 @@ class Server(unittest.TestCase):
         for url in first["stages"]:
             self.assertTrue(url in ("plain", "clear") or self.web.get(url).status_code == 200, url)
         solid = up("model", glb()).json()["url"]
-        for bad in ("", None, 3, "/art/salgu.webp", "/art/../host-key", "/media/none.png", "https://example.com/a.png", solid):
+        for bad in ("", None, 3, "/art/mug.webp", "/art/../host-key", "/media/none.png", "https://example.com/a.png", solid):
             self.assertEqual(422, put(bad).status_code, bad)
         self.assertEqual((403, 422), (self.web.put("/api/host/stage", json={"stage": "plain"}).status_code, self.web.put("/api/host/stage", headers=KEY, json=[]).status_code))
         put("clear")
@@ -233,7 +264,7 @@ class Server(unittest.TestCase):
         good = SETUP["products"][0]
         for bad in ({**SETUP, "card": "없음"}, {**SETUP, "minutes": 101}, {**SETUP, "products": []}, {**SETUP, "products": [{**good, "price": -1}]},
                     {**SETUP, "products": [{**good, "photos": ["https://example.com/a.png"]}]}, {**SETUP, "products": [{**good, "name": ""}]},
-                    {**SETUP, "products": ["머그컵"]}, {**SETUP, "products": [{**good, "blanks": [1]}]}, {**SETUP, "character": "살구"}, [1], None):
+                    {**SETUP, "products": ["머그컵"]}, {**SETUP, "products": [{**good, "blanks": [1]}]}, {**SETUP, "character": "그림"}, [1], None):
             self.assertEqual(422, put(bad).status_code)
         self.assertEqual(200, put(SETUP).status_code)
         do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731

@@ -3,8 +3,9 @@ import { breath, glide } from './stage.mjs';
 
 const calm = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const DIP_MS = 130; // 그림을 바꾸기 전에 몸을 낮추는 시간
-const IN_MS = 90; // 새 그림이 나타나는 시간. 다 나타난 뒤에 앞의 그림을 지워 사이에 비지 않는다
-const OUT_MS = 70;
+const IN_MS = 20; // 새 그림이 나타나는 시간(한두 장면). 다 나타난 뒤에 앞의 그림을 지워 사이에 비지 않는다. 길면 손과 머리카락이 둘로 보인다
+const OUT_MS = 20;
+const STAY_MS = 450; // 그림 하나를 적어도 이만큼 보인다. 짧은 몸짓은 그림을 바꾸지 않고 몸만 움직인다
 
 // 그림이 바뀌는 앞뒤의 몸짓 -1~1. 몸을 낮추며 바꾸고, 살짝 넘치게 일어나 멈춘다. u: 낮추기 시작한 뒤의 시간(ms)
 export function dip(u) {
@@ -59,8 +60,9 @@ export function createCharacter(box) {
     set(character) {
       const poses = character?.poses ?? {};
       const next = JSON.stringify([character?.image, character?.mouth, poses]);
-      if (next === known || !character?.image) return;
+      if (next === known) return;
       known = next;
+      if (!character?.image) { layers = new Map(); body.replaceChildren(); shown = before = coming = null; return; } // 넣은 캐릭터가 없다
       const many = Object.keys(poses).length > 0;
       layers = new Map(many ? Object.entries(poses).map(([name, p]) => [name, layer(p.url, p.mouth)]) : [['base', layer(character.image, character.mouth)]]);
       body.classList.toggle('many', many);
@@ -76,9 +78,9 @@ export function createCharacter(box) {
       const dt = t - last;
       last = t;
       const wait = layers.has('idle') && layers.get('idle').ready === null; // 자세 그림을 읽는 동안 원본이 먼저 비치지 않게 한다
-      const want = [p.pose, ...(wait ? [] : ['idle', 'base', ...layers.keys()])].find((n) => layers.get(n)?.ready);
+      const want = [...(p.hold && shown ? [shown] : []), p.pose, ...(wait ? [] : ['idle', 'base', ...layers.keys()])].find((n) => layers.get(n)?.ready);
       if (!want) return;
-      if (want !== shown && t - since > IN_MS + OUT_MS) {
+      if (want !== shown && t - since > STAY_MS) {
         if (shown && !coming) { coming = want; dipped = t; }
       }
       if (!shown || (coming && t - dipped >= DIP_MS)) { before = shown; shown = coming ?? want; coming = null; since = t; }

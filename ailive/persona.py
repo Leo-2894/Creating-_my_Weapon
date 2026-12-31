@@ -80,7 +80,7 @@ class Lines:
 
 def system(card, facts, motions):
     """방송 내내 바뀌지 않는 앞부분. 같은 글이라 캐시 요금을 받는다. facts: {번호: 글}. motions: 진행자가 글로 만든 모션. 기본 모션은 상황만 고르게 해 글이 길어지지 않는다."""
-    return f"""너는 라이브 방송에서 물건을 파는 AI 진행자 "{card['name']}"이다. 지금 소리 내어 할 말만 만든다.
+    return f"""너는 라이브 방송에서 물건을 파는 진행자 "{card['name']}"이다. 지금 소리 내어 할 말만 만든다.
 
 성격: {card['personality']}
 이럴 때는 이렇게: {json.dumps(dict(card['answers']), ensure_ascii=False)}

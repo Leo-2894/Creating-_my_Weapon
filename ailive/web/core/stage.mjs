@@ -36,6 +36,20 @@ const FACES = {
   sad: () => ({ y: 0.006 }),
 };
 
+// 2D: 새 말을 시작하면 시선과 고개가 먼저 반응하고, 자세 그림은 그 뒤에 바뀐다. 상황 → 먼저 가는 쪽(tilt와 x는 음수면 상품 쪽, 양수면 채팅 쪽)
+const LEAD_MS = 200;
+const AT_GOODS = { tilt: -3.5, x: -0.02 };
+const AT_CHAT = { tilt: 3.5, x: 0.015 };
+const NOD = { y: 0.016 };
+const PONDER = { tilt: 5, y: -0.01 };
+const FIRST = {
+  greet: NOD, thanks: NOD, comfort: NOD, quiet: NOD, close: NOD, soldout: NOD,
+  intro: AT_GOODS, price: AT_GOODS, low: AT_GOODS, detail: AT_GOODS, view: AT_GOODS, notice: AT_GOODS, back: AT_GOODS, next: AT_GOODS,
+  welcome: AT_CHAT, answer: AT_CHAT, chat: AT_CHAT, ask: AT_CHAT, pricey: AT_CHAT,
+  unknown: PONDER, scene: PONDER, choose: PONDER, joke: { tilt: 5 }, laugh: { y: -0.016 }, praise: { tilt: -5, y: 0.012 },
+};
+const LOOSE = ['joke', 'laugh', 'praise']; // 작게 움직이는 캐릭터도 이때는 보통만큼 움직인다
+
 // 말에 힘이 들어가는 때(ms)들. 입이 크게 벌어지는 곳에서 고른다
 const known = new WeakMap();
 export function accents(say) {
@@ -81,7 +95,7 @@ export function stepAt(steps, ms) {
 // say: 지금 한마디(없으면 null), now: 서버 시각(ms), has(자세): 그 자세의 그림이 있는가, style: 움직임의 성격.
 // 자세의 목표값을 돌려준다. 목표까지 부드럽게 가는 일은 glide가 한다. mouth는 입을 벌린 정도 0~1
 export function pose(say, now, has = () => false, style = STYLE) {
-  const out = { pose: 'idle', tilt: 0, x: 0, y: 0, squash: 0, size: 1, mouth: 0, talking: false, face: 'neutral', beat: 0, life: life(now, style), gesture: {}, speed: style.speed, solid: Object.fromEntries(SOLID.map((k) => [k, 0])) };
+  const out = { pose: 'idle', tilt: 0, x: 0, y: 0, squash: 0, size: 1, mouth: 0, talking: false, hold: false, face: 'neutral', beat: 0, life: life(now, style), gesture: {}, speed: style.speed, solid: Object.fromEntries(SOLID.map((k) => [k, 0])) };
   const s = say ? now - say.at : -1;
   if (s < 0 || s > say.ms + HOLD_MS) return out;
   out.talking = s < say.ms;
@@ -95,10 +109,13 @@ export function pose(say, now, has = () => false, style = STYLE) {
   if (flat) {
     const { pose: want, x, y, tilt, size } = flat.step;
     const name = has(want) ? want : CLOSE[want] ?? want;
-    const k = style.size * rest(flat);
+    const big = LOOSE.includes(say.when) ? Math.max(1, style.size) : style.size;
+    const k = big * rest(flat);
     Object.assign(out, { pose: name, x: x * k, y: y * k, tilt: tilt * k, size: 1 + (size - 1) * k });
     lively(flat);
-    if (!has(name)) for (const [k, v] of Object.entries(INSTEAD[name]?.(flat.since) ?? {})) out[k] += v * style.size;
+    if (!has(name)) for (const [k, v] of Object.entries(INSTEAD[name]?.(flat.since) ?? {})) out[k] += v * big;
+    for (const [k, v] of Object.entries(FIRST[say.when] ?? {})) out[k] += v * bump(s / 800) * big;
+    out.hold = s < LEAD_MS;
   }
   for (const [k, v] of Object.entries((FACES[say.face] ?? FACES.neutral)(s))) out[k] += v;
   const solid = say.moves?.solid?.length ? stepAt(say.moves.solid, s * style.speed) : null;
