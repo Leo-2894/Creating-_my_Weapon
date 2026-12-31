@@ -158,6 +158,51 @@ class Host(unittest.TestCase):
         page.until(f"document.querySelector('#preview .pose img').getAttribute('src') === {json.dumps(clear[0])}")
         self.assertEqual((clear, []), (page.js(look), page.asked))
 
+    def test_only_the_goods_of_this_show_need_approval_again(self):
+        """승인한 뒤 상품 목록의 창에 넣고 닫은 사진과 3D는, 처리가 끝나도 방송의 승인을 풀지 않는다(R2-1)."""
+        page = self.page
+        page.js("for (const n of [0, 1, 2]) document.querySelectorAll('#catalog figure')[n].querySelector('button').click(); document.getElementById('write').click()")
+        page.until("document.querySelectorAll('.topic').length > 3 && document.getElementById('writing').textContent.includes('썼어요')")
+        ready, yes, no = "[document.getElementById('start').disabled, document.getElementById('ready').textContent]", [False, "승인했습니다. 시작할 수 있어요."], [True, ""]
+
+        def approve():
+            page.js("document.getElementById('approve').click()")
+            page.until("!document.getElementById('start').disabled")
+            self.assertEqual(yes, page.js(ready))
+
+        def put(where, kind, then=""):
+            """파일을 넣고, 처리가 끝나기 전에 then을 한다. 3D는 망가진 파일이라 줄이지 못하고, 그대로 넣을지 묻는 창을 거절한다."""
+            self.go.clear()
+            asked, cuts = len(page.asked), "performance.getEntriesByType('resource').filter((x) => x.name.endsWith('/cutout')).length"
+            before = page.js(cuts)
+            made, name = ("await c.convertToBlob()", "a.png") if kind == "image" else ("'3D가 아님'", "a.glb")
+            page.js(f"(async () => {{ const box = new DataTransfer(), at = document.querySelector('{where} .good input[accept*={kind}]'); const c = new OffscreenCanvas(60, 40); c.getContext('2d').fillRect(0, 0, 60, 40);"
+                    f"box.items.add(new File([{made}], '{name}')); at.files = box.files; at.dispatchEvent(new Event('change')); {then} }})()")
+            self.go.set()
+            for _ in range(200):
+                if len(page.asked) > asked if kind == "gltf" else page.js(cuts) > before:
+                    break
+                page.js("new Promise((ok) => setTimeout(ok, 50))")
+            else:
+                self.fail("처리가 끝나지 않음")
+            page.js("new Promise((ok) => setTimeout(ok, 200))")
+
+        approve()
+        for start in ("document.getElementById('newGood').click()", "document.querySelectorAll('#catalog figure')[1].querySelector('.bar button').click()"):  # 새 상품 등록, 고치기
+            for kind in ("image", "gltf"):
+                with self.subTest(start=start, kind=kind):
+                    page.js(start)
+                    put("#editing", kind, "document.getElementById('cancelGood').click();")
+                    got = page.js(ready)
+                    if got != yes:
+                        approve()
+                    self.assertEqual(yes, got)
+        for kind in ("image", "gltf"):  # 이번 방송의 상품에 넣으면 다시 승인해야 한다
+            with self.subTest(kind=kind):
+                put("#goods", kind)
+                self.assertEqual(no, page.js(ready))
+                approve()
+
 
 if __name__ == "__main__":
     unittest.main()

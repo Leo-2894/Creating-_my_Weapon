@@ -272,7 +272,7 @@ const cuttings = new WeakMap(); // 상품 → 배경을 지우는 중인 일의 
 async function cutting(p, fn) {
   const count = (n) => { cuttings.set(p, (cuttings.get(p) ?? 0) + n); shown.get(p).photos(); };
   count(1);
-  try { return await hold(fn); } finally { changed(); count(-1); } // 안 되어도 그때까지 들어간 것은 보인다
+  try { return await hold(fn); } finally { if (form.products.includes(p)) changed(); count(-1); } // 안 되어도 그때까지 들어간 것은 보인다
 }
 // 상품 하나를 고치는 칸들. views는 켜 둔 3D 미리 보기.
 function goodForm(p, views) {
@@ -414,7 +414,7 @@ function solid(p, views) {
     const [f] = file.files;
     if (!f) return;
     file.value = '';
-    try { p.model = await hold(() => put(f, 'model', (x) => { info.textContent = x; })) ?? p.model; } finally { changed(); shown.get(p).solid(); }
+    try { p.model = await hold(() => put(f, 'model', (x) => { info.textContent = x; })) ?? p.model; } finally { if (form.products.includes(p)) changed(); shown.get(p).solid(); }
   });
   draw();
   return { box: el('div', {}, el('label', {}, '3D 파일(GLB 1개, 50MB까지, 없어도 됩니다)', file), info, seen), draw };
