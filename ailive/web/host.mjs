@@ -134,9 +134,34 @@ function drawCharacter() {
   const poses = Object.fromEntries(Object.entries(a?.poses ?? {}).filter(([, p]) => p.on).map(([n, p]) => [n, { url: p.url, mouth: p.mouth }]));
   if (a && Object.keys(poses).length) poses.base = a.stand;
   preview.set({ ...form.character, poses, body: a?.body && { url: `/avatar/${a.key}/${a.body.file}`, face: a.body.face } });
+  drawBack(a);
   drawVoice(a);
   drawStudio(a);
 }
+// 배경을 지운 캐릭터는 원본과 짝으로 저장되어 있다. 잘못 지워졌으면 원본으로 되돌린다(LC-130).
+function drawBack(a) {
+  $('charBack').hidden = !a?.pair || form.character.kind === '3d';
+  if (!a?.pair) return;
+  $('backSeen').src = a.image;
+  for (const [id, clear] of [['backClear', true], ['backWhole', false]]) {
+    $(id).setAttribute('aria-pressed', a.pair.clear === clear);
+    $(id).disabled = Object.values(a.work).includes('만드는 중');
+  }
+}
+const mouths = new Map(); // 캐릭터 그림 → 눌러 정한 입의 자리. 두 그림은 크기가 달라 자리도 다르다
+const pickBack = (clear) => act(async () => {
+  const [{ pair }, { image, mouth }] = [mine(), form.character];
+  if (pair.clear === clear) return;
+  const next = `/avatar/${pair.key}/base.webp`;
+  studio = await hold(() => api('PUT', `avatars/${pair.key}/pick`));
+  mouths.set(image, mouth);
+  form.character = { ...form.character, image: next, mouth: mouths.get(next) ?? null };
+  changed();
+  drawCharacter();
+  $('charInfo').textContent = [clear ? '배경을 지운 그림을 씁니다.' : '배경이 있는 원본을 씁니다.', mouth && !form.character.mouth && '입의 자리는 다시 정해 주세요.'].filter(Boolean).join(' ');
+});
+$('backClear').onclick = pickBack(true);
+$('backWhole').onclick = pickBack(false);
 // 진행자가 고른 것 → 캐릭터를 보고 고른 것 → 카드의 목소리. 골라야 하면 빈 글.
 function voiceNow(a) { return form.character.voice ?? (a?.voice ? a.voice.name ?? '' : show.cards.find((c) => c.id === form.card).voice); }
 function drawVoice(a) {
@@ -180,7 +205,8 @@ function drawStudio(a) {
   $('poses').hidden = $('makePoses').hidden = bare;
   $('flatMouth').hidden = bare || Object.keys(a?.poses ?? {}).length > 0; // 자세마다 입의 자리가 따로 있다
   $('login2').hidden = login;
-  $('savedOnes').replaceChildren(el('option', { value: '', textContent: '고르지 않음', selected: !a }), ...studio.saved.map((x, i) => el('option', { value: x.image, textContent: `캐릭터 ${studio.saved.length - i} (자세 ${Object.keys(x.poses).length}장${x.body ? ', 3D' : ''})`, selected: x === a })));
+  const saved = studio.saved.filter((x) => !x.off || x === a); // 짝은 고른 쪽만 보인다
+  $('savedOnes').replaceChildren(el('option', { value: '', textContent: '고르지 않음', selected: !a }), ...saved.map((x, i) => el('option', { value: x.image, textContent: `캐릭터 ${saved.length - i} (자세 ${Object.keys(x.poses).length}장${x.body ? ', 3D' : ''})`, selected: x === a })));
   $('dropSaved').hidden = !a;
   for (const r of document.getElementsByName('kind')) { r.checked = r.value === (form.character.kind ?? '2d'); r.disabled = r.value === '3d' && !a?.body; }
   const missing = lacking(a).filter((n) => names[n]);
@@ -240,35 +266,54 @@ function field(label, value, set, props = {}) {
   input.oninput = () => { set(props.type === 'number' ? Number(input.value) : input.value); changed(); };
   return el('label', {}, label, input);
 }
-// 상품 하나를 고치는 칸들. redraw는 사진과 3D가 바뀌었을 때, views는 켜 둔 3D 미리 보기.
-function goodForm(p, redraw, views) {
-  const photos = el('div', { className: 'photos' }, ...p.photos.map((u, n) => {
-    const drop = el('button', { textContent: '빼기', type: 'button' });
-    drop.onclick = () => { p.photos.splice(n, 1); redraw(); };
-    const swap = (label, to) => {
-      const b = el('button', { textContent: label, type: 'button' });
-      b.setAttribute('aria-pressed', isCut(u) === (to === cut));
-      b.onclick = act(async () => {
-        if (isCut(u) === (to === cut)) return;
-        said.textContent = to === cut ? CUTTING : '';
-        try { const got = await hold(() => to(u)); p.photos = p.photos.map((x) => (x === u ? got : x)); } finally { redraw(); }
-      });
-      return b;
-    };
-    return el('figure', {}, el('img', { src: u, alt: `사진 ${n + 1}` }), el('div', { className: 'bar', role: 'group', ariaLabel: `사진 ${n + 1}의 배경` }, swap('투명', cut), swap('원본', whole)), el('figcaption', { textContent: notes.get(u) ?? '' }), drop);
-  }));
+// 상품 → 지금 보이는 칸의 사진과 3D를 새로 그리는 함수. 칸을 모두 새로 그리면 적던 칸의 커서와 조합하던 한글이 사라진다.
+const shown = new WeakMap();
+const cuttings = new WeakMap(); // 상품 → 배경을 지우는 중인 일의 수
+async function cutting(p, fn) {
+  const count = (n) => { cuttings.set(p, (cuttings.get(p) ?? 0) + n); shown.get(p).photos(); };
+  count(1);
+  try { return await hold(fn); } finally { changed(); count(-1); } // 안 되어도 그때까지 들어간 것은 보인다
+}
+// 상품 하나를 고치는 칸들. views는 켜 둔 3D 미리 보기.
+function goodForm(p, views) {
+  const photos = el('div', { className: 'photos' });
   const said = el('p', { className: 'info' });
   said.setAttribute('role', 'status');
+  const drawPhotos = () => {
+    said.textContent = cuttings.get(p) ? CUTTING : '';
+    photos.replaceChildren(...p.photos.map((u, n) => {
+      const drop = el('button', { textContent: '빼기', type: 'button' });
+      drop.onclick = () => { p.photos = p.photos.filter((x) => x !== u); changed(); drawPhotos(); };
+      const swap = (label, to) => {
+        const b = el('button', { textContent: label, type: 'button' });
+        b.setAttribute('aria-pressed', isCut(u) === (to === cut));
+        b.onclick = act(async () => {
+          if (isCut(u) !== (to === cut)) await cutting(p, async () => { const got = await to(u); p.photos = p.photos.map((x) => (x === u ? got : x)); });
+        });
+        return b;
+      };
+      return el('figure', {}, el('img', { src: u, alt: `사진 ${n + 1}` }), el('div', { className: 'bar', role: 'group', ariaLabel: `사진 ${n + 1}의 배경` }, swap('투명', cut), swap('원본', whole)), el('figcaption', { textContent: notes.get(u) ?? '' }), drop);
+    }));
+  };
   const file = el('input', { type: 'file', multiple: true, accept: 'image/png,image/webp,image/jpeg' });
   file.onchange = act(async () => {
-    try {
-      for (const f of [...file.files].slice(0, 5 - p.photos.length)) { said.textContent = CUTTING; const u = await hold(async () => { const url = await put(f, 'photo'); return url && cut(url); }); if (u) p.photos.push(u); }
-    } finally { redraw(); } // 하나가 안 되어도 들어간 것은 보인다
+    const picked = [...file.files];
+    file.value = ''; // 뺀 사진을 다시 고를 수 있다
+    for (const f of picked.slice(0, 5 - p.photos.length)) {
+      await cutting(p, async () => {
+        const url = await put(f, 'photo');
+        const got = url && await cut(url);
+        if (got && p.photos.length < 5) p.photos.push(got);
+      });
+    }
   });
+  const body = solid(p, views);
+  shown.set(p, { photos: drawPhotos, solid: body.draw });
+  drawPhotos();
   return el('div', { className: 'good' },
     el('div', { className: 'nums' }, field('상품 이름', p.name, (v) => { p.name = v; }, { maxLength: 40 }), field('가격(원)', p.price || '', (v) => { p.price = v; }, { type: 'number', min: 1 }), field('수량', p.stock, (v) => { p.stock = v; }, { type: 'number', min: 1 })),
     field('상품 정보(소재, 크기, 쓰는 법처럼 사실만 적으세요)', p.info, (v) => { p.info = v; }, { rows: 5, maxLength: 4000 }),
-    el('label', {}, '사진 1~5장(20MB까지). 배경은 자동으로 지우고 원본도 남깁니다.', file), said, photos, solid(p, redraw, views));
+    el('label', {}, '사진 1~5장(20MB까지). 배경은 자동으로 지우고 원본도 남깁니다.', file), said, photos, body.box);
 }
 const views = { show: [], edit: [] };
 const clear = (list) => list.splice(0).forEach((v) => v.dispose());
@@ -276,7 +321,7 @@ function drawGoods() {
   drawCatalog();
   clear(views.show);
   $('goods').replaceChildren(...form.products.map((p, i) => {
-    const box = goodForm(p, () => { changed(); drawGoods(); }, views.show);
+    const box = goodForm(p, views.show);
     const few = told(p);
     if (few < 3 && !p.blanks.length && !lines) p.blanks = show.fields.map((label) => ({ label, value: '' }));
     if (p.blanks.length) box[few < 3 ? 'prepend' : 'append'](el('div', {}, el('b', { textContent: '정보에 없는 것: 알면 채우고, 모르면 비워 두세요. 비워 두면 AI가 모른다고 답합니다.' }), el('div', { className: 'blanks' }, ...p.blanks.map((b) => field(b.label, b.value, (v) => { b.value = v; }, { maxLength: 200 })))));
@@ -327,7 +372,7 @@ function edit(g) {
   drawEditor();
   $('editor').showModal();
 }
-function drawEditor() { clear(views.edit); $('editing').replaceChildren(goodForm(editing.good, drawEditor, views.edit)); }
+function drawEditor() { clear(views.edit); $('editing').replaceChildren(goodForm(editing.good, views.edit)); }
 $('newGood').onclick = () => edit();
 $('cancelGood').onclick = () => $('editor').close();
 $('editor').onclose = () => { clear(views.edit); $('editing').replaceChildren(); alertUser(); };
@@ -347,24 +392,32 @@ $('keepGood').onclick = act(async () => {
   drawGoods();
 });
 // 3D 파일 칸. 줄인 것을 바로 돌려 볼 수 있게 보인다.
-function solid(p, redraw, views) {
+function solid(p, views) {
   const file = el('input', { type: 'file', accept: '.glb,model/gltf-binary' });
-  const info = el('p', { className: 'info', textContent: notes.get(p.model) ?? '' });
+  const info = el('p', { className: 'info' });
   info.setAttribute('role', 'status');
-  const box = el('div', {}, el('label', {}, '3D 파일(GLB 1개, 50MB까지, 없어도 됩니다)', file), info);
-  file.onchange = act(async () => {
-    if (!file.files[0]) return;
-    try { p.model = await hold(() => put(file.files[0], 'model', (x) => { info.textContent = x; })) ?? p.model; } finally { redraw(); }
-  });
-  if (p.model) {
+  const seen = el('div');
+  let turning = null;
+  const draw = () => {
+    if (views.includes(turning)) views.splice(views.indexOf(turning), 1)[0].dispose();
+    info.textContent = notes.get(p.model) ?? '';
+    seen.replaceChildren();
+    if (!p.model) return;
     const view = el('div', { className: 'solid' });
     const drop = el('button', { textContent: '3D 빼기', type: 'button' });
-    drop.onclick = () => { p.model = null; redraw(); };
-    box.append(view, drop);
+    drop.onclick = () => { p.model = null; changed(); draw(); };
+    seen.append(view, drop);
     const url = p.model;
-    import('./core/turntable.mjs').then((m) => m.createTurntable(view, url)).then((v) => { if (view.isConnected) views.push(v); else v.dispose(); }).catch(() => { view.textContent = '이 브라우저에서는 3D를 미리 볼 수 없습니다.'; });
-  }
-  return box;
+    import('./core/turntable.mjs').then((m) => m.createTurntable(view, url)).then((v) => { if (view.isConnected) { views.push(v); turning = v; } else v.dispose(); }).catch(() => { view.textContent = '이 브라우저에서는 3D를 미리 볼 수 없습니다.'; });
+  };
+  file.onchange = act(async () => {
+    const [f] = file.files;
+    if (!f) return;
+    file.value = '';
+    try { p.model = await hold(() => put(f, 'model', (x) => { info.textContent = x; })) ?? p.model; } finally { changed(); shown.get(p).solid(); }
+  });
+  draw();
+  return { box: el('div', {}, el('label', {}, '3D 파일(GLB 1개, 50MB까지, 없어도 됩니다)', file), info, seen), draw };
 }
 function drawScript() {
   const names = Object.fromEntries(show.setup.products.map((p) => [p.id, p.name]));
@@ -441,7 +494,7 @@ async function bring(f) {
   uploading += 1;
   try {
     studio = await api('GET', 'avatars');
-    let image = studio.saved.find((a) => source && (body ? a.body?.source : a.source) === source)?.image;
+    let image = studio.saved.find((a) => source && !a.off && (body ? a.body?.source : a.source) === source)?.image;
     if (!image) {
       const made = body && await (await import('./core/model.mjs')).shrinkBody(f, tell);
       let url = await put(body ? new File([await fullPhoto(made.blob)], '정면.png') : f, 'character');
@@ -464,7 +517,8 @@ async function bring(f) {
   const face = body && preview.body?.needsFace && !a.body.face;
   if (!todo.length && !face) return;
   if (!studio.login) { tell(`${note}\n로그인하면 이 캐릭터에 맞는 자세와 모션, 목소리를 만들 수 있습니다. 지금은 기본 모션으로 움직입니다.`); return; }
-  agreed = confirm(`${SEND}\n${body ? '3D 파일은 보내지 않고 정면을 찍은 그림만 보내 모션 10개와 목소리를 만듭니다.' : `자세 그림 ${todo.filter((n) => studio.names[n]).length}장과 모션 10개, 목소리를 만듭니다.`}\n만들까요?`);
+  if (a.pair) await new Promise((ok) => { setTimeout(ok, 300); }); // 배경을 지운 그림이 창 뒤에 먼저 보인다
+  agreed = confirm(`${a.pair?.clear ? '배경을 지운 그림으로 만듭니다. 캐릭터 그림의 눈이나 옷에 초록색이 비치면 취소하고 "원본"을 누르세요.\n\n' : ''}${SEND}\n${body ? '3D 파일은 보내지 않고 정면을 찍은 그림만 보내 모션 10개와 목소리를 만듭니다.' : `자세 그림 ${todo.filter((n) => studio.names[n]).length}장과 모션 10개, 목소리를 만듭니다.`}\n만들까요?`);
   if (!agreed) return;
   if (todo.length) await make(a.key, todo);
   if (face) await findFace(a.key);
@@ -519,7 +573,7 @@ $('dropSaved').onclick = act(async () => {
   const { key: id } = mine();
   await api('DELETE', `avatars/${id}`);
   form.character = pickCard(form.card);
-  studio.saved = studio.saved.filter((a) => a.key !== id);
+  studio.saved = studio.saved.filter((a) => a.key !== id && a.pair?.key !== id);
   changed();
   drawCharacter();
 });

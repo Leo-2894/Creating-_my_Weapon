@@ -359,6 +359,10 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             raise HTTPException(404, "저장한 캐릭터가 아닙니다.")
         return app.state.avatars
 
+    def idle(a, key):
+        if any("만드는 중" in a.work.get(k, {}).values() for k in a.both(key)):
+            raise HTTPException(409, "자세를 만드는 중입니다.")
+
     async def avatars_now(show):
         a = app.state.avatars
         return {"login": await a.astra.ready(), "used": a.astra.used, "most": a.astra.most, "names": {k: v[0] for k, v in POSES.items()}, "saved": a.all(), "making": app.state.making,
@@ -381,7 +385,11 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         if not path:
             raise HTTPException(422, "캐릭터 그림을 먼저 고르세요.")
         try:
-            key = await asyncio.to_thread(app.state.avatars.open, path.read_bytes(), source)
+            whole = path.with_name(path.name.removeprefix(files.CUT))
+            if whole != path and whole.is_file():  # 잘못 지워졌으면 되돌릴 수 있게 원본도 함께 둔다
+                key = await asyncio.to_thread(app.state.avatars.open_pair, path.read_bytes(), whole.read_bytes(), source)
+            else:
+                key = await asyncio.to_thread(app.state.avatars.open, path.read_bytes(), source)
         except ValueError as e:
             raise HTTPException(422, "캐릭터를 찾을 수 없는 그림입니다.") from e
         return {"key": key, "image": f"/avatar/{key}/base.webp"}
@@ -432,6 +440,15 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         a.set_voice(key, name)
         return await avatars_now(show)
 
+    @app.put("/api/host/avatars/{key}/pick")
+    async def pick_avatar(key: str, show=Depends(host)):
+        """배경을 지운 그림과 원본 가운데 이것을 쓴다."""
+        draft_only(show)
+        a = saved_avatar(key)
+        idle(a, key)
+        a.pick(key)
+        return await avatars_now(show)
+
     @app.get("/api/host/voices/{name}")
     async def hear_voice(name: str, show=Depends(host)):
         """들어 보기."""
@@ -447,11 +464,12 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     async def drop_avatar(key: str, show=Depends(host)):
         draft_only(show)
         a = saved_avatar(key)
-        if "만드는 중" in a.work.get(key, {}).values():
-            raise HTTPException(409, "자세를 만드는 중입니다.")
-        a.delete(key)
+        idle(a, key)
+        both = a.both(key)
+        for k in both:
+            a.delete(k)
         c = show.setup["character"]
-        if c and c["image"] == f"/avatar/{key}/base.webp":
+        if c and c["image"] in [f"/avatar/{k}/base.webp" for k in both]:
             show.setup["character"] = {"image": show.card["image"], "mouth": show.card["mouth"], "kind": "2d"}
             keep_draft(show)
             show.tell_state()

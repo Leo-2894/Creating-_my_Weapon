@@ -28,6 +28,8 @@
         <label>캐릭터 파일(그림 PNG, WebP, JPG는 20MB까지, 3D GLB, VRM은 50MB까지) <input type="file" id="charFile" accept="image/png,image/webp,image/jpeg,.glb,.vrm,model/gltf-binary"></label>
         <p class="info">넣고 한 번 확인하면 자세와 모션, 목소리까지 이어서 만듭니다.</p>
         <p id="charInfo" class="info"></p>
+        <div id="charBack" class="photos" hidden><figure><img id="backSeen" alt="지금 쓰는 캐릭터 그림"><div class="bar" role="group" aria-label="캐릭터 그림의 배경"><button type="button" id="backClear">투명</button><button type="button" id="backWhole">원본</button></div></figure>
+          <p class="info">눈이나 옷에 초록색이 비치면 잘못 지워진 구멍입니다. 그때는 "원본"을 누르세요.</p></div>
         <div id="flatMouth"><p>그림에서 <b>입을 한 번 눌러</b> 자리를 정하면 말할 때 입이 움직입니다. 정하지 않아도 됩니다.</p>
         <label>입 크기 <input type="range" id="mouthSize" min="0.02" max="0.4" step="0.01"></label>
         <div class="bar"><button id="mouthOff">입 움직임 끄기</button><button id="mouthTry">움직여 보기</button></div></div></div>
