@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
+import { snap } from './face.mjs';
 import { createSteps, FOLLOW, plant, share } from './gait.mjs';
 import { around, clear, hands, outline, reach, readFaces, readRig } from './rig.mjs';
 import { breath, glide, pose, STILL } from './stage.mjs';
@@ -257,8 +258,8 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
     }
     let stickers = [];
     let drawn = {}; // 지금 그려 둔 모양. 바뀔 때만 다시 그린다
-    function sticker(name, point, w, h, skin, paint) {
-      const g = new DecalGeometry(shell, point, new THREE.Euler(), new THREE.Vector3(w, h, 0.03 * big));
+    function sticker(name, point, w, h, roll, skin, paint, part = 1) { // roll: 화면에서 시계 방향(라디안), part: 그림 너비에서 그리는 입의 몫
+      const g = new DecalGeometry(shell, point, new THREE.Euler(0, 0, -roll), new THREE.Vector3(w, h, 0.03 * big));
       if (!g.attributes.position.count) return;
       const canvas = Object.assign(document.createElement('canvas'), { width: 192, height: Math.round((192 * h) / w) });
       const map = new THREE.CanvasTexture(canvas);
@@ -267,24 +268,28 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
       m.renderOrder = 1;
       m.visible = false;
       bones.head.attach(m);
-      stickers.push({ name, m, map, g: canvas.getContext('2d'), w: canvas.width, h: canvas.height, skin, paint });
+      stickers.push({ name, m, map, g: canvas.getContext('2d'), w: canvas.width, h: canvas.height, skin, paint, part });
     }
-    // 가장자리가 옅어지는 살색. 아래의 입술 선이나 눈을 덮는다
-    function cover({ g, w, h, skin }) {
+    // 가장자리가 옅어지는 살색. 아래의 입술 선이나 눈을 덮는다. 볼의 붉은 기와 그늘이 이어지게 왼쪽, 가운데, 오른쪽의 색을 잇는다
+    function cover({ g, w, h, skin }, tall = 1) {
       g.save();
       g.translate(w / 2, h / 2);
-      g.scale(w / 2, h / 2);
-      const r = g.createRadialGradient(0, 0, 0.6, 0, 0, 1);
-      r.addColorStop(0, `rgba(${skin},1)`);
-      r.addColorStop(1, `rgba(${skin},0)`);
-      g.fillStyle = r;
+      g.scale(w / 2, (tall * h) / 2);
+      const [tone, edge] = [g.createLinearGradient(-1, 0, 1, 0), g.createRadialGradient(0, 0, 0.75, 0, 0, 1)];
+      skin.forEach((c, i) => tone.addColorStop(0.1 + 0.4 * i, `rgb(${c})`));
+      edge.addColorStop(0, '#000');
+      edge.addColorStop(1, '#0000');
+      g.fillStyle = tone;
+      g.fillRect(-1, -1, 2, 2);
+      g.globalCompositeOperation = 'destination-in';
+      g.fillStyle = edge;
       g.fillRect(-1, -1, 2, 2);
       g.restore();
     }
     function paintMouth(s, open) {
       const { g, w, h } = s;
-      cover(s);
-      const [rx, ry] = [w * (0.27 - 0.06 * open), h * (0.04 + 0.23 * open)];
+      cover(s, Math.min(1, 0.3 + 0.6 * open)); // 코까지 덮지 않게 벌린 만큼만 덮는다
+      const [rx, ry] = [w * s.part * (0.27 - 0.06 * open), h * (0.04 + 0.23 * open)];
       const lips = () => { g.beginPath(); g.ellipse(w / 2, h / 2, rx, ry, 0, 0, 7); };
       g.save();
       lips();
@@ -305,7 +310,7 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
       const { g, w, h } = s;
       cover(s);
       g.beginPath();
-      g.ellipse(w / 2, h * 0.5, w * 0.33, h * 0.16, 0, 0.12 * Math.PI, 0.88 * Math.PI);
+      g.ellipse(w / 2, h * 0.5, w * 0.31, h * 0.15, 0, 0.12 * Math.PI, 0.88 * Math.PI);
       g.lineWidth = h * 0.045;
       g.lineCap = 'round';
       g.strokeStyle = '#3a2628';
@@ -329,16 +334,24 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
       drawn = {};
       if (!f?.mouth || !bones.head || can('open')) return;
       const shot = portrait(512);
+      f = snap(shot.getImageData(0, 0, 512, 512), f);
+      const roll = f.mouth.roll ?? 0;
       const lip = spot(f.mouth.x, f.mouth.y);
       if (!lip) return;
-      const skin = (u, v) => [...shot.getImageData(Math.round(u * 512) - 2, Math.round(v * 512) - 2, 5, 5).data].reduce((a, x, i) => { a[i % 4] += x / 25; return a; }, [0, 0, 0, 0]).slice(0, 3).map(Math.round).join();
+      // (u, v)와 그 양옆 d만큼 떨어진 곳의 살색. 속눈썹이나 점에 끌리지 않게 가운데 값을 쓴다
+      const skin = (u, v, d) => [-d, 0, d].map((x) => {
+        const { data } = shot.getImageData(Math.round((u + x) * 512) - 4, Math.round(v * 512) - 4, 9, 9);
+        return [0, 1, 2].map((c) => data.filter((_, i) => i % 4 === c).sort()[40]).join();
+      });
       const wide = 2 * FACE.half;
       shell = bake(lip.z);
       const w = Math.min(0.2, f.mouth.width) * wide * 1.9;
-      sticker('mouth', lip, w, w * 0.72, skin(f.mouth.x, f.mouth.y + f.mouth.width * 0.35), paintMouth);
+      const whole = Math.max(w, f.mouth.width * wide * 1.3); // 넓은 입은 선의 양 끝까지 덮는다
+      const room = f.left && f.right ? f.mouth.y - (f.left.y + f.right.y) / 2 : 1; // 눈에서 입까지
+      sticker('mouth', lip, whole, Math.min(w * 0.72, 1.5 * room * wide), roll, skin(f.mouth.x, f.mouth.y + Math.min(0.2, f.mouth.width) * 0.35, f.mouth.width * 0.4), paintMouth, w / whole);
       for (const e of EYES && !can('blink') ? [f.left, f.right] : []) {
         const point = e && spot(e.x, e.y);
-        if (point) sticker('eyes', point, e.width * wide * 1.25, e.height * wide * 1.35, skin(e.x, e.y + e.height * 0.85), paintEye);
+        if (point) sticker('eyes', point, e.width * wide * 1.35, e.height * wide * 1.35, roll, skin(e.x, e.y + e.height * 0.85, e.width * 0.4), paintEye);
       }
       shell.geometry.dispose();
       shell = null;

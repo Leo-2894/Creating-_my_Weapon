@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dip, shape, warp } from '../web/core/character.mjs';
+import { snap } from '../web/core/face.mjs';
 import { createSteps, FOLLOW, plant, share, spin } from '../web/core/gait.mjs';
 import { floorOf, opaqueBox } from '../web/core/image.mjs';
 import { pickVoice } from '../web/core/player.mjs';
@@ -224,4 +225,39 @@ test('손과 아랫팔이 몸을 뚫지 않는 자리로 비킨다', () => {
   const way = around({ from, h: [0.03, 0.45, 0.2], up: 0.25, low: 0.25, side: 1, r: 0.03 }, body);
   const go = reach(way.t, 0.25, 0.25, way.elbow);
   for (const k of [0, 0.25, 0.5, 0.75, 1]) assert.ok(!inside(from.map((v, i) => v + 0.25 * go.upper[i] + 0.25 * k * go.fore[i])), String(k));
+});
+
+// 살색 바탕에 눈 둘, 짧은 코 그늘, 입 선을 그린 얼굴 사진. tilt: 입 선이 오른쪽으로 내려가는 정도
+function drawFace({ eyes = true, lips = true, tilt = 0 } = {}) {
+  const image = { width: 256, height: 256, data: new Uint8ClampedArray(256 * 256 * 4) };
+  for (let y = 0; y < 256; y += 1) for (let x = 0; x < 256; x += 1) {
+    const [u, v] = [x / 256, y / 256];
+    let c = [250, 215, 190];
+    if (v < 0.2) c = [60, 50, 50]; // 앞머리
+    if (eyes && [0.32, 0.68].some((e) => ((u - e) / 0.07) ** 2 + ((v - 0.4) / 0.045) ** 2 < 1)) c = [50, 40, 60];
+    if (Math.abs(u - 0.5) < 0.02 && Math.abs(v - 0.55) < 0.006) c = [190, 140, 120];
+    if (lips && Math.abs(u - 0.5) < 0.08 && Math.abs(v - 0.65 - tilt * (u - 0.5)) < 0.006) c = [170, 100, 95];
+    image.data.set([...c, 255], (y * 256 + x) * 4);
+  }
+  return image;
+}
+const TRUE = { mouth: { x: 0.5, y: 0.65, width: 0.16, height: 0.02 }, left: { x: 0.32, y: 0.4, width: 0.14, height: 0.09 }, right: { x: 0.68, y: 0.4, width: 0.14, height: 0.09 } };
+const moved = (dx, dy) => Object.fromEntries(Object.entries(TRUE).map(([k, f]) => [k, { ...f, x: f.x + dx, y: f.y + dy }]));
+const off = (a, k) => Math.hypot(a[k].x - TRUE[k].x, a[k].y - TRUE[k].y);
+
+test('알려 준 눈과 입의 자리가 함께 밀려 있어도 그려진 자리로 되돌린다', () => {
+  for (const [dx, dy] of [[0, 0], [0.09, 0], [-0.09, 0.02], [0.05, -0.05]]) {
+    const got = snap(drawFace(), moved(dx, dy));
+    for (const k of ['mouth', 'left', 'right']) assert.ok(off(got, k) < 0.015, `${dx},${dy} ${k} ${off(got, k)}`);
+  }
+});
+
+test('입 선이 없으면 눈이 밀린 만큼 옮기고, 눈도 없으면 받은 자리를 그대로 쓴다', () => {
+  assert.ok(off(snap(drawFace({ lips: false }), moved(0.09, 0)), 'mouth') < 0.02); // 코의 그늘에 끌리지 않는다
+  assert.deepEqual(snap(drawFace({ eyes: false, lips: false }), moved(0.09, 0)), moved(0.09, 0));
+});
+
+test('입의 기울기를 입 선에서 잰다', () => {
+  assert.ok(snap(drawFace({ tilt: 0.2 }), TRUE).mouth.roll > 0.05);
+  assert.ok(Math.abs(snap(drawFace(), TRUE).mouth.roll) < 0.02);
 });
