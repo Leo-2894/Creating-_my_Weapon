@@ -38,6 +38,7 @@ let pad = 0; // 빛이 뚝 잘리지 않게 무대의 양옆으로 더 그리는
 let center = [0, 0];
 let view = null; // 영상이 놓인 상자
 let calm = false; // 컴퓨터의 "움직임 줄이기"
+let effects = true; // 손을 움직이거나 튕길 때의 효과. 끄면 손 위의 가는 선만 남는다
 let camera = false; // 켜져 있으면 구체를 그리지 않는다
 let ending = false; // 방송 종료 확인 창이 떠 있는가
 let lit = null; // 등록 중이면 켜진 고리의 수
@@ -243,7 +244,7 @@ function drawFlicks(now) {
   }
 }
 
-// 겹선으로 된 손, 밝은 마디, 손바닥 둘레의 고리. 멈춘 손은 은은하고 움직이면 밝아진다.
+// 겹선으로 된 손과 밝은 마디. 멈춘 손은 은은하고 움직이면 밝아진다.
 function drawHand({ trail, size, palm, stir, live }) {
   const { points } = trail.at(-1);
   // 밝은 옷과 밝은 배경에서도 보이게 어두운 바탕을 먼저 깐다.
@@ -251,6 +252,11 @@ function drawHand({ trail, size, palm, stir, live }) {
   bonesOf(points);
   stroke('0 0 0', 0.4, size * 0.2);
   ctx.globalCompositeOperation = 'lighter';
+  if (!effects) {
+    bonesOf(points);
+    stroke(MAIN, 0.9, Math.max(1.5, size * 0.03));
+    return;
+  }
   glow(palm, size * (1.1 + 1.6 * live), 0.14 + 0.1 * stir + 0.45 * live);
 
   ctx.beginPath();
@@ -304,14 +310,17 @@ function drawHand({ trail, size, palm, stir, live }) {
     stroke(MAIN, 0.4 * live, 7);
     stroke(BRIGHT, 0.95 * live, 1.8);
   }
+}
 
+// 손바닥 둘레의 고리
+function drawAround({ size, palm, stir, live }) {
   const R = size * (0.92 + 0.08 * stir + 0.24 * live);
   AROUND.forEach((ring, n) => {
     const on = lit !== null && n < lit;
     const alpha = on ? 0.95 : lit !== null ? 0.3 : n === 0 ? 0.32 + 0.2 * stir + 0.45 * live : 0.95 * clamp((n === 1 ? 0.4 * stir : 0) + live * 1.6 - 0.2 * n);
     if (alpha < 0.03) return;
     drawRing(palm, ring, n, R, alpha, on ? 3.5 : 1.3 + 1.6 * live, on);
-    if (on || calm) return;
+    if (on || calm || !effects) return;
     for (let k = 0; k < 3; k += 1) { // 고리를 따라 도는 데이터 점
       const [x, y] = onRing(palm, ring[0], spin * ring[3] * 1.8 + k * 2.1, ...tiltOf(ring), R);
       const s = 3 + 4 * live;
@@ -420,8 +429,9 @@ function paint(now) {
     drawOrb(height * 0.2 * (1 - 0.6 * shrink));
     ctx.globalAlpha = 1;
   }
-  if (calm) hands.forEach(drawPath);
-  else {
+  if (calm) {
+    if (effects) hands.forEach(drawPath);
+  } else {
     drawRipples(now);
     for (const hand of hands) {
       drawVeil(hand, now);
@@ -429,7 +439,11 @@ function paint(now) {
       drawTails(hand, now);
     }
   }
-  for (const hand of hands) if (hand.seen) drawHand(hand);
+  for (const hand of hands) {
+    if (!hand.seen) continue;
+    drawHand(hand);
+    if (effects || lit !== null) drawAround(hand);
+  }
   drawSparks();
   drawFlicks(now);
   if (burst) drawBurst(now);
@@ -461,6 +475,7 @@ function still(now) {
 function follow(now, seen, wide) {
   const placed = seen.map((points) => points.map((p) => toScreen(p, wide, view)));
   const trails = step(now, placed);
+  const plain = calm || !effects;
   hands = trails.map((trail) => {
     const { t, points } = trail.at(-1);
     const size = Math.max(dist(points[0], points[9]), dist(points[5], points[17]), 1);
@@ -471,11 +486,11 @@ function follow(now, seen, wide) {
     return {
       trail, size, seen: t === now,
       palm: PALM.reduce((sum, j) => [sum[0] + points[j][0] / 5, sum[1] + points[j][1] / 5], [0, 0]),
-      stir: calm ? 0 : clamp((speed - STIR[0]) / (STIR[1] - STIR[0])),
-      live: calm ? 0 : clamp((speed - LIVELY[0]) / (LIVELY[1] - LIVELY[0])),
+      stir: plain ? 0 : clamp((speed - STIR[0]) / (STIR[1] - STIR[0])),
+      live: plain ? 0 : clamp((speed - LIVELY[0]) / (LIVELY[1] - LIVELY[0])),
     };
   });
-  if (calm) return;
+  if (plain) return;
   for (const { palm, size, live } of hands) {
     if (live > 0.2 && ripples.every((r) => dist(r.at, palm) > size * 1.3)) ripples.push({ t: now, at: palm, size, live });
   }
@@ -513,6 +528,14 @@ self.onmessage = ({ data }) => {
       excitedAt = now;
       for (let k = 0; k < 110; k += 1) addSpark(burst.from, Math.random() * 2 * Math.PI, height * (0.2 + Math.random() * 0.9), 0.4 + Math.random() * 0.7);
     }
+  }
+  if ('effects' in data) {
+    ({ effects } = data);
+    hands = hands.map((hand) => ({ ...hand, stir: 0, live: 0 }));
+    if (!burst) sparks = []; // 실행할 때의 조각은 끝까지 나온다
+    flicks = [];
+    ripples = [];
+    findFlick = createFlicks();
   }
   if ('calm' in data) {
     ({ calm } = data);

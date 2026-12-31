@@ -67,6 +67,26 @@ function endBroadcast() {
   $('did').textContent = '버튼: 방송을 끝냈습니다.';
 }
 
+// ---- 손 효과 켜고 끄기 ----
+
+const EFFECTS_KEY = 'gesture-effects'; // 껐을 때만 'off'가 있다
+
+function showEffects() {
+  try {
+    $('effectsOn').checked = localStorage.getItem(EFFECTS_KEY) !== 'off';
+  } catch { /* 저장소를 못 읽는 브라우저에서는 켜진 채로 시작한다 */ }
+  hologram.effects($('effectsOn').checked);
+}
+
+function setEffects() {
+  const on = $('effectsOn').checked;
+  hologram.effects(on);
+  try {
+    if (on) localStorage.removeItem(EFFECTS_KEY);
+    else localStorage.setItem(EFFECTS_KEY, 'off');
+  } catch { /* 저장하지 못해도 지금은 고른 대로 보인다 */ }
+}
+
 // ---- 등록한 모션 ----
 
 const KEY = 'gesture-motions';
@@ -496,10 +516,12 @@ window.addEventListener('beforeunload', (e) => { if (recording) e.preventDefault
 
 $('config').textContent = `모션은 ${CONFIG.minMs / 1000}~${CONFIG.maxMs / 1000}초로 합니다. 앞뒤로 멈추지 않아도 됩니다.`;
 showProduct();
+showEffects();
 loadMotions();
 buildRows();
 refresh();
 $('camera').onclick = () => (stream ? stopCamera() : startCamera());
+$('effectsOn').onchange = setEffects;
 $('exam').onclick = () => (exam ? finishExam() : startExam());
 $('record').onclick = () => (recording ? finishRecording() : startRecording());
 $('proceed').onclick = () => (registration ? registration.next() : (recording ?? exam).ready());

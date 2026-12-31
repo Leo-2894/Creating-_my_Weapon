@@ -195,6 +195,8 @@ export function createHologram({ stage, canvas, view, title, product, chat, dial
       camera = on;
       orb.postMessage({ camera });
     },
+    // 손을 움직이거나 튕길 때의 효과를 켜고 끈다. 실행 효과와 등록할 때의 고리는 그대로다.
+    effects: (on) => orb.postMessage({ effects: on }),
     // 등록 중이면 성공한 수만큼 고리를 켠다. null이면 평소 모양이다.
     rings(count) {
       if (lit === count) return;
