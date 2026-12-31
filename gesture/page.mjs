@@ -172,6 +172,10 @@ const CAMERA_PROBLEMS = {
   NotReadableError: '카메라를 열지 못했습니다. 다른 프로그램이 쓰고 있을 수 있습니다.\n할 일: 카메라를 쓰는 프로그램을 닫고 "카메라 켜기"를 다시 누르세요.',
 };
 
+// 손이 맞다고 보는 기준(0~1). 기본값은 모두 0.5다. 빠르게 움직여 번진 손과 화면 가장자리의 손은 점수가 낮아 0.5에서는 자주 놓친다.
+// 더 낮추면 덜 놓치지만 손이 아닌 것을 손으로 보는 일이 크게 는다. 견준 값은 README의 "손을 찾는 기준"에 있다.
+const HAND_SCORES = { minHandDetectionConfidence: 0.3, minHandPresenceConfidence: 0.3, minTrackingConfidence: 0.3 };
+
 let recognizer = null;
 
 async function loadRecognizer() {
@@ -189,6 +193,7 @@ async function loadRecognizer() {
     baseOptions: { modelAssetPath: FILES.model, delegate: 'CPU' },
     runningMode: 'VIDEO',
     numHands: 2,
+    ...HAND_SCORES,
   });
 }
 

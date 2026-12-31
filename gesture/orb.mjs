@@ -440,9 +440,12 @@ function paint(now) {
     }
   }
   for (const hand of hands) {
-    if (!hand.seen) continue;
+    // 방금 놓친 손은 다시 이어질 수 있는 0.2초 동안 마지막 자리에서 스러진다. 한두 화면만 놓쳤을 때 깜빡이지 않는다.
+    if (!hand.seen && calm) continue;
+    if (!hand.seen) ctx.globalAlpha = clamp(1 - ((now - hand.trail.at(-1).t) / CONFIG.lostMs) ** 2);
     drawHand(hand);
     if (effects || lit !== null) drawAround(hand);
+    ctx.globalAlpha = 1;
   }
   drawSparks();
   drawFlicks(now);
