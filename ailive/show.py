@@ -15,7 +15,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from functools import partial
 
-from . import check, motion, persona, script
+from . import check, motion, persona, script, tone
 from .brain import BrainDown
 from .speech import Say, people
 from .voice import flap, guess_ms
@@ -100,6 +100,7 @@ class Show:
         self.look = lambda c: c  # 화면에 넘길 진행자의 모습. 서버가 저장한 자세와 3D를 붙인다
         self.motions_of = lambda c: []  # 이 캐릭터에 맞게 만든 모션. 서버가 붙인다
         self.style_of = lambda c: None  # 저장한 캐릭터의 움직임의 성격. 서버가 붙인다
+        self.is_card = lambda c, card: (c or {}).get("image") in (None, card["image"])  # 카드의 캐릭터인가. 서버가 저장한 것까지 본다
         self.voice_of = lambda c: None  # 저장한 캐릭터의 목소리. 서버가 붙인다
         self.watching = lambda: []  # 지금 보고 있는 화면마다 그 사람의 번호. 서버가 붙인다
         self.voices = {}  # 한마디 번호 → 소리
@@ -153,6 +154,7 @@ class Show:
         self.glued = False  # 방금 한 말에 바로 이어질 이야기가 줄의 맨 앞에 있는가
         self.back = None  # 답한 뒤 하던 이야기로 돌아가는 말
         self.last = None  # 마지막으로 한 말
+        self.tones, self.paced = tone.table(), 1.0  # 상황마다의 말투, 마지막으로 만든 소개의 빠르기
         self.dice = random.Random(self.seed)
         self.extra = None  # 말이 모자랄 때 바로 할 승인된 문장. 소리까지 만들어 둔다
         self.sent = {}  # 누가(브라우저마다 다른 번호) → {"chat": 언제, "ask": 언제}
@@ -200,6 +202,8 @@ class Show:
         self.seen = set(self.watching())
         self.system = persona.system(self.card, self.facts, made)
         self.moves = motion.Picker(motions, self.seed, (self.style_of(self.setup["character"]) or {}).get("often", ()))
+        c = self.setup["character"]
+        self.tones = tone.table(self.card.get("tone")) if self.is_card(c, self.card) else tone.table(style=self.style_of(c))
         self.state, self.started = "live", self.now()
         self.began = self.last_chat = self.started
         self.here, self.low = self.products[0]["id"], min(self.cfg["segment"]["low_s"], self.setup["minutes"] * 60 / len(self.products))
@@ -307,7 +311,7 @@ class Show:
 
     def _projected(self):
         """줄에 있는 말까지 다 하면 언제인가."""
-        return max(self.now(), self.free_at) + sum(s.ms / 1000 + 0.3 for s in self.queue)
+        return max(self.now(), self.free_at) + sum(self._span(s) for s in self.queue)
 
     def _over(self):
         """상품 소개를 모두 마쳤는가."""
@@ -790,7 +794,14 @@ class Show:
 
     # ---- 할 말 만들기 ----
     async def _voice(self, say):
-        say.audio, say.ms, say.mouth = await self.voice.speak(say.text, self.voice_name, self.card["voice"]["speed"])
+        near = self.paced if say.kind == "script" else (self.telling or self.last or say).tone.get("pace", 1.0)
+        when = self._tone_when(say)
+        t = self.tones[when]
+        pace = round(tone.clip(t["pace"], (near - tone.STEP, near + tone.STEP)), 3)  # 앞말과 갑자기 달라지지 않게 한다
+        say.tone = {"when": when, **t, "pace": pace}
+        if say.kind == "script":
+            self.paced = pace
+        say.audio, say.ms, say.mouth = await self.voice.speak(say.text, self.voice_name, self.card["voice"]["speed"] * pace)
         say.id = uuid.uuid4().hex[:12]
         return say
 
@@ -1209,7 +1220,7 @@ class Show:
             opens = [s if s.id else self._silent(replace(s)) for s in opens]
             closing = [Say("close", x, "relaxed", "close") for x in self.script["close"]]
             making = [self._spawn(self._voice(s)) for s in closing]
-            self._begin(self.now() + sum(s.ms / 1000 + 0.3 for s in opens), self.closing)
+            self._begin(self.now() + sum(self._span(s) for s in opens), self.closing)
             for s in opens:
                 await self._say(s)
             if making:
@@ -1282,7 +1293,7 @@ class Show:
             if self.hop and self.hop not in self._later():
                 self._drop_hop()  # 넘어갈 상품이 그사이 다 팔렸다
             best = self._best()
-            hop_s = max(HOP_S, sum(s.ms / 1000 + 0.3 for s in self.queue if s.hop))
+            hop_s = max(HOP_S, sum(self._span(s) for s in self.queue if s.hop))
             if self._later() and self.now() >= self.since + self.cfg["segment"]["high_s"] - hop_s:
                 return await self._hop_now()  # 10분이 됐다. 남은 질문은 다음 상품에서 순서대로 답한다
             if isinstance(best, Job):
@@ -1345,7 +1356,7 @@ class Show:
                 return await self._hop_now()
             if story_over and self.hop and not self._due()[0] and self.now() >= self._until():
                 return await self._hop_now()  # 답하느라 늦어졌다. 남은 이야기는 건너뛴다
-            if story_over and self.hop and self.queue[0].hop and self.now() + sum(s.ms / 1000 + 0.3 for s in self.queue if s.hop) < self.since + self.low:
+            if story_over and self.hop and self.queue[0].hop and self.now() + sum(self._span(s) for s in self.queue if s.hop) < self.since + self.low:
                 s, self.extra = self.extra, None  # 아직 5분이 되지 않았다
                 return s if s and s.product == self.here else self._silent(self._plain_next())
         self.glued = False
@@ -1385,18 +1396,33 @@ class Show:
         except TimeoutError:
             pass
 
-    def _gap(self, s):
-        """말 사이의 쉼(ms). 손님에게 물은 뒤와 상품이 바뀔 때는 길게 쉰다. 손님에게 답할 때는 늦추지 않는다."""
-        was = self.last
-        long = was and s.kind not in ("answer", *URGENT) and (check.asks(was.text) or was.product and s.product and was.product != s.product)
-        return self.dice.randint(*self.cfg["long_gap_ms" if long else "gap_ms"])
+    def _span(self, s):
+        """한 말이 앞뒤의 쉼까지 차지하는 시간(초)."""
+        return s.ms / 1000 + 0.3 + (s.tone.get("before", 0) + s.tone.get("after", 0)) / 1000
 
-    def _when(self, s):
-        """이 말에 (보통 어울리는 상황, 어울릴 수 있는 상황들). AI가 고르지 못했을 때 코드가 고른다."""
+    def _gap(self, s):
+        """말 사이의 쉼(ms). 손님에게 물은 뒤와 상품이 바뀔 때는 길게 쉰다. 손님에게 답할 때는 늦추지 않고, 모르는 질문에만 한 박자 쉰다. 말투의 쉼을 더해도 가장 긴 쉼을 넘지 않는다."""
+        was, quick = self.last, s.kind in ("answer", *URGENT)
+        rest = (s.tone.get("before", 0) if not quick or s.tone.get("when") == "unknown" else 0) + (was.tone.get("after", 0) if was and not quick else 0)
+        long = was and not quick and (check.asks(was.text) or was.product and s.product and was.product != s.product)
+        return min(self.cfg["long_gap_ms"][1], self.dice.randint(*self.cfg["long_gap_ms" if long else "gap_ms"]) + rest)
+
+    def _may(self, s):
+        """이 말에 (맞는 상황들. 앞의 것이 더 맞다, 어울릴 수 있는 상황들)."""
         fit = FIT.get("hop" if s.hop else s.kind, FIT["script"])
         part = next((t.get("part") for t in self.script["topics"] if t["id"] == s.topic), "both" if (s.topic or "").startswith("both") else None)
         found = [*(w for w, words in HEARD if re.search(words, s.heard)), *(["ask"] if check.asks(s.text) else []), *(["price"] if PRICE.search(s.text) else []), *(w for w, words in SPOKEN if re.search(words, s.text, re.I)), PARTS_WHEN.get(part)]
-        may, lately = [*(w for w in found if w in fit), fit[0]], [r["when"] for r in self.timeline[-2:]]
+        return [*(w for w in found if w in fit), fit[0]], fit
+
+    def _tone_when(self, s):
+        """이 말의 말투를 정할 상황. 가격과 수가 든 말은 언제나 그 말투로 하고, 그 밖에는 AI가 고른 모션의 상황을 따른다."""
+        (may, fit), got = self._may(s), self.moves.all.get(s.motion)
+        wish = got["when"] if got else s.motion
+        return next(w for w, ok in (("unknown", wish == "unknown" and wish in fit), ("price", "price" in may), ("detail", "detail" in fit and re.search(r"\d", s.text)), (wish, wish in fit), (may[0], True)) if ok)
+
+    def _when(self, s):
+        """이 말에 (보통 어울리는 상황, 어울릴 수 있는 상황들). AI가 고르지 못했을 때 코드가 고른다."""
+        (may, fit), lately = self._may(s), [r["when"] for r in self.timeline[-2:]]
         return next((w for w in may if w not in lately), may[0]), fit  # 수를 짚는 말이 이어져도 같은 몸짓만 되풀이하지 않는다
 
     async def _say(self, s):
@@ -1413,7 +1439,7 @@ class Show:
                 self.voices.pop(next(iter(self.voices)))
             self.current = {**s.bundle(self.stamp(at), move), "sex": self.voice_name[0]}  # 브라우저가 대신 읽을 때 쓴다
             self.send({"t": "say", **self.current})
-            row = {"at": round(at - self.began, 2), "s": s.ms / 1000, "kind": s.kind, "topic": s.topic, "product": s.product, "text": s.text, "view": s.view, "when": move["when"], "motion": move["id"]}
+            row = {"at": round(at - self.began, 2), "s": s.ms / 1000, "kind": s.kind, "topic": s.topic, "product": s.product, "text": s.text, "view": s.view, "when": move["when"], "motion": move["id"], "tone": s.tone}
             self.timeline.append(row)
             try:
                 await asyncio.wait_for(self.skip.wait(), at + s.ms / 1000 - self.now())

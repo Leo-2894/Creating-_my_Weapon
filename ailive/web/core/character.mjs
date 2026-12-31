@@ -49,7 +49,7 @@ export function createCharacter(box) {
     const lips = document.createElement('i');
     lips.className = 'mouth';
     el.append(img, lips);
-    const made = { el, lips, spot: spot ?? null, ready: false };
+    const made = { el, lips, spot: spot ?? null, ready: null };
     img.decode().then(() => { made.ready = true; }, () => { made.ready = img.complete && img.naturalWidth > 0; });
     return made;
   }
@@ -75,7 +75,8 @@ export function createCharacter(box) {
       const t = performance.now();
       const dt = t - last;
       last = t;
-      const want = [p.pose, 'idle', 'base', ...layers.keys()].find((n) => layers.get(n)?.ready);
+      const wait = layers.has('idle') && layers.get('idle').ready === null; // 자세 그림을 읽는 동안 원본이 먼저 비치지 않게 한다
+      const want = [p.pose, ...(wait ? [] : ['idle', 'base', ...layers.keys()])].find((n) => layers.get(n)?.ready);
       if (!want) return;
       if (want !== shown && t - since > IN_MS + OUT_MS) {
         if (shown && !coming) { coming = want; dipped = t; }

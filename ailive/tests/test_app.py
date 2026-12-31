@@ -82,6 +82,21 @@ class Server(unittest.TestCase):
         do("approve", {"digest": do("script").json()["digest"]})
         return do
 
+    def test_an_older_draft_gets_the_tone(self):
+        """말투(LC-132)가 생기기 전에 저장한 방송을 다시 열어도 말투가 붙고 대본과 승인은 남는다. 저장한 캐릭터도 카드의 그림이면 카드의 말투를 쓴다."""
+        self.ready()
+        path = Path(self.dir.name) / "show.json"
+        old = json.loads(path.read_text("utf-8"))
+        old["setup"]["card"].pop("tone")
+        path.write_text(json.dumps(old, ensure_ascii=False), "utf-8")
+        with TestClient(create(fake_brain, FakeVoice(), KEY["X-Host-Key"], usage=None)) as web:
+            image = web.post("/api/host/avatars", headers=KEY, json={"image": "/art/salgu.webp"}).json()["image"]
+            again = web.put("/api/host/setup", headers=KEY, json={**THREE, "products": old["setup"]["products"], "character": {"image": image, "mouth": None}}).json()
+            self.assertTrue(again["script"])
+            self.assertEqual(200, web.post("/api/host/start", headers=KEY).status_code)
+            show = web.app.state.show
+            self.assertEqual((show.card["tone"], True), (show.tones, "tone" in show.card))
+
     def test_stage_changes_on_every_screen(self):
         """방송 중에 바꾼 배경은 모든 화면과 늦게 들어온 화면이 같고, 하던 말은 다시 시작하지 않는다(LC-129)."""
         put = lambda stage: self.web.put("/api/host/stage", headers=KEY, json={"stage": stage})  # noqa: E731

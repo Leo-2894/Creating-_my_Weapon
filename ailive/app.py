@@ -224,11 +224,14 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         app.state.goods = Goods()
         show.watching = lambda: [who for _, role, who in hub.lines.values() if role == "guest"]
         show.look, show.voice_of, show.motions_of, show.style_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of, app.state.avatars.style_of
+        show.is_card = lambda c, card: (c or {}).get("image") in (None, card["image"], app.state.avatars.known(file_of(card["image"]).read_bytes()))
         show.motions = motion.builtin() + motion.own(files.DATA)
         app.state.busy = False
         if keep and saved.exists():  # 준비하던 방송을 이어서 연다
             old = json.loads(saved.read_text("utf-8"))
             show.setup, show.script, show.approved = {"stage": STAGE, **old["setup"]}, old["script"], old["approved"]
+            if show.card and "tone" in (now := app.state.cards.get(show.card["id"], {})):  # 저장한 뒤에 생긴 말투를 붙인다. 카드가 달라 보이면 대본이 지워진다
+                show.setup["card"] = {**show.card, "tone": now["tone"]}
         warm = asyncio.create_task(show.voice.warm()) if hasattr(show.voice, "warm") else None
 
         async def costs():

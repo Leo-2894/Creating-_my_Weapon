@@ -6,7 +6,7 @@ import random
 import re
 import unittest
 
-from ailive import check, persona, script
+from ailive import check, motion, persona, script, tone
 from ailive.fake import FakeVoice, fake_brain
 from ailive.speech import Say
 
@@ -1191,6 +1191,67 @@ class Round6(unittest.TestCase):
         for x in ("가로 38, 세로 34센티예요.", "가로 삼십팔 센티, 세로 삼십사 센티예요."):
             self.assertLessEqual(owed, check.sizes(x, bare=True))
         self.assertFalse(check.sizes("38분 동안 34g, 38,000원이에요.", bare=True))
+
+
+class Tone(unittest.TestCase):
+    """상황마다의 말 빠르기와 쉼(LC-132)."""
+    def test_cards(self):
+        for card in CARDS.values():
+            self.assertEqual(set(motion.WHEN), set(card["tone"]))
+            self.assertEqual(card["tone"], tone.table(card["tone"]))  # 모두 정한 범위 안이다
+            self.assertGreaterEqual(card["tone"]["unknown"]["before"], 400)
+        salgu, gajeon = CARDS["salgu"]["tone"], CARDS["gajeon"]["tone"]
+        self.assertTrue(min(salgu[w]["pace"] for w in ("joke", "thanks")) > 1.1 and max(gajeon[w]["pace"] for w in ("price", "detail")) < 0.95)
+
+    def test_a_character_of_ones_own(self):
+        """직접 넣은 캐릭터는 저장된 성격을 따르고, 끝까지 움직여도 정한 범위를 넘지 않는다."""
+        quick, slow = tone.table(style={"speed": 1.5, "rest": 0.5}), tone.table(style={"speed": 0.6, "rest": 2})
+        self.assertEqual(set(motion.WHEN), set(quick))
+        for w in motion.WHEN:
+            self.assertTrue(0.9 <= slow[w]["pace"] < quick[w]["pace"] <= 1.2)
+            self.assertTrue(quick[w]["before"] <= slow[w]["before"] <= 600)
+
+        async def go(image):
+            show, _ = await make()
+            show.style_of = lambda c: {"speed": 1.5, "size": 1, "rest": 1, "often": []}
+            show.setup["character"] = {"image": image, "mouth": None}
+            show.start()
+            return show.tones
+        self.assertEqual(CARDS["salgu"]["tone"], run(go(CARDS["salgu"]["image"])))
+        self.assertEqual(tone.table(style={"speed": 1.5, "rest": 1}), run(go("/media/x.webp")))
+
+    def test_the_voice_follows_the_situation(self):
+        """같은 말도 상황이 다르면 빠르기가 다르고, 이어지는 소개는 갑자기 달라지지 않는다. 답은 모르는 질문에만 한 박자 쉰다."""
+        async def go():
+            show = await on(fake_brain)
+            speeds, base = [], show.card["voice"]["speed"]
+
+            async def speak(text, name, speed):
+                speeds.append(speed / base)
+                return None, 2000, "0" * 40
+            show.voice.speak = speak
+            for when, pace in (("joke", 1.12), ("comfort", 0.92)):  # 살구의 농담은 1.15배이지만 앞말보다 0.12배까지만 빨라진다
+                show.paced = 1.0
+                said = await show._voice(Say("script", "그럴 때가 있죠.", None, when, "p1"))
+                self.assertEqual((when, pace), (said.tone["when"], said.tone["pace"]))
+                self.assertAlmostEqual(pace, speeds[-1])
+            for x in ("joke", "comfort", "laugh", "price", "thanks"):
+                was = show.paced
+                await show._voice(Say("script", "그럴 때가 있죠.", None, x, "p1"))
+                self.assertLessEqual(abs(show.paced - was), tone.STEP + 1e-9)
+            self.assertEqual("price", (await show._voice(Say("script", "가격은 12,000원이에요.", None, "joke", "p1"))).tone["when"])  # 가격은 AI가 농담으로 골라도 또렷하게
+            self.assertEqual("detail", (await show._voice(Say("script", "용량은 350ml예요.", None, "joke", "p1"))).tone["when"])
+            show.last = await show._voice(Say("script", "잠깐 쉬어요.", None, "comfort", "p1"))
+            low, high = show.cfg["gap_ms"]
+            for motion_, more in ((None, 0), ("unknown", 450)):
+                s = await show._voice(Say("answer", "그건 이래요.", None, motion_, "p1"))
+                gaps_ = [show._gap(s) for _ in range(50)]
+                self.assertTrue(low + more <= min(gaps_) and max(gaps_) <= high + more)
+            s = await show._voice(Say("script", "그럴 때가 있죠.", None, "comfort", "p1"))
+            self.assertGreaterEqual(min(show._gap(s) for _ in range(50)), low + 500)
+            show.last.text = "어떠세요?"
+            self.assertLessEqual(max(show._gap(s) for _ in range(50)), show.cfg["long_gap_ms"][1])
+        run(go())
 
 
 class Lines(unittest.TestCase):
