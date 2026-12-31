@@ -14,7 +14,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from ailive import avatar, files, motion, persona
+from ailive import avatar, cutout, files, motion, persona
 from ailive.app import CONFIG, create
 from ailive.astra import Astra, AstraDown
 from ailive.fake import FakeVoice, fake_brain
@@ -365,6 +365,46 @@ class Studio(unittest.TestCase):
         self.ask("POST", "start")
         self.assertNotIn("own-greet", show.system)  # AI는 상황만 고르고, 기본 모션과 섞어 고르는 것은 코드다
         self.assertIn("own-greet", show.moves.all)
+
+    def test_wrongly_cut_character_goes_back_to_the_original(self):
+        """배경을 지운 그림과 원본을 짝으로 두고, 고른 쪽을 방송과 다시 넣을 때 쓴다(R1-1)."""
+        flat = Image.new("RGB", (560, 1120), "white")
+        flat.paste(person(), mask=person().getchannel("A"))
+        whole = self.ask("POST", "files/character", content=png(flat))["url"]
+        middle = lambda rgb: np.pad(np.ones((512, 512)), 256)  # noqa: E731 - 가운데만 남기는 가짜 모델
+        real = cutout.cutout
+        with mock.patch.object(cutout, "cutout", lambda im: real(im, middle)):
+            cut = self.ask("POST", "cutout", json={"url": whole})["url"]
+        clear = self.ask("POST", "avatars", json={"image": cut, "source": "a" * 64})
+        self.assertEqual((clear, clear), (self.ask("POST", "avatars", json={"image": cut, "source": "a" * 64}), self.ask("POST", "avatars", json={"image": clear["image"]})))
+        saved = lambda: {a["key"]: a for a in self.ask("GET", "avatars")["saved"]}  # noqa: E731
+        other = saved()[clear["key"]]["pair"]["key"]
+        self.assertEqual([(True, False), (False, True)], [(saved()[k]["pair"]["clear"], saved()[k]["off"]) for k in (clear["key"], other)])
+        self.ask("PUT", f"avatars/{clear['key']}/voice", json={"name": "F3"})
+        self.ask("PUT", f"avatars/{clear['key']}/style", json={"speed": 1.2, "size": 0.7, "rest": 1.4, "often": []})
+        self.ask("PUT", f"avatars/{other}/pick")
+        self.assertEqual([True, False], [saved()[k]["off"] for k in (clear["key"], other)])
+        self.assertEqual(("F3", 1.2), (saved()[other]["voice"]["name"], saved()[other]["style"]["speed"]))  # 고른 목소리와 움직임의 성격은 따라온다
+        self.assertEqual(f"/avatar/{other}/base.webp", self.ask("GET", "show")["first"])  # 기본 캐릭터도 고른 쪽이다
+        image = f"/avatar/{other}/base.webp"
+        self.assertEqual(png(flat), self.web.get(image).content)  # 원본 그대로다
+        self.assertEqual([image, image], [self.ask("POST", "files/character", content=png(flat))["url"], self.ask("POST", "avatars", json={"image": cut})["image"]])  # 다시 넣어도 고른 쪽이다
+        self.ask("PUT", "setup", json={**THREE, "character": {"image": image, "mouth": None}})
+        with self.web.websocket_connect("/ws") as ws:
+            self.assertEqual(image, ws.receive_json()["character"]["image"])  # 방송 화면에도 원본이 나온다
+        self.ask("PUT", f"avatars/{other}/voice", json={"name": "M1"})
+        self.ask("PUT", f"avatars/{clear['key']}/pick")
+        self.ask("PUT", f"avatars/{clear['key']}/pick")  # 두 번 눌러도 같다
+        self.assertEqual((False, "M1"), (saved()[clear["key"]]["off"], saved()[clear["key"]]["voice"]["name"]))
+        work = self.web.app.state.avatars.work
+        work[clear["key"]] = {"voice": "만드는 중"}
+        for method, path in (("PUT", f"avatars/{other}/pick"), ("DELETE", f"avatars/{other}")):  # 만드는 동안에는 바꾸지도 지우지도 않는다
+            self.ask(method, path, 409)
+        work.clear()
+        self.assertEqual(403, self.web.put(f"/api/host/avatars/{other}/pick").status_code)
+        self.ask("DELETE", f"avatars/{clear['key']}")
+        self.assertEqual({}, saved())  # 짝도 함께 지운다
+        self.assertEqual(None, self.ask("GET", "show")["setup"]["character"]["image"])
 
     def test_another_3d_is_not_the_file_brought_before(self):
         """가 파일로 만든 캐릭터에 나 파일을 더하면, 가 파일을 다시 넣었을 때 나의 3D를 '만들어 둔 것'으로 내놓지 않는다."""

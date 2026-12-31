@@ -128,6 +128,19 @@ class Server(unittest.TestCase):
                     self.assertEqual(("live", "AI 진행자", first), (seen["state"], seen["card"], seen["character"]["image"]))
                     self.assertEqual(CARD["style"], seen["character"]["style"])
 
+    def test_a_draft_from_before_stages_keeps_its_color(self):
+        """배경을 고르는 기능이 생기기 전에 저장한 방송은 전의 살구색 그대로다. 대본과 승인도 남는다(LC-129)."""
+        self.ready()
+        path = Path(self.dir.name) / "show.json"
+        old = json.loads(path.read_text("utf-8"))
+        del old["setup"]["stage"]
+        path.write_text(json.dumps(old, ensure_ascii=False), "utf-8")
+        with TestClient(create(fake_brain, FakeVoice(), KEY["X-Host-Key"], usage=None)) as web:
+            self.assertEqual("plain", web.get("/api/host/show", headers=KEY).json()["setup"]["stage"])
+            self.assertEqual(200, web.post("/api/host/start", headers=KEY).status_code)
+            with web.websocket_connect("/ws") as ws:
+                self.assertEqual("plain", ws.receive_json()["stage"])
+
     def test_stage_changes_on_every_screen(self):
         """방송 중에 바꾼 배경은 모든 화면과 늦게 들어온 화면이 같고, 하던 말은 다시 시작하지 않는다(LC-129)."""
         put = lambda stage: self.web.put("/api/host/stage", headers=KEY, json={"stage": stage})  # noqa: E731
