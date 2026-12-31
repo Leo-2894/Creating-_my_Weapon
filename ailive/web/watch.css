@@ -6,7 +6,7 @@ main { flex: 1 0 60vh; display: grid; gap: 12px; padding: 12px; grid-template: "
 .stage { --floor: 124px; grid-area: stage; position: relative; isolation: isolate; overflow: hidden; border-radius: 18px; background: linear-gradient(160deg, #fff1e6, #ffd8bd 70%, #ffc9a3); display: grid; grid-template-columns: 3fr 2fr; min-height: 0; }
 #scene { position: absolute; inset: -8px; z-index: -1; background: center bottom / cover no-repeat; filter: blur(2px); } /* 흐린 가장자리가 보이지 않게 조금 크게 둔다 */
 :root.clear, .clear .stage { background: transparent; }
-.goods { display: grid; grid-template-columns: auto 1fr; gap: 8px; padding: 18px 0 var(--floor) 18px; min-height: 0; min-width: 0; }
+.goods { isolation: isolate; display: grid; grid-template-columns: auto 1fr; gap: 8px; padding: 18px 0 var(--floor) 18px; min-height: 0; min-width: 0; } /* isolation: 사진과 그림자의 앞뒤를 이 칸 안에서만 정해 안내 글과 자막을 덮지 않게 한다 */
 #view { position: relative; min-height: 0; container-type: size; }
 #item { position: absolute; inset: auto 0 0; width: fit-content; margin: 0 auto; }
 #item::before, #item::after { content: ""; position: absolute; inset: auto 2% calc(100% * var(--lift, 0)); aspect-ratio: 9; transform: translateY(50%); background: radial-gradient(closest-side, rgba(43, 27, 15, .42), transparent); } /* 바닥에 놓인 그림자 */
