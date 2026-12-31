@@ -9,8 +9,9 @@ main { flex: 1 0 60vh; display: grid; gap: 12px; padding: 12px; grid-template: "
 .goods { display: grid; grid-template-columns: auto 1fr; gap: 8px; padding: 18px 0 var(--floor) 18px; min-height: 0; min-width: 0; }
 #view { position: relative; min-height: 0; container-type: size; }
 #item { position: absolute; inset: auto 0 0; width: fit-content; margin: 0 auto; }
-#item::before { content: ""; position: absolute; inset: auto 2% 0; aspect-ratio: 9; transform: translateY(50%); background: radial-gradient(closest-side, rgba(43, 27, 15, .42), transparent); } /* 바닥에 놓인 그림자 */
-#item img { position: relative; display: block; max-width: 90cqw; max-height: 80cqh; transform-origin: 50% 100%; transition: transform .6s; }
+#item::before, #item::after { content: ""; position: absolute; inset: auto 2% calc(100% * var(--lift, 0)); aspect-ratio: 9; transform: translateY(50%); background: radial-gradient(closest-side, rgba(43, 27, 15, .42), transparent); } /* 바닥에 놓인 그림자 */
+#item::after { bottom: 0; opacity: calc(4 * var(--lift, 0)); } /* 상품 앞에 놓인 작은 물건의 그림자 */
+#item img { position: relative; z-index: 1; display: block; max-width: 90cqw; max-height: 80cqh; transform-origin: 50% 100%; transition: transform .6s; }
 #item img.show { transform: scale(1.05) rotate(-1deg); }
 #table { position: absolute; inset: 0; cursor: grab; touch-action: none; } #table:active { cursor: grabbing; } #table canvas { display: block; }
 #thumbs { display: flex; flex-direction: column; gap: 8px; justify-content: end; }

@@ -16,6 +16,19 @@ export function opaqueBox(data, width, height, min = 8) {
   return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
 }
 
+// 상품이 바닥에 닿은 높이: 그림의 아래 끝에서 위로 얼마인가(0~1). 앞에 놓인 숟가락 같은 작은 물건이 아니라 가장 넓은 부분의 아래 끝을 본다
+export function floorOf(data, width, height) {
+  const ends = [];
+  for (let x = 0; x < width; x += 1) {
+    let y = height - 1;
+    while (y >= 0 && data[4 * (y * width + x) + 3] < 128) y -= 1;
+    if (y >= 0) ends.push(y);
+  }
+  ends.sort((a, b) => a - b);
+  const lift = ends.length ? 1 - (ends[Math.floor(ends.length * 0.6)] + 1) / height : 0;
+  return lift > 0.3 ? 0 : lift; // 매달린 모양이면 알 수 없다
+}
+
 export async function shrinkImage(file, kind) {
   const began = performance.now();
   const bitmap = await createImageBitmap(file).catch(() => { throw new Error('그림을 읽지 못했습니다. PNG, WebP, JPG인지 확인하세요.'); });

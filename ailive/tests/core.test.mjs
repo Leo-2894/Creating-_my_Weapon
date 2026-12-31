@@ -1,7 +1,7 @@
 // 화면을 모르는 동작의 시험. 실행: node --test ailive/tests/core.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { opaqueBox } from '../web/core/image.mjs';
+import { floorOf, opaqueBox } from '../web/core/image.mjs';
 import { pickVoice } from '../web/core/player.mjs';
 import { around, clear, hands, outline, reach, readFaces, readRig, vrmBones, vrmFaces } from '../web/core/rig.mjs';
 import { createScene } from '../web/core/scene.mjs';
@@ -13,6 +13,17 @@ test('투명한 가장자리를 뺀 네모', () => {
   data[3] = 5; // 거의 투명한 점은 세지 않는다
   assert.deepEqual(opaqueBox(data, 6, 5), { x: 2, y: 1, w: 3, h: 3 });
   assert.equal(opaqueBox(new Uint8Array(16), 2, 2), null);
+});
+
+test('앞에 작은 물건이 있어도 상품이 바닥에 닿은 높이를 찾는다', () => {
+  const picture = (ends) => { // ends: 세로줄마다 상품이 끝나는 높이
+    const data = new Uint8Array(ends.length * 10 * 4);
+    ends.forEach((end, x) => { for (let y = 0; y < end; y += 1) data[4 * (y * ends.length + x) + 3] = 255; });
+    return floorOf(data, ends.length, 10);
+  };
+  assert.equal(picture([10, 10, 10, 10, 10]), 0);
+  assert.ok(Math.abs(picture([8, 8, 8, 8, 8, 8, 8, 10, 10, 0]) - 0.2) < 1e-9); // 통은 8, 숟가락은 10
+  assert.equal(picture([0, 0]), 0);
 });
 
 test('배경은 다 읽은 뒤에 바꾸고, 늦게 읽힌 앞의 그림이 나중에 고른 배경을 덮지 않는다', async () => {

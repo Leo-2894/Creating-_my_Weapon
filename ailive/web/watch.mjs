@@ -1,4 +1,5 @@
 // 시청 화면. 소식을 받아 그리기만 한다. 방송의 상태는 서버에만 있다.
+import { floorOf } from './core/image.mjs';
 import { createLink } from './core/link.mjs';
 import { createPlayer } from './core/player.mjs';
 import { createPerformer } from './core/performer.mjs';
@@ -131,6 +132,14 @@ function drawGoods() {
     return b;
   }) : []));
 }
+
+// 그림자를 상품이 바닥에 닿은 곳에 둔다
+$('photo').onload = () => {
+  const c = new OffscreenCanvas(100, Math.max(1, Math.round((100 * $('photo').naturalHeight) / $('photo').naturalWidth)));
+  const g = c.getContext('2d');
+  g.drawImage($('photo'), 0, 0, c.width, c.height);
+  $('item').style.setProperty('--lift', floorOf(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height));
+};
 
 // 상품을 눌러 보거나 돌려 봤다고 알린다. 사람 수는 서버가 화면마다 한 명으로 센다.
 const tapped = (id) => { if (show.state === 'live') link.send({ t: 'tap', product: id }); };
