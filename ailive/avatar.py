@@ -179,13 +179,37 @@ class Avatars:
             (self._path(key) / "base.webp").write_bytes(data)
         return key
 
+    def open_pair(self, cut, whole, source=None):
+        """배경을 지운 그림과 원본을 짝으로 저장하고, 고른 쪽의 지문을 돌려준다. 처음에는 지운 그림이다."""
+        a, b = self.open(cut, source), self.open(whole, source)
+        if not self.info(a).get("pair"):
+            self._keep(a, {**self.info(a), "pair": {"key": b, "clear": True}, "off": False})
+            self._keep(b, {**self.info(b), "pair": {"key": a, "clear": False}, "off": True})
+        return b if self.info(a)["off"] else a
+
+    def both(self, key):
+        """이 캐릭터와, 있으면 그 짝."""
+        pair = self.info(key).get("pair")
+        return [key, pair["key"]] if pair else [key]
+
+    def pick(self, key):
+        """짝 가운데 이것을 쓴다. 같은 캐릭터이므로 목소리와 모션은 옮겨 온다. 자세는 그림마다 따로다."""
+        info = self.info(key)
+        if info.get("off"):
+            other = self.info(info["pair"]["key"])
+            self._keep(key, {**info, **{k: other[k] for k in ("voice", "motions") if other.get(k)}, "off": False})
+            self._keep(info["pair"]["key"], {**other, "off": True})
+
     def key_of(self, url):
         m = re.fullmatch(r"/avatar/([0-9a-f]{16})/base\.webp", url or "")
         return m[1] if m and self.file(m[1], "base.webp") else None
 
     def known(self, data):
-        """전에 넣은 그림이면 저장해 둔 주소."""
-        return url if self.key_of(url := f"/avatar/{hashlib.sha256(data).hexdigest()[:16]}/base.webp") else None
+        """전에 넣은 그림이면 저장해 둔 주소. 짝이 있으면 고른 쪽이다."""
+        key = hashlib.sha256(data).hexdigest()[:16]
+        info = self.info(key)
+        url = f"/avatar/{info['pair']['key'] if info.get('off') else key}/base.webp"
+        return url if self.key_of(url) else None
 
     def look(self, c):
         """화면에 넘길 모습: 원본에 만든 자세와 3D를 붙인다. 3D가 없으면 2D다."""
@@ -216,7 +240,7 @@ class Avatars:
             key = path.parent.name
             if self.key_of(f"/avatar/{key}/base.webp"):
                 info = self.info(key)
-                out.append({"key": key, "source": info.get("source"), "motions": info.get("motions", []),
+                out.append({"key": key, "source": info.get("source"), "motions": info.get("motions", []), "pair": info.get("pair"), "off": info.get("off", False),
                             "image": f"/avatar/{key}/base.webp", "work": self.work.get(key, {}), "voice": info.get("voice"), "body": info["body"], "stand": {"url": f"/avatar/{key}/stand.webp", "mouth": info.get("stand")},
                             "poses": {n: {**p, "url": f"/avatar/{key}/{p['file']}"} for n, p in info["poses"].items()}})
         return out

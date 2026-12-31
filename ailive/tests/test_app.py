@@ -9,10 +9,11 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from ailive import check, files, script
+from ailive import check, cutout, files, script
 from ailive.app import create
 from ailive.fake import FakeVoice, fake_brain
 from ailive.goods import Goods
@@ -73,6 +74,94 @@ class Server(unittest.TestCase):
             self.assertEqual(415, send(bad).status_code, bad[:30])
         self.assertEqual(413, send(b"glTF" + b"0" * (50 * files.MB)).status_code)
         self.assertEqual(415, self.web.post("/api/host/files/photo", headers=KEY, content=glb()).status_code)
+
+    def ready(self):
+        """시작할 수 있게 준비한다."""
+        do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731
+        self.web.put("/api/host/setup", headers=KEY, json=THREE)
+        do("approve", {"digest": do("script").json()["digest"]})
+        return do
+
+    def test_a_draft_from_before_stages_keeps_its_color(self):
+        """배경을 고르는 기능이 생기기 전에 저장한 방송은 전의 살구색 그대로다. 대본과 승인도 남는다(LC-129)."""
+        self.ready()
+        path = Path(self.dir.name) / "show.json"
+        old = json.loads(path.read_text("utf-8"))
+        del old["setup"]["stage"]
+        path.write_text(json.dumps(old, ensure_ascii=False), "utf-8")
+        with TestClient(create(fake_brain, FakeVoice(), KEY["X-Host-Key"], usage=None)) as web:
+            self.assertEqual("plain", web.get("/api/host/show", headers=KEY).json()["setup"]["stage"])
+            self.assertEqual(200, web.post("/api/host/start", headers=KEY).status_code)
+            with web.websocket_connect("/ws") as ws:
+                self.assertEqual("plain", ws.receive_json()["stage"])
+
+    def test_stage_changes_on_every_screen(self):
+        """방송 중에 바꾼 배경은 모든 화면과 늦게 들어온 화면이 같고, 하던 말은 다시 시작하지 않는다(LC-129)."""
+        put = lambda stage: self.web.put("/api/host/stage", headers=KEY, json={"stage": stage})  # noqa: E731
+        up = lambda kind, data: self.web.post(f"/api/host/files/{kind}", headers=KEY, content=data)  # noqa: E731
+        first = self.web.get("/api/host/show", headers=KEY).json()
+        self.assertEqual("/art/stage-studio.webp", first["setup"]["stage"])
+        for url in first["stages"]:
+            self.assertTrue(url in ("plain", "clear") or self.web.get(url).status_code == 200, url)
+        solid = up("model", glb()).json()["url"]
+        for bad in ("", None, 3, "/art/salgu.webp", "/art/../host-key", "/media/none.png", "https://example.com/a.png", solid):
+            self.assertEqual(422, put(bad).status_code, bad)
+        self.assertEqual((403, 422), (self.web.put("/api/host/stage", json={"stage": "plain"}).status_code, self.web.put("/api/host/stage", headers=KEY, json=[]).status_code))
+        put("clear")
+        do = self.ready()  # 준비 내용을 저장해도 배경은 그대로다
+        self.assertEqual("clear", json.loads((Path(self.dir.name) / "show.json").read_text("utf-8"))["setup"]["stage"])
+        do("start")
+        with self.web.websocket_connect("/ws") as a, self.web.websocket_connect("/ws") as b:
+            for ws in (a, b):
+                self.assertEqual("clear", ws.receive_json()["stage"])
+            mine = up("stage", picture("JPEG"))  # 올리는 것도 방송 중에 된다
+            self.assertEqual((200, 409), (mine.status_code, up("photo", picture("JPEG")).status_code))
+            put(mine.json()["url"])
+            for ws in (a, b):
+                seen = []
+                while (m := ws.receive_json())["t"] != "stage":
+                    seen.append(m["t"])
+                self.assertEqual(mine.json()["url"], m["stage"])
+                self.assertNotIn("state", seen)  # 이것이 오면 하던 말을 처음부터 다시 튼다
+            with self.web.websocket_connect("/ws") as late:
+                self.assertEqual(mine.json()["url"], late.receive_json()["stage"])
+        do("end")
+        self.assertEqual("/art/stage-studio.webp", do("new").json()["setup"]["stage"])  # 올린 그림을 지웠으니 처음 배경으로
+
+    def test_photo_back_is_cut_and_original_stays(self):
+        cut = lambda url: self.web.post("/api/host/cutout", headers=KEY, json={"url": url})  # noqa: E731
+        up = lambda data: self.web.post("/api/host/files/photo", headers=KEY, content=data).json()["url"]  # noqa: E731
+        middle = lambda rgb: np.pad(np.ones((512, 512)), 256)  # noqa: E731 - 가운데만 상품이라고 하는 가짜 모델
+        real, times = cutout.cutout, []
+
+        def fake(im, model=middle):
+            times.append(1)
+            return real(im, model)
+        with mock.patch.object(cutout, "cutout", fake):
+            one = up(picture("JPEG", (400, 300)))
+            got = cut(one).json()
+            self.assertEqual({"url": one.replace("/media/", "/media/cut-"), "why": ""}, got)
+            file = self.web.get(got["url"])
+            self.assertEqual(("image/webp", "RGBA"), (file.headers["content-type"], Image.open(io.BytesIO(file.content)).mode))
+            self.assertEqual(200, self.web.get(one).status_code)  # 원본도 남는다
+            self.assertEqual((got, 1), (cut(one).json(), len(times)))  # 다시 눌러도 또 지우지 않는다
+            self.assertEqual({"url": "/art/cut-goods-bag.webp", "why": ""}, cut("/art/goods-bag.webp").json())
+        two = up(picture("PNG", (200, 200)))
+        with mock.patch.object(cutout, "MODEL", Path("없음.onnx")), self.assertLogs("ailive"):  # 일부러 실패시킨다
+            self.assertEqual({"url": two, "why": "배경 지우기 모델이 없어요. 원본 사진을 씁니다."}, cut(two).json())
+        for bad in (got["url"], "/media/none.png", "/art/../host-key", None, 3):
+            self.assertEqual(422, cut(bad).status_code, bad)
+        self.assertEqual((403, 422), (self.web.post("/api/host/cutout", json={"url": one}).status_code, self.web.post("/api/host/cutout", headers=KEY, json=[]).status_code))
+        good = {"name": "나무 주걱", "price": 3000, "stock": 5, "info": "나무로 만들었다.", "photos": [got["url"]], "model": None}
+        self.web.post("/api/host/goods", headers=KEY, json=good)
+        do = self.ready()
+        self.web.app.state.cutting = 1
+        self.assertIn("배경을 지우는 중", do("start").json()["detail"])
+        self.web.app.state.cutting = 0
+        self.assertEqual(200, do("start").status_code)
+        self.assertEqual(409, cut(two).status_code)  # 방송 중에는 돌리지 않는다
+        do("new")
+        self.assertEqual([200, 200, 404], [self.web.get(u).status_code for u in (one, got["url"], two)])  # 목록이 쓰는 것은 원본과 함께 남는다
 
     def test_limits_stay_after_reload(self):
         do = lambda order, body=None: self.web.post(f"/api/host/{order}", headers=KEY, json=body)  # noqa: E731

@@ -9,6 +9,21 @@ const ENOUGH = Math.PI / 4; // 이만큼 돌려야 돌려 본 것으로 센다
 const EASE_MS = 900;
 const calm = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
+// 바닥에 놓인 옅은 그림자
+function shadow(y) {
+  const c = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
+  const g = c.getContext('2d');
+  const fade = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  fade.addColorStop(0, 'rgba(43, 27, 15, .42)');
+  fade.addColorStop(1, 'rgba(43, 27, 15, 0)');
+  g.fillStyle = fade;
+  g.fillRect(0, 0, 128, 128);
+  const flat = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  flat.rotation.x = -Math.PI / 2;
+  flat.position.y = y;
+  return flat;
+}
+
 export async function createTurntable(box, url, { onSpin = () => {} } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); // WebGL이 없으면 던진다. 부른 쪽이 사진을 보인다
   let live = true;
@@ -35,6 +50,8 @@ export async function createTurntable(box, url, { onSpin = () => {} } = {}) {
     table.add(model);
     table.scale.setScalar(1 / size); // 원본 그대로 넣은 파일도 크기를 맞춘다
     scene.add(table);
+    const low = -bounds.getSize(new THREE.Vector3()).y / size / 2; // 상품의 아래 끝
+    scene.add(shadow(low));
     scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment()).texture;
     const sun = new THREE.DirectionalLight(0xffffff, 1.5);
     sun.position.set(2, 3, 4);
@@ -76,7 +93,14 @@ export async function createTurntable(box, url, { onSpin = () => {} } = {}) {
       renderer.setSize(w, h);
       camera.aspect = w / h;
       camera.fov = w < h ? 2 * Math.atan(Math.tan(Math.PI / 11) * (h / w)) * (180 / Math.PI) : 32;
-      camera.updateProjectionMatrix();
+      camera.clearViewOffset();
+      const front = camera.clone(); // 손님이 돌려 둔 만큼은 빼고 센다
+      front.position.set(0, 0.45, 2.7);
+      front.lookAt(0, 0, 0);
+      front.updateMatrixWorld();
+      // 상품의 아래 끝이 칸의 아래 끝에 오게 내린다. 사진과 캐릭터의 발과 같은 높이다
+      const down = Math.max(0, (new THREE.Vector3(0, low, 0).project(front).y + 0.94) / 2) * h;
+      camera.setViewOffset(w, h, 0, -down, w, h);
     };
     controls.saveState();
     Object.assign(renderer.domElement, { tabIndex: 0, ariaLabel: '3D 상품. 끌거나 좌우 화살표로 돌려 보세요.', role: 'img' });

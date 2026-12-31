@@ -1,7 +1,9 @@
 // 시청 화면. 소식을 받아 그리기만 한다. 방송의 상태는 서버에만 있다.
+import { floorOf } from './core/image.mjs';
 import { createLink } from './core/link.mjs';
 import { createPlayer } from './core/player.mjs';
 import { createPerformer } from './core/performer.mjs';
+import { createScene } from './core/scene.mjs';
 
 const $ = (id) => document.getElementById(id);
 const won = (n) => `${n.toLocaleString('ko-KR')}원`;
@@ -21,6 +23,10 @@ const started = (window.__started = []); // 소리를 내기 시작한 서버 �
 const link = createLink(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`, hear);
 const player = createPlayer(link.now, { log: (x) => started.push({ ...x, wall: Date.now() + x.at - link.now() }) });
 const performer = (window.__performer = createPerformer($('character')));
+const paint = createScene((url, clear) => {
+  $('scene').style.backgroundImage = url ? `url("${url}")` : '';
+  document.documentElement.classList.toggle('clear', clear);
+});
 const product = () => show?.products.find((p) => p.id === (picked ?? say?.product)) ?? show?.products[0];
 
 function hear(m) {
@@ -37,7 +43,8 @@ function hear(m) {
     setTimeout(() => { if (say === m && table?.url === product()?.model) table?.view?.show(m.view); }, Math.max(0, m.at - link.now()));
     if (!muted) player.play(m);
     drawGoods();
-  } else if (m.t === 'chat') addChat(m);
+  } else if (m.t === 'stage') paint(m.stage);
+  else if (m.t === 'chat') addChat(m);
   else if (m.t === 'sale') {
     show.products.find((p) => p.id === m.product).stock = m.stock;
     addLine('🎉', `${m.nick}님이 ${m.name} ${m.qty}개를 샀어요`, 'sale');
@@ -76,6 +83,7 @@ function drawState() {
   const { state, card, products } = show;
   $('title').textContent = card && products.length ? `${card}의 라이브: ${products.map((p) => p.name).join(', ')}` : '방송 준비 중';
   performer.set(show.character);
+  paint(show.stage);
   const text = { draft: '방송을 준비하고 있어요. 이 화면을 열어 두면 시작할 때 바로 보여요.', live: '방송 중이에요!', paused: '잠깐 쉬는 중이에요. 곧 돌아올게요.', ended: '방송이 끝났어요. 함께해 주셔서 고마워요!' }[state];
   $('coverText').textContent = text;
   $('enter').hidden = player.unlocked || state === 'ended';
@@ -105,7 +113,7 @@ function drawGoods() {
   shot ??= flat ? 0 : -1;
   drawTable(shot === -1 ? p : null);
   const src = shot === -1 ? null : p.photos[shot] ?? p.photos[0];
-  $('photo').hidden = !src;
+  $('item').hidden = !src;
   if (src && !$('photo').src.endsWith(src)) $('photo').src = src;
   $('photo').alt = `${p.name} 사진`;
   $('photo').classList.toggle('show', live && say?.moves.flat.some((s) => s.pose === 'show'));
@@ -124,6 +132,14 @@ function drawGoods() {
     return b;
   }) : []));
 }
+
+// 그림자를 상품이 바닥에 닿은 곳에 둔다
+$('photo').onload = () => {
+  const c = new OffscreenCanvas(100, Math.max(1, Math.round((100 * $('photo').naturalHeight) / $('photo').naturalWidth)));
+  const g = c.getContext('2d');
+  g.drawImage($('photo'), 0, 0, c.width, c.height);
+  $('item').style.setProperty('--lift', floorOf(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height));
+};
 
 // 상품을 눌러 보거나 돌려 봤다고 알린다. 사람 수는 서버가 화면마다 한 명으로 센다.
 const tapped = (id) => { if (show.state === 'live') link.send({ t: 'tap', product: id }); };
