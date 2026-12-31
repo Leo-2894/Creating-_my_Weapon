@@ -1,4 +1,10 @@
 // 손 기록(private/gesture/)을 규칙에 다시 넣어 등록과 실행을 센다. 횟수와 비율만 내고 좌표는 내지 않는다.
+// 실행: node gesture/replay.mjs [견줄 옛 규칙이 든 폴더]
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as motionNow from './motion.mjs';
+import * as registerNow from './register.mjs';
 
 // 고치기 전에 정한 나눔(LC-133, 2026-12-31). 이 기록에 규칙을 돌려 보기 전에 커밋했고, 그 뒤로 바꾸지 않는다.
 // - 고칠 때 쓰는 것(dev): 모션마다 1~5번째, 설명의 앞 60초. 이유를 찾고 기준값을 고르는 데 쓴다.
@@ -12,3 +18,138 @@ export const SPLIT = Object.freeze({
   devTalkMs: [0, 60000],
   heldTalkMs: [60000, 120000],
 });
+
+const REST_MS = 2000; // 기록할 때 안내 사이의 시간
+const NEXT_MS = 5490; // "지금!"부터 다음 "지금!" 바로 전까지
+const TAKE_MS = 5350; // 기록에서 녹화 한 번으로 볼 수 있는 가장 긴 시간
+const IDS = motionNow.ACTIONS.map(({ id }) => id);
+
+const rows = readFileSync(new URL(`../private/gesture/${SPLIT.file}`, import.meta.url), 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
+const goes = Object.fromEntries(IDS.map((id) => [id, []])); // 기능마다 "지금!"이 나온 시각
+rows.forEach(({ t, guide }, i) => { if (guide.phase === 'go' && rows[i - 1].guide.phase !== 'go') goes[guide.motion].push(t); });
+const talk = rows.filter(({ guide }) => guide.phase === 'talk');
+
+// 이어진 번호 tries의 화면들: 첫 "지금!"의 2초 전부터 마지막 것의 다음 안내 전까지. at: "지금!"이 나온 시각들
+function part(id, tries) {
+  const at = tries.map((n) => goes[id][n - 1]);
+  return { at, tries, rows: rows.filter(({ t }) => t >= at[0] - REST_MS && t < at.at(-1) + NEXT_MS) };
+}
+
+// 기록의 "지금!"에 녹화가 시작되도록 맞춰 등록을 돌린다. takes: [{ n: 몇 번째, why: 거절한 까닭, 받았으면 null }]
+function register({ createRegistration, STEPS }, id, tries, saved = {}) {
+  const { at, rows: frames } = part(id, tries);
+  const plan = { ...STEPS, takeMs: Math.min(STEPS.takeMs, TAKE_MS), checkMs: 0 };
+  const waitFrom = (t) => { plan.countMs = (at.find((go) => go > t) ?? Infinity) - t; };
+  const reg = createRegistration(id, saved, plan);
+  const takes = [];
+  let phase = 'count';
+  let n = null;
+  waitFrom(frames[0].t);
+  for (const { t, hands } of frames) {
+    reg.step(t, hands);
+    const view = reg.view();
+    if (view.phase !== phase) {
+      if (view.phase === 'take') n = tries[at.findLastIndex((go) => go <= t + 1)];
+      if (phase === 'take') takes.push({ n, why: view.phase === 'rejected' ? view.reason.split('. ')[0] : null });
+      if (view.phase === 'rejected' || view.phase === 'checkReady') reg.next();
+      phase = reg.view().phase;
+      if (phase === 'count') waitFrom(t);
+    }
+    if (reg.samples()) break;
+  }
+  return { takes, samples: reg.samples() };
+}
+
+// 번호마다 실행된 기능들
+function use({ createRecognizer }, motions, id, tries) {
+  const { at, rows: frames } = part(id, tries);
+  const step = createRecognizer(motions);
+  const fired = tries.map(() => []);
+  for (const { t, hands } of frames) {
+    const hit = step(t, hands).fired;
+    if (hit) fired[Math.max(0, at.findLastIndex((go) => go <= t))].push(hit);
+  }
+  return fired;
+}
+
+// 설명 앞뒤 60초에 잘못 실행된 기능들
+function talked({ createRecognizer }, motions) {
+  const step = createRecognizer(motions);
+  const wrong = { dev: [], held: [] };
+  for (const { t, hands } of talk) {
+    const hit = step(t, hands).fired;
+    if (hit) wrong[t - talk[0].t < SPLIT.devTalkMs[1] ? 'dev' : 'held'].push(hit);
+  }
+  return wrong;
+}
+
+// 옛 규칙이 쓸 때 놓친 까닭. 옛 규칙은 등록을 못 하므로 지금 규칙이 등록한 세 번(저장 형식이 같다)을 넣어 본다.
+function whyMissed({ createWatcher }, id, n) {
+  const { at, rows: frames } = part(id, [n]);
+  const watch = createWatcher();
+  const kinds = new Set(frames.flatMap(({ t, hands }) => (t < at[0] ? (watch(t, hands), []) : watch(t, hands).ended.map((e) => e.kind))));
+  if (kinds.has('lost') || kinds.has('cut')) return '도중에 손을 놓쳐 끊김';
+  if (kinds.has('long')) return '멈추지 않아 너무 길어짐';
+  return kinds.size ? '움직임은 찾았으나 등록한 것과 다름' : '움직임을 찾지 못함';
+}
+
+const table = (title, head, body) => console.log([`### ${title}`, '', ...[head, head.map(() => '---'), ...body].map((cells) => `| ${cells.join(' | ')} |`), ''].join('\n'));
+function tally(list) {
+  const count = new Map();
+  for (const x of list) count.set(x, (count.get(x) ?? 0) + 1);
+  return count;
+}
+function reasons(title, byId) {
+  const all = [...tally(Object.values(byId).flat()).keys()];
+  table(title, ['결과', ...IDS.map(motionNow.labelOf), '합계'], all.map((why) => {
+    const each = IDS.map((id) => byId[id].filter((x) => x === why).length);
+    return [why, ...each, each.reduce((a, b) => a + b, 0)];
+  }));
+}
+
+function report(name, rules, samples) {
+  const TEN = [...SPLIT.devTries, ...SPLIT.heldTries];
+  reasons(`${name}: 등록할 때, 한 번씩 따로 녹화한 결과 (모션마다 10번)`, Object.fromEntries(IDS.map((id) => [id,
+    TEN.map((n) => {
+      const { takes } = register(rules, id, [n]);
+      if (!takes.length) throw new Error(`${id} ${n}번째 녹화가 끝나지 않았다`);
+      return takes[0].why ?? '받음';
+    })])));
+
+  const motions = {};
+  table(`${name}: 1~5번째를 차례로 해서 등록`, ['모션', '등록', '녹화마다의 결과'], IDS.map((id) => {
+    const got = register(rules, id, SPLIT.devTries, motions);
+    if (got.samples) motions[id] = got.samples;
+    return [motionNow.labelOf(id), got.samples ? `됨(${got.takes.length}번 만에)` : '안 됨', got.takes.map(({ n, why }) => `${n}: ${why ?? '받음'}`).join(', ')];
+  }));
+
+  const counts = (id, tries) => {
+    const fired = use(rules, motions, id, tries);
+    return [`${fired.filter((list) => list.includes(id)).length}/${tries.length}`, fired.flat().filter((x) => x !== id).length];
+  };
+  table(`${name}: 그 등록으로 쓸 때 알아본 수`, ['모션', '고칠 때 쓴 1~5번째(등록에 쓴 것도 들어 있음)', '남겨 둔 6~10번째', '다른 기능으로 알아봄'], IDS.map((id) => {
+    const [dev, held] = [counts(id, SPLIT.devTries), counts(id, SPLIT.heldTries)];
+    return [motionNow.labelOf(id), dev[0], held[0], dev[1] + held[1]];
+  }));
+  const show = (list) => (list.length ? [...tally(list)].map(([id, n]) => `${motionNow.labelOf(id)} ${n}번`).join(', ') : '0번');
+  const talkRow = (what, used) => {
+    const wrong = talked(rules, used);
+    return [`${what}(${Object.keys(used).length}개)`, show(wrong.dev), show(wrong.held)];
+  };
+  table(`${name}: 설명 2분에 잘못 알아본 수`, ['넣은 모션', '고칠 때 쓴 앞 60초', '남겨 둔 뒤 60초'],
+    [talkRow('위에서 등록된 것', motions), ...(samples ? [talkRow('지금 규칙이 등록한 것', samples)] : [])]);
+
+  if (samples) {
+    reasons(`${name}: 쓸 때 놓친 까닭 (지금 규칙이 등록한 모션을 넣어 봄, 모션마다 10번)`, Object.fromEntries(IDS.map((id) => {
+      const fired = TEN.map((n) => use(rules, samples, id, [n])[0]);
+      return [id, TEN.map((n, i) => (fired[i].includes(id) ? '알아봄' : whyMissed(rules, id, n)))];
+    })));
+  }
+  return motions;
+}
+
+const motions = report('지금 규칙', { ...motionNow, ...registerNow });
+if (process.argv[2]) {
+  const from = (file) => import(pathToFileURL(resolve(process.argv[2], file)).href);
+  report('옛 규칙', { ...(await from('motion.mjs')), ...(await from('register.mjs')) }, motions);
+}
