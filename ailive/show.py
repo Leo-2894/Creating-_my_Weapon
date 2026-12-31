@@ -658,6 +658,10 @@ class Show:
         """이미 답해서 대본에서 되풀이하지 않을 상품 정보."""
         return set(self.answered)
 
+    def _unsaid_must(self, topic):
+        """꼭 할 이야기인데 아직 하지 않았는가. 손님에게 먼저 답했거나 안내했어도 그 상품의 시간에 한 번은 한다."""
+        return bool(topic.get("must")) and not self.told.get(topic["id"])
+
     def _open(self, topic):
         """아직 할 말이 남은 이야기인가. 꼭 할 이야기는 답한 뒤에도 한다."""
         covers = self.covers.get(topic["id"])
@@ -802,18 +806,20 @@ class Show:
         text += f" {self.lines.line(note)}" if note else ""
         return Say("thanks", text, "happy", "thanks", sales[-1][1]["id"])
 
-    def _before(self, text, pid=None):
-        """되풀이인지 견줄 앞말. 다른 상품의 크기나 가격이 우연히 같을 수 있어, 수가 든 문장은 같은 상품의 말과만 견준다."""
+    def _before(self, text, pid=None, topic=None):
+        """되풀이인지 견줄 앞말. 다른 상품의 크기나 가격이 우연히 같을 수 있어, 수가 든 문장은 같은 상품의 말과만 견준다.
+        아직 하지 않은 꼭 할 이야기(topic)는 소개에서 한 말과만 견준다."""
         done = self.timeline[:-1] if self.telling else self.timeline  # 말하는 중인 것은 뺀다
-        rows = [*((r["text"], r.get("product")) for r in done[-150:]), *((s.text, s.product) for s in self.queue)]
-        return [x for x, p in rows if not pid or p in (pid, None) or not check.nums(text)]
+        rows = [*((r["text"], r.get("product"), r.get("kind")) for r in done[-150:]), *((s.text, s.product, s.kind) for s in self.queue)]
+        told = topic and self._unsaid_must(topic)
+        return [x for x, p, kind in rows if (not told or kind == "script") and (not pid or p in (pid, None) or not check.nums(text))]
 
-    def _bad(self, text, *names, heard="", fresh=True, pid=None):
+    def _bad(self, text, *names, heard="", fresh=True, pid=None, topic=None):
         """말하면 안 되는 까닭. 없으면 빈 글. fresh: 이미 한 말과 달라야 하는가."""
         out = check.problems(text, list(self.facts.values()), self.card, [*self.guests, *names], heard)
         if m := check.CROWD.search(text):
             out.append(f"AI가 센 사람이나 판매 수: {m[0]}")  # 그 수는 코드가 정해 둔 문장으로만 말한다
-        return out[0] if out else check.copied(text, self.card, self._before(text, pid) if fresh else []) or ""
+        return out[0] if out else check.copied(text, self.card, self._before(text, pid, topic) if fresh else []) or ""
 
     async def _verified(self, text, asked=""):
         """상품 정보에 없는 말을 사실처럼 했는지 예비 모델이 한 번 더 본다. 볼 수 없으면 None이고, 말하지 않는다."""
@@ -952,11 +958,16 @@ class Show:
     async def _go_on(self, job):
         """채팅에 반응하는 동안 이어서 할 말의 소리를 만들어, 하던 소개보다 먼저 한다."""
         await asyncio.wait([job.task])
-        says = job.data.get("more", [])
-        if middle := bool(self.queue) and not self.queue[0].first:  # 이야기 도중에 반응했으면 돌아가는 말로 잇는다
+        says, back = job.data.get("more", []), None
+        if self.queue and not self.queue[0].first:  # 이야기 도중에 반응했으면 돌아가는 말로 잇는다
             await self._plan_back(job)
-            says, self.back = [*says, *([self.back] if self.back else [])], None
-        if says and self.state in ("live", "paused") and not self.last_call and (self.telling is None or self.telling is job.say):
+            back, self.back = self.back, None
+        if self.state not in ("live", "paused") or self.last_call or not (self.telling is None or self.telling is job.say):
+            return
+        for s in says:
+            self._mark_answered(s)
+        middle = bool(self.queue) and not self.queue[0].first  # 하던 이야기에 같은 정보만 남아 다 빠졌으면 돌아갈 곳이 없다
+        if says := [*says, *([back] if back and middle else [])]:
             says[0].first = says[-1].last = not middle  # 이야기 도중이면 그 사이에 다른 이야기가 끼어들지 않게 한다
             self.asked_last = any(check.asks(s.text) for s in says)
             self.queue[:0] = says
@@ -1052,9 +1063,10 @@ class Show:
         if not guests and "채팅" in angle:  # 받을 말이 없는데 채팅과 이으라고 하면 없는 질문을 지어낸다
             angle = ANGLES[0]
         after = self._order((topic["id"],))
+        answered = self._fresh_answers() - (self.covers.get(topic["id"], set()) if self._unsaid_must(topic) else set())
         got, role = await self.brain.ask(self.system, persona.story(topic, p, self.said[-5:] + [s.text for s in self.queue], before[-4:], angle,
                                                                      self.lines.examples(("장난", "질문 답", "조용할 때", "위로"), 3), guests, self._board(after and after["title"]),
-                                                                     [self.facts[f] for f in sorted(self._fresh_answers())], ask), limit=420, note="이야기")
+                                                                     [self.facts[f] for f in sorted(answered)], ask), limit=420, note="이야기")
         given = got.get("says") if isinstance(got.get("says"), list) else []
         for s in [s for s in given if isinstance(s, dict)][:3]:
             whole = " ".join(check.sentences(str(s.get("text") or ""))[:2])
@@ -1063,7 +1075,7 @@ class Show:
             if topic.get("part") != "bridge" and check.ORDER.search(whole):
                 continue  # 소개하는 순서는 바뀔 수 있다
             owed = self._owed(topic)
-            if whole and not self._bad(whole, heard="\n".join(guests.values()), fresh=not set(owed) & {*check.won(whole)}, pid=p["id"]):  # 다른 상품의 가격 문장과 숫자만 달라도 처음 말하는 가격이다
+            if whole and not self._bad(whole, heard="\n".join(guests.values()), fresh=not set(owed) & {*check.won(whole)}, pid=p["id"], topic=topic):  # 다른 상품의 가격 문장과 숫자만 달라도 처음 말하는 가격이다
                 cited = s["facts"] if isinstance(s.get("facts"), list) else []
                 kept = self._fit(check.sentences(whole), topic, ask, [x for _, xs, _ in picked for x in xs])
                 tired = tired or not kept
@@ -1082,7 +1094,7 @@ class Show:
         since = lambda s, pid=None: [x for x, p in [*((r["text"], r.get("product")) for r in self.timeline if r["at"] > self.now() - self.began - s), *((q.text, q.product) for q in self.queue)] if not pid or p in (pid, None)]  # noqa: E731
         nums = lambda x: {n for n in check.nums(x) if len(n) > 1}  # noqa: E731 - 두 자리부터 본다
         runs = lambda xs: {tuple(w[i:i + 4]) for w in (re.findall(r"\w+", x) for x in xs) for i in range(len(w) - 3)}  # noqa: E731
-        must, near = topic.get("must") and not self.told.get(topic["id"]), since(WORN_S)
+        must, near = self._unsaid_must(topic), since(WORN_S)
         return not must and bool(nums(text) & nums(" ".join(since(WORN_S, topic["product"]))) or runs([text]) & runs(near)) or bool(JOKE.search(text)) and any(JOKE.search(x) for x in since(JOKE_S))
 
     def _fit(self, texts, topic, ask, ready):
@@ -1092,7 +1104,7 @@ class Show:
             if (owed - Counter(check.won(" ".join([*ready, *out])))).keys() & {*check.won(x)}:
                 out.append(x)  # 처음 말하는 가격은 빼지 않는다
                 continue
-            twin = any(check.again(x, y) for y in [*self._before(x, topic["product"]), *ready, *out])
+            twin = any(check.again(x, y) for y in [*self._before(x, topic["product"], topic), *ready, *out])
             if twin or self._worn(x, topic) or check.monotone(x, [*before, *out]) or check.asks(x) and (not ask or any(check.asks(y) for y in [*ready, *out])) or check.NONE.search(x) and topic["product"] in self.none_said:
                 continue
             out.append(x)
