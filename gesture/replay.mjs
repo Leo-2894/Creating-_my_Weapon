@@ -19,11 +19,15 @@ export const SPLIT = Object.freeze({
   heldTalkMs: [60000, 120000],
 });
 
-// R-3을 확인할 새 기록. 사용자가 기록하기 전에 정해 커밋했고, 그 뒤로 바꾸지 않는다(LC-133, 2026-12-31).
+// R-3을 확인할 새 기록(LC-133, 2026-12-31). 규칙과 기준값은 기록하기 전(14:12)에 굳혔다.
+// 확인 방법은 기록하는 도중(14:24:20 시작, 14:29:23 끝)인 14:26:45에, 파일을 열기 전에 커밋했고 그 뒤로 바꾸지 않는다.
 // - 위의 기록은 결과를 이미 보았으므로 이제 전부 고칠 때 쓰는 것이다. R-3 확인에는 쓰지 않는다.
 // - 확인할 기록: 위의 기록보다 뒤에 만든 것 가운데 끝까지 한 첫 기록. 전부 남겨 둔 것이고, 규칙과 기준값을 고르는 데 쓰지 않는다.
 // - 모션마다 1번째부터 차례로 등록한다. 5번째까지 세 번이 모이지 않으면 등록 실패다.
 // - 알아본 비율은 등록이 끝난 다음 번호부터 10번째까지로 잰다(5~7번). 그래서 등록에 쓴 것과 겹치지 않는다. 잘못 알아본 수는 설명 2분 전체로 잰다.
+// - "다음 상품"만 이 기록에서 80%에 못 미쳤다. 규칙은 고치지 않고 모션을 다시 정해 한 번 더 잰다. 이 방법은 다시 기록하기 전에 커밋했다.
+//   확인할 기록은 위의 새 기록보다 뒤에 만든 것 가운데 "다음 상품"을 10번째까지 한 첫 기록이다. 그 뒤는 하지 않아도 된다.
+//   등록과 비율은 위와 같은 방법으로 재고, 위의 새 기록으로 등록한 두 모션과 비슷하면 등록 실패다. 잘못 알아본 수는 세 모션을 넣고 위의 새 기록의 설명 2분으로 센다.
 export const CHECK = Object.freeze({ registerTries: [1, 2, 3, 4, 5], lastTry: 10, okMin: 0.8 });
 
 const REST_MS = 2000; // 기록할 때 안내 사이의 시간
@@ -161,15 +165,15 @@ function report(name, rules, data, samples) {
   return motions;
 }
 
-// 새 기록으로 R-3을 확인한다(CHECK).
-function check(name, rules, data) {
-  const motions = {};
-  const got = Object.fromEntries(IDS.map((id) => {
+// data의 ids를 차례로 등록하고 확인한다(CHECK). saved: 이미 등록한 모션들, talk: 설명이 든 기록. 등록된 모션들을 돌려준다.
+function check(title, rules, data, talk, ids = IDS, saved = {}) {
+  const motions = { ...saved };
+  const got = Object.fromEntries(ids.map((id) => {
     const { takes, samples } = register(rules, data, id, CHECK.registerTries, motions);
     if (samples) motions[id] = samples;
     return [id, { takes, samples }];
   }));
-  table(`${name}: 새 기록으로 확인 (R-3)`, ['모션', '등록', '녹화마다의 결과', '알아본 수', '비율', '80% 이상', '다른 기능으로 알아봄'], IDS.map((id) => {
+  table(`${title} (R-3)`, ['모션', '등록', '녹화마다의 결과', '알아본 수', '비율', '80% 이상', '다른 기능으로 알아봄'], ids.map((id) => {
     const { takes, samples } = got[id];
     const from = (samples ? takes : CHECK.registerTries).length + 1;
     const tries = Array.from({ length: CHECK.lastTry - from + 1 }, (_, i) => from + i);
@@ -178,8 +182,9 @@ function check(name, rules, data) {
     return [motionNow.labelOf(id), samples ? `됨(${takes.length}번 만에)` : '안 됨', takesText(takes), `${ok}/${tries.length}`,
       `${Math.round((100 * ok) / tries.length)}%`, ok / tries.length >= CHECK.okMin ? '예' : '아니요', fired.flat().filter((x) => x !== id).length];
   }));
-  const { dev, held } = talked(rules, data, motions);
-  table(`${name}: 새 기록의 설명 2분에 잘못 알아본 수`, ['등록된 모션', '수'], [[`${Object.keys(motions).length}개`, show([...dev, ...held])]]);
+  const { dev, held } = talked(rules, talk, motions);
+  table(`${title}, 설명 2분에 잘못 알아본 수`, ['등록된 모션', '수'], [[`${Object.keys(motions).length}개`, show([...dev, ...held])]]);
+  return motions;
 }
 
 const now = { ...motionNow, ...registerNow };
@@ -190,8 +195,14 @@ const first = open(SPLIT.file);
 const motions = report('지금 규칙', now, first);
 if (old) report('옛 규칙', old, first, motions);
 
-const fresh = readdirSync(FOLDER).filter((name) => /^hand-\d+\.jsonl$/.test(name) && name > SPLIT.file).sort().map(open).find(({ finished }) => finished);
-if (fresh) {
-  check('지금 규칙', now, fresh);
-  if (old) check('옛 규칙', old, fresh);
-} else console.log('R-3을 확인할 새 기록이 아직 없다.');
+const later = readdirSync(FOLDER).filter((name) => /^hand-\d+\.jsonl$/.test(name) && name > SPLIT.file).sort().map(open);
+const fresh = later.find(({ finished }) => finished);
+if (!fresh) console.log('R-3을 확인할 새 기록이 아직 없다.');
+else {
+  const again = later.slice(later.indexOf(fresh) + 1).find(({ rows }) => rows.some(({ guide }) => guide.motion === 'chat')); // 다음 모션으로 넘어갔으면 앞의 10번을 다 한 것이다
+  for (const [name, rules] of [['지금 규칙', now], ...(old ? [['옛 규칙', old]] : [])]) {
+    const { next: _, ...others } = check(`${name}: 새 기록으로 확인`, rules, fresh, fresh);
+    if (again) check(`${name}: "다음 상품"만 다시 기록해 확인`, rules, again, fresh, ['next'], others);
+  }
+  if (!again) console.log('"다음 상품"을 다시 확인할 기록이 아직 없다.');
+}
