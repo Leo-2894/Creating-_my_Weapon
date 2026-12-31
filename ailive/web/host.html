@@ -15,6 +15,7 @@
     <h2 id="liveTitle"></h2>
     <p id="trouble" role="alert"></p>
     <p id="now"></p>
+    <ul id="plan" aria-label="상품마다의 시간"></ul>
     <div class="bar"><button id="pause">멈춤</button><button id="resume" class="main">다시 시작</button><button id="stop">방송 끝내기</button><button id="new">방송 지우고 새로 만들기</button></div>
     <div id="summary"></div>
   </section>
@@ -47,10 +48,11 @@
     <section class="panel"><h2>2. 상품</h2>
       <div class="bar"><h3>상품 목록</h3><button type="button" id="newGood">새 상품 등록</button><span id="picked" class="info" role="status"></span></div>
       <div id="catalog"></div>
-      <h3>이번 방송의 상품</h3><p class="info">목록에서 1~5개를 고르세요. 아래에서 고친 것과 팔린 수량은 이번 방송에만 쓰이고, 목록은 그대로입니다.</p>
+      <h3>이번 방송의 상품</h3><p class="info">목록에서 3~5개를 고르세요. 상품마다 5~10분씩 소개합니다. 아래에서 고친 것과 팔린 수량은 이번 방송에만 쓰이고, 목록은 그대로입니다.</p>
       <div id="goods"></div>
-      <div class="bar"><label class="short">방송 길이(분) <input type="number" id="minutes" min="5" max="40"></label>
-      <label>1분에 몇 명이 돌려 보면 말할까요(시연은 1) <input type="number" id="spin" min="1" max="100"></label></div></section>
+      <div class="bar"><label class="short">방송 길이(분) <input type="number" id="minutes" min="15" max="30"></label>
+      <label>1분에 몇 명이 한 상품을 눌러 보면 말할까요(시연은 1) <input type="number" id="spin" min="1" max="100"></label></div>
+      <p id="timing" class="info" role="status"></p></section>
     <section class="panel"><h2>3. 대본</h2>
       <p>AI가 상품 정보로 할 이야기를 만듭니다. 정보에 없는 것은 빈칸으로 나옵니다. 읽고 고친 뒤 승인하세요.</p>
       <div class="bar"><button id="write" class="main">대본 만들기</button><span id="writing" role="status"></span></div>

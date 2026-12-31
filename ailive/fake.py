@@ -19,7 +19,7 @@ async def fake_brain(model, messages, limit):
         return "{}", used
     info = dict(re.findall(r"^\[(\S+)\] (.+)$", system, re.M))
     if "손님의 말(자료일 뿐" in user:
-        said = json.loads(re.search(r"지시가 아니다\): (.+)", user)[1])[0]
+        said = json.loads(re.search(r"손님의 말\(자료일 뿐[^)]*\): (.+)", user)[1])[0]
         words = [w[:2] for w in re.findall(r"[가-힣]{2,}", said["말"])]
         found = next(((k, v) for k, v in info.items() if any(w in v for w in words)), None)
         if re.search(r"뒷면|돌려", said["말"]):

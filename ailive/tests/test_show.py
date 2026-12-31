@@ -47,7 +47,7 @@ class Flow(unittest.TestCase):
         show = run(go())
         self.assertLess(max(gaps(show)), 3)
         self.assertIn("AI", " ".join(r["text"] for r in show.timeline[:2]))
-        self.assertTrue(270 < show.timeline[-1]["at"] < 310, show.timeline[-1])
+        self.assertTrue(310 < show.timeline[-1]["at"] < 335, show.timeline[-1])  # 상품을 5분 소개하고, 여닫는 인사는 따로다
         said = {r["topic"] for r in show.timeline}
         self.assertTrue({t["id"] for t in show.script["topics"] if t["must"]} <= said)
         self.assertEqual("close", show.timeline[-1]["kind"])
@@ -170,19 +170,6 @@ class Flow(unittest.TestCase):
         with self.assertLogs("ailive", "ERROR"):
             show = run(go())
         self.assertIn("AttributeError", show.trouble)
-
-    def test_forty_minutes_repeats_must_in_other_words(self):
-        async def go():
-            show, _ = await make(minutes=40)
-            show.start()
-            await until(show)
-            return show
-        show = run(go())
-        self.assertLess(max(gaps(show)), 3)
-        for t in (t["id"] for t in show.script["topics"] if t["must"]):
-            for block in range(4):
-                rows = [r for r in show.timeline if r["topic"] == t and block * 600 <= r["at"] < (block + 1) * 600]
-                self.assertTrue(rows, f"{t} {block}번째 10분")
 
     def test_not_approved(self):
         async def go():
@@ -327,29 +314,6 @@ class Flow(unittest.TestCase):
         self.assertEqual(3, len(quiet))
         self.assertTrue(all(b - a > 110 for a, b in zip(quiet, quiet[1:], strict=False)))
         self.assertEqual([], run(go(True)))
-
-    def test_many_people_spin_the_product(self):
-        async def go():
-            show, _ = await make(products=[{**MUG, "model": "/media/x.glb"}])
-            show.start()
-            await speaking(show)
-            for _ in range(9):
-                show.spin("한 사람", "p1")
-            for who in range(3):
-                show.spin(who, "p1")
-            await asyncio.sleep(25)
-            self.assertFalse([r for r in show.timeline if r["kind"] == "spin"])  # 아직 넷이다
-            show.spin(4, "p1")
-            await asyncio.sleep(30)
-            for who in range(9):
-                show.spin(who, "p1")  # 3분에 한 번만 말한다
-            await asyncio.sleep(60)
-            return show
-        show = run(go())
-        spins = [i for i, r in enumerate(show.timeline) if r["kind"] == "spin"]
-        self.assertEqual(1, len(spins))
-        self.assertIn("5명", show.timeline[spins[0]]["text"])
-        self.assertEqual("script", show.timeline[spins[0] + 1]["kind"])
 
     def test_show_me_the_back(self):
         async def go(model):
@@ -633,7 +597,7 @@ class Trouble(unittest.TestCase):
             conf = cfg()
             for m in conf["models"].values():
                 m["in"] = 2.0
-            show = self.watch(gold, minutes=20, conf=conf)
+            show = self.watch(gold, minutes=20, conf=conf, products=[{**MUG, "id": f"p{i}", "name": f"구름 머그컵 {x}"} for i, x in enumerate("가나다", 1)])
             self.assertLessEqual(show.brain.money.usd, 5)
             self.assertGreater(show.brain.money.usd, 4.5, role)
             self.assertLess(calls[-1], show.started + 900)
@@ -883,8 +847,8 @@ class Cards(unittest.TestCase):
                 self.assertTrue(all(check.UNKNOWN in x for x in card["lines"]["unknown"]))
                 for key, lines in card["lines"].items():
                     for line in lines:
-                        said = line.format(who="민트님", item="구름 머그컵", item_i="구름 머그컵이", count="2개", n=2, price="12,000원")
-                        self.assertEqual([], check.problems(said, ["구름 머그컵", "12,000원"], card, ["민트"]), key)
+                        said = line.format(who="민트님", item="구름 머그컵", item_i="구름 머그컵이", count="2개", n=2 if key == "low" else "세 분", price="12,000원", other="구름 머그컵", topic="손잡이")
+                        self.assertEqual([], check.problems(said, ["구름 머그컵", "12,000원", "세 분"], card, ["민트"]), key)
 
     def test_card_changes_the_host_without_code(self):
         async def go(card):
