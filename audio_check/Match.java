@@ -6,6 +6,8 @@ import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
 
 /** 팀 백엔드의 견주는 코드를 그대로 부른다. 한 줄에 "앞줄 이번줄"(base64)을 받아 "방송을 끝내는 말, 채팅에서 막는 말"을 돌려준다. */
 class Match {
@@ -20,7 +22,9 @@ class Match {
         for (String line; (line = in.readLine()) != null; ) {
             String[] said = line.split(" ", 2);
             String text = decode(said[1]);
-            String word = speech.find(decode(said[0]), text).orElse("");
+            // 커밋에 따라 걸린 말 하나(Optional)나 여럿(List)을 돌려준다
+            Object found = speech.find(decode(said[0]), text);
+            String word = found instanceof Optional<?> one ? one.map(Object::toString).orElse("") : ((List<?>) found).stream().findFirst().map(Object::toString).orElse("");
             System.out.println(encode(word) + " " + encode(blocked(chat, matches, text)));
         }
     }

@@ -21,7 +21,7 @@ jobs:
           ruff check --select ANN .
           python -m unittest discover -s tests
       - run: node tools/check-links.js
-      - run: node --test gesture/gesture.test.mjs tests/audio_check.test.mjs
+      - run: node --test gesture/gesture.test.mjs tests/audio_check.test.mjs tests/word_mute.test.mjs tests/claim_window.test.mjs
       - name: Docker 이미지를 만들고 Redis와 함께 띄워 모의로 끝까지 보내기
         env:
           ENGINE_MODE: mock  # 외부 AI와 AWS를 부르지 않는다
@@ -34,3 +34,14 @@ jobs:
           python -c "import wave; w = wave.open('/tmp/silent.wav', 'wb'); w.setparams((1, 2, 16000, 0, 'NONE', '')); w.writeframes(bytes(32000 * 8)); w.close()"
           python -m devtools.send_audio /tmp/silent.wav
           python -m devtools.read_events --mock --seconds 5
+  ailive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+      - run: pip install -r ailive/requirements.txt
+      - run: python -m unittest discover -s ailive/tests -t .  # 가짜 AI와 가짜 목소리로 한다
+      - run: node --test ailive/tests/core.test.mjs
