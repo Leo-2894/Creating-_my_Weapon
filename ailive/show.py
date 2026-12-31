@@ -605,11 +605,15 @@ class Show:
     def _told_in(self, text, pid):
         """글이 핵심 낱말과 수를 빠짐없이 말한 상품 정보의 번호. 꺼내기만 한 정보를 말한 것으로 치면 그 소개가 방송 내내 나오지 않는다."""
         said, nums, out = keys(text), check.nums(text), set()
+        counts = lambda x: {(n.same, n.unit) for n in check.read(x)}  # noqa: E731
         for k in self._facts_in(text, pid):
             v = re.sub(r"이?다\.?$", "", self.facts[k])
             words = keys(v) - keys(self.product(pid)["name"]) - {"가지", "이고"}
             if len(words) > 2 and "가" <= v[-1:] <= "힣" and (ord(v[-1]) - 0xAC00) % 28 == 4:
                 words.discard(v.split()[-1])  # '말린다', '닫는다'는 말할 때 '말리면', '닫아서'로 바뀐다. 다른 낱말이 둘 이상 있으면 그것으로 본다
+            if len([w for w in words if not any(w in x for x in words - {w})]) < 2 and not check.nums(v):  # '식빵 두 장', '밝은 나무색': 낱말 하나로는 꺼내기만 한 것과 가를 수 없어 글로 적은 수까지 본다
+                if not (need := counts(v)) or need - counts(text):
+                    continue
             if words and all(any(w in s for s in said) for w in words) and check.nums(v) <= nums and (check.NOT.search(text) or not check.NOT.search(v)):
                 out.add(k)
         return out
@@ -1085,13 +1089,16 @@ class Show:
         return says
 
     def _owed(self, topic):
-        """이 이야기에서 꼭 말해야 하는 가격과 크기. 견줄 때는 두 상품의 가격이다. 이미 했거나 꼭 할 이야기가 아니면 없다."""
+        """이 이야기에서 꼭 말해야 하는 가격과 크기. 견줄 때는 두 상품의 가격이다. 이미 했거나 꼭 할 이야기가 아니면 없다.
+        크기는 그 상품의 소개가 말했거나 줄에 있는 다른 꼭 할 이야기가 말하면 빼고, 답이나 안내에서 말한 것은 세지 않는다."""
         if topic.get("part") == "both":
             return Counter(self.product(pid)["price"] for pid in topic["both"])
         if not self._unsaid_must(topic):
             return Counter()
         price, text = self.product(topic["product"])["price"], " ".join(topic["lines"])
-        return Counter([*[price] * (price in check.won(text)), *check.sizes(text)])
+        must = {t["id"] for t in self.script["topics"] if t["must"]} - {topic["id"]}
+        told = [*(r["text"] for r in self.timeline if r["kind"] == "script" and r["product"] == topic["product"]), *(s.text for s in self.queue if s.topic in must and s.product == topic["product"])]
+        return Counter([*[price] * (price in check.won(text)), *(check.sizes(text) - self._said_of("\n".join(told)).keys())])
 
     def _said_of(self, text):
         """글이 말한 가격과 크기. _owed와 견준다."""
