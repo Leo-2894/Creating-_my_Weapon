@@ -8,6 +8,7 @@ export const PLAN = Object.freeze({
   restMaxMs: 5000, // 상품을 쥔 손이 계속 움직여도 여기까지만 기다리고 다음 안내로 간다
   windowMs: 6000, // 안내가 나온 뒤 이 안에 알아보면 성공
   talkMs: 300000, // 평소처럼 설명하는 시간
+  grouped: false, // true면 번갈아 하지 않고 한 모션을 다 한 뒤 다음 모션으로 가고, 그 사이에 준비를 기다린다
 });
 
 const median = (values) => {
@@ -18,7 +19,9 @@ const median = (values) => {
 const sum = (list, key) => list.reduce((n, x) => n + (x[key] ?? 0), 0);
 
 export function createExam(plan = PLAN) {
-  const trials = Array.from({ length: plan.tries * ACTIONS.length }, (_, n) => ({ target: ACTIONS[n % ACTIONS.length].id }));
+  const trials = Array.from({ length: plan.tries * ACTIONS.length }, (_, n) => ({
+    target: ACTIONS[plan.grouped ? Math.floor(n / plan.tries) : n % ACTIONS.length].id,
+  }));
   const talk = { ms: 0, counts: Object.fromEntries(ACTIONS.map(({ id }) => [id, 0])) };
 
   let phase = 'ready'; // ready → (rest → go)×횟수 → ready → rest → talk → done
@@ -30,9 +33,9 @@ export function createExam(plan = PLAN) {
   const trial = () => trials[i];
 
   function finishTrial(result) {
-    Object.assign(trial(), { tried: true, ...result });
+    const { target } = Object.assign(trial(), { tried: true, ...result });
     i += 1;
-    go(trial() ? 'rest' : 'ready');
+    go(!trial() || (plan.grouped && trial().target !== target) ? 'ready' : 'rest');
   }
 
   return {

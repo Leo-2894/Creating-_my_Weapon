@@ -46,7 +46,7 @@
 <body>
 <main>
   <h1>모션 등록: 웹캠 시험</h1>
-  <p>카메라 앞에서 움직이는 모션을 직접 등록해 기능에 연결합니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다. 등록한 모션은 손 좌표 숫자로 이 브라우저에만 저장합니다.</p>
+  <p>카메라 앞에서 움직이는 모션을 직접 등록해 기능에 연결합니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다. 등록한 모션은 손 좌표 숫자로 이 브라우저에만 저장합니다. "손 기록"을 누른 동안에는 손 좌표 숫자를 이 PC의 파일로 저장합니다.</p>
 
   <section id="notice" role="alert" hidden></section>
   <section id="error" role="alert" hidden></section>
@@ -70,8 +70,10 @@
       <p id="seen">카메라가 꺼져 있습니다.</p>
       <div class="buttons">
         <button id="camera" class="main">카메라 켜기</button>
+        <button id="record" disabled>손 기록</button>
         <button id="exam" disabled>시험 시작</button>
       </div>
+      <p class="fake">"손 기록"은 카메라를 켜면 누를 수 있습니다. 안내대로 모두 하면 5분쯤 걸립니다.</p>
       <p class="fake">"시험 시작"은 카메라를 켜고 모션을 모두 등록하면 누를 수 있습니다.</p>
     </section>
 

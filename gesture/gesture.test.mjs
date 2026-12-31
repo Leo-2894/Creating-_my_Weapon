@@ -1,12 +1,17 @@
-// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길의 테스트. 실행: node --test gesture/gesture.test.mjs
+// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길, 손 기록의 테스트. 실행: node --test gesture/gesture.test.mjs
 // 손 좌표는 모두 지어낸 것이다. 통과해도 실제 손을 잘 알아본다는 증거는 아니다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ACTIONS, CONFIG, TAKES, createRecognizer, createWatcher, pack, sameMotion, unpack } from './motion.mjs';
 import { STEPS, createRegistration } from './register.mjs';
 import { PLAN, createExam, reportText } from './exam.mjs';
 import { TRAIL_MS, createTrails } from './overlay.mjs';
+import { RECORD_PLAN, createRecording } from './record.mjs';
+import { createPage } from './serve.mjs';
 
 // ---- 지어낸 손 ----
 
@@ -859,4 +864,131 @@ test('손 옆에 다른 손이 나타나면 원래 손의 길은 그대로이고
   for (let i = 0; i < 10; i += 1) step(i * FRAME, [spot(0.5)]);
   const trails = step(400, [spot(0.7), spot(0.5)]);
   assert.deepEqual(trails.map((trail) => [trail.length, trail.at(-1).at]), [[11, knuckle(spot(0.5))], [1, knuckle(spot(0.7))]]);
+});
+
+// ---- 손 기록 (R-1) ----
+
+const RAISED = [hand([0, 0]), hand([1, 0], { shape: FIST })];
+
+// 안내대로 끝까지(또는 until까지) 하는 사람을 흉내 낸다. 화면마다 본 안내를 모은다.
+async function recordAll(file, until = () => false) {
+  const recording = createRecording(file);
+  const seen = [];
+  for (let t = 1000; t < 1_000_000; t += FRAME) {
+    const v = recording.view();
+    if (v.phase === 'done' || v.error || until(v)) break;
+    if (v.phase === 'ready') recording.ready();
+    recording.step(t, t % 400 ? RAISED : [], 12.3456);
+    seen.push(recording.view());
+    if (t % 4000 === 0) await new Promise(setImmediate); // 저장이 그때그때 되게 한다
+  }
+  return { recording, seen, result: await recording.close() };
+}
+const memory = () => {
+  const file = { text: '', start: async () => '자리', append: async (text) => { file.text += text; } };
+  return file;
+};
+const rowsOf = (text) => text.trimEnd().split('\n').map((line) => JSON.parse(line));
+
+test('손 기록은 한 모션을 10번 다 한 뒤 다음 모션으로 가고, 끝으로 2분 설명한다. 모두 5분쯤이다', async () => {
+  const file = memory();
+  const { seen, result } = await recordAll(file);
+  const asked = seen.filter((v, i) => v.phase === 'go' && seen[i - 1].phase !== 'go').map((v) => [v.motion, v.try]);
+  assert.deepEqual(asked, ACTIONS.flatMap(({ id }) => Array.from({ length: 10 }, (_, n) => [id, n + 1])));
+  assert.equal(seen.filter((v, i) => v.phase === 'ready' && seen[i - 1]?.phase !== 'ready').length, 3); // 처음 준비는 첫 화면 전에 끝난다
+  const talk = seen.filter((v) => v.phase === 'talk').length * FRAME;
+  assert.ok(Math.abs(talk - 120000) <= FRAME, `설명 ${talk}`);
+  assert.deepEqual([result.path, result.finished, result.error], ['자리', true, null]);
+  assert.ok(result.savedMs > 270000 && result.savedMs < 310000, `모두 ${result.savedMs}`);
+});
+
+test('손 기록에는 시각, 손 좌표, 손을 찾은 시간, 안내한 것만 들어 있다', async () => {
+  const file = memory();
+  const { seen } = await recordAll(file);
+  const rows = rowsOf(file.text);
+  assert.equal(rows.length, seen.length); // 빠진 화면이 없다
+  const phases = new Set(['ready', 'rest', 'go', 'talk', 'done']);
+  rows.forEach((row, i) => {
+    assert.deepEqual(Object.keys(row), ['t', 'hands', 'findMs', 'guide']);
+    assert.equal(row.t, 1000 + i * FRAME);
+    assert.equal(row.findMs, 12.3);
+    assert.ok(row.hands.every((points) => points.length === 21 && points.every((p) => p.length === 2 && p.every(Number.isFinite))));
+    assert.deepEqual(Object.keys(row.guide), ['phase', 'motion', 'try']);
+    assert.ok(phases.has(row.guide.phase));
+    assert.ok(row.guide.motion === null ? row.guide.try === null : ACTIONS.some(({ id }) => id === row.guide.motion) && row.guide.try >= 1 && row.guide.try <= RECORD_PLAN.tries);
+  });
+  assert.equal(rows.at(-1).guide.phase, 'done');
+  // 규칙이 받은 좌표와 같아야 2단계에서 다시 넣어 볼 수 있다.
+  const seenHands = rows.find((row) => row.hands.length).hands;
+  seenHands.flat(2).forEach((x, i) => assert.ok(Math.abs(x - RAISED.flat(2)[i]) <= 0.00001));
+});
+
+test('도중에 그만두면 그때까지의 기록이 남고, 끝까지 한 것으로 치지 않는다', async () => {
+  const file = memory();
+  const { seen, result } = await recordAll(file, (v) => v.motion === 'chat' && v.try === 3);
+  assert.equal(result.finished, false);
+  assert.equal(result.error, null);
+  assert.equal(rowsOf(file.text).length, seen.length);
+  assert.notEqual(rowsOf(file.text).at(-1).guide.phase, 'done');
+});
+
+test('저장이 실패하면 바로 알 수 있고, 빈틈없는 앞부분만 남는다', async () => {
+  const file = memory();
+  const append = file.append;
+  let n = 0;
+  file.append = async (text) => { n += 1; if (n === 4) throw new Error('디스크가 찼다'); await append(text); };
+  const { seen, result } = await recordAll(file);
+  assert.equal(result.error.message, '디스크가 찼다');
+  assert.equal(result.finished, false);
+  assert.equal(n, 4); // 실패한 뒤에는 더 쓰지 않는다
+  const rows = rowsOf(file.text);
+  assert.deepEqual(rows.map((row) => row.t), rows.map((_, i) => 1000 + i * FRAME));
+  assert.equal(result.savedMs, rows.at(-1).t - 1000);
+  assert.ok(seen.length * FRAME < 12000, `${seen.length * FRAME}ms 뒤에 멈춤`);
+
+  const none = await recordAll({ start: async () => { throw new Error('못 만든다'); }, append: async () => assert.fail('파일이 없는데 썼다') });
+  assert.deepEqual([none.result.path, none.result.error.message, none.result.finished], [null, '못 만든다', false]);
+});
+
+test('서버는 정한 폴더의 새 파일에만 이어 쓰고, 다른 사이트의 요청과 다른 폴더는 거절한다', async (t) => {
+  const out = join(mkdtempSync(join(tmpdir(), 'gesture-')), 'private');
+  const server = createPage(out);
+  await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
+  t.after(() => { server.close(); rmSync(join(out, '..'), { recursive: true }); });
+  const home = `127.0.0.1:${server.address().port}`;
+  const ask = (method, path, body = '', headers = {}) => new Promise((done, fail) => {
+    const req = request({ host: '127.0.0.1', port: server.address().port, method, path, headers: { Host: home, Origin: `http://${home}`, ...headers } }, async (res) => {
+      let text = '';
+      for await (const part of res) text += part;
+      done({ status: res.statusCode, type: res.headers['content-type'], text });
+    });
+    req.on('error', fail);
+    req.end(body);
+  });
+
+  for (const headers of [{ Origin: 'http://example.com' }, { Origin: 'null' }, { Host: 'example.com', Origin: 'http://example.com' }]) {
+    assert.equal((await ask('POST', '/gesture/recording', '', headers)).status, 403);
+  }
+  assert.equal(existsSync(out), false);
+
+  const { name, path } = JSON.parse((await ask('POST', '/gesture/recording')).text);
+  assert.equal(path, join(out, name));
+  for (const line of ['1\n', '2\n']) assert.equal((await ask('POST', `/gesture/recording/${name}`, line)).status, 200);
+  assert.equal(readFileSync(path, 'utf8'), '1\n2\n');
+  assert.deepEqual(readdirSync(out), [name]);
+
+  for (const bad of ['..%2F..%2Fx.jsonl', '..%5Cx.jsonl', 'x.jsonl', 'hand-1.txt']) assert.equal((await ask('POST', `/gesture/recording/${bad}`, 'x')).status, 404, bad);
+  assert.equal((await ask('POST', `/gesture/recording/${name}`, 'x'.repeat(1_000_001))).status, 413);
+  rmSync(path);
+  assert.equal((await ask('POST', `/gesture/recording/${name}`, '3\n')).status, 500);
+  assert.deepEqual(readdirSync(out), []); // 도중에 지운 파일을 뒷부분만으로 다시 만들지 않는다
+
+  const page = await ask('GET', '/gesture/');
+  assert.deepEqual([page.status, page.type], [200, 'text/html; charset=utf-8']);
+  assert.equal((await ask('GET', '/gesture/page.mjs')).type, 'text/javascript');
+  assert.equal((await ask('HEAD', '/models/gesture/none.task')).status, 404);
+  for (const hidden of ['/README.md', '/', '/private/gesture/', '/gesture/..%2FREADME.md', '/gesture/..%5CREADME.md', '/gesture/%']) {
+    assert.ok([400, 404].includes((await ask('GET', hidden)).status), hidden);
+  }
+  assert.equal((await ask('GET', '/gesture/', '', { Host: 'example.com' })).status, 403);
 });

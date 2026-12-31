@@ -1,7 +1,8 @@
-// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs, 영상 위의 손 표시는 overlay.mjs가 정한다.
+// 카메라, 모델, 화면을 잇는다. 모션을 알아보는 규칙은 motion.mjs, 등록 순서는 register.mjs, 시험을 세는 법은 exam.mjs, 손 기록은 record.mjs, 영상 위의 손 표시는 overlay.mjs가 정한다.
 import { ACTIONS, CONFIG, TAKES, createRecognizer, labelOf, pack, unpack } from './motion.mjs';
 import { createRegistration } from './register.mjs';
 import { createExam, reportTables, reportText } from './exam.mjs';
+import { RECORD_PLAN, createRecording } from './record.mjs';
 import { createOverlay } from './overlay.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -112,19 +113,22 @@ function buildRows() {
   }
 }
 
-// 카메라, 등록, 시험의 상태에 맞춰 버튼을 켜고 끈다.
+// 카메라, 등록, 시험, 손 기록의 상태에 맞춰 버튼을 켜고 끈다.
 function refresh() {
-  const busy = Boolean(registration || exam);
+  const busy = Boolean(registration || exam || recording);
   for (const [id, { label, status, execute, record, remove }] of Object.entries(rows)) {
     status.textContent = motions[id] ? '등록됨' : '등록 안 함';
     record.textContent = motions[id] ? '다시 등록' : '모션 등록';
     record.setAttribute('aria-label', `${label} ${record.textContent}`);
-    execute.disabled = Boolean(exam); // 시험 중에는 알아본 수만 세고 상품, 채팅, 확인 창을 바꾸지 않는다
+    execute.disabled = Boolean(exam || recording); // 시험과 손 기록 중에는 상품, 채팅, 확인 창을 바꾸지 않는다
     record.disabled = !stream || busy;
     remove.disabled = !motions[id] || busy;
   }
   $('camera').textContent = stream ? '카메라 끄기' : '카메라 켜기';
   $('camera').disabled = busy;
+  $('config').hidden = Boolean(recording); // 앞뒤로 멈추라는 글이라 손 기록 중에는 감춘다
+  $('record').textContent = recording ? '기록 그만두기' : '손 기록';
+  $('record').disabled = closing || (!recording && (!stream || busy));
   $('exam').textContent = exam ? '시험 그만두기' : '시험 시작';
   $('exam').disabled = !exam && (!stream || busy || ACTIONS.some(({ id }) => !motions[id]));
 }
@@ -209,6 +213,7 @@ function stopCamera() {
   $('video').srcObject = null;
   overlay.clear();
   if (exam) finishExam();
+  if (recording) finishRecording();
   closeRegistration();
   refresh();
   $('seen').textContent = '카메라가 꺼져 있습니다.';
@@ -220,10 +225,11 @@ const STATES = { none: '손이 보이지 않습니다.', moving: '손이 움직�
 function look() {
   const video = $('video');
   frame = video.requestVideoFrameCallback(look);
+  const started = performance.now();
   let hands;
   try {
     const wide = video.videoWidth / video.videoHeight; // 모델의 좌표는 가로와 세로가 각각 0~1이라 비율을 되돌린다
-    hands = recognizer.recognizeForVideo(video, performance.now()).landmarks.map((points) => points.map((p) => [p.x * wide, p.y]));
+    hands = recognizer.recognizeForVideo(video, started).landmarks.map((points) => points.map((p) => [p.x * wide, p.y]));
   } catch (e) {
     stopCamera();
     showError(e);
@@ -231,6 +237,13 @@ function look() {
   }
   const now = performance.now();
   overlay.draw(now, hands, video.videoWidth, video.videoHeight);
+  if (recording) {
+    if (closing) return;
+    recording.step(now, hands, now - started);
+    setText($('seen'), hands.length ? `손이 ${hands.length}개 보입니다.` : STATES.none);
+    showRecording();
+    return;
+  }
   if (registration) {
     registration.step(now, hands);
     setText($('seen'), hands.length ? `손이 ${hands.length}개 보입니다.` : STATES.none);
@@ -331,7 +344,12 @@ function showGuide() {
   setText($('guideSmall'), small);
 }
 
-async function startExam() {
+// 설명은 몇 분 동안 마우스를 만지지 않으므로 화면이 꺼지지 않게 한다. 안 되는 브라우저면 그냥 진행한다.
+async function keepAwake() {
+  wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+}
+
+function startExam() {
   exam = createExam();
   recognize = null;
   $('did').textContent = '';
@@ -339,8 +357,7 @@ async function startExam() {
   $('result').hidden = true;
   showGuide();
   refresh();
-  // 5분 동안 마우스를 만지지 않으므로 화면이 꺼지지 않게 한다. 안 되는 브라우저면 그냥 진행한다.
-  wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+  keepAwake();
 }
 
 function finishExam() {
@@ -374,6 +391,84 @@ function finishExam() {
   $('result').hidden = false;
 }
 
+// ---- 손 기록 ----
+
+let recording = null;
+let closing = false; // 남은 것을 저장하는 중인가
+
+// 페이지를 켠 serve.mjs가 private/gesture/의 파일에 쓴다. 다른 곳을 거치지 않는다.
+async function send(path, text) {
+  const response = await fetch(new URL(path, import.meta.url), { method: 'POST', body: text, signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+function openFile() {
+  let name;
+  return {
+    async start() {
+      const made = await send('recording', '');
+      name = made.name;
+      return made.path;
+    },
+    append: (text) => send(`recording/${name}`, text),
+  };
+}
+
+function startRecording() {
+  $('error').hidden = true;
+  recording = createRecording(openFile());
+  $('did').textContent = '';
+  $('guide').hidden = false;
+  showRecording();
+  refresh();
+  keepAwake();
+}
+
+function showRecording() {
+  const v = recording.view();
+  if (v.phase === 'done' || v.error) return finishRecording();
+  const isTalk = v.target === null;
+  const name = isTalk ? '' : `"${labelOf(v.target)}" 모션`;
+  const count = isTalk ? '' : `${name} ${v.try}/${RECORD_PLAN.tries}번째`;
+  const left = Math.ceil(v.leftMs / 1000);
+  setText($('proceed'), '준비됐어요');
+  $('proceed').hidden = v.phase !== 'ready';
+  const [big, small] = {
+    ready: isTalk
+      ? ['상품을 들고 평소처럼 설명할 준비를 하세요', '2분 동안 설명합니다. 앞에서 한 세 모션은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.']
+      : [`${name}으로 쓸 움직임을 하나 정하세요`, `"지금!"이 나올 때마다 그 움직임을 한 번씩, 모두 ${RECORD_PLAN.tries}번 합니다. 앞뒤로 멈추지 않아도 되니 방송에서 쓰듯 편하게 하세요. 준비되면 "준비됐어요"를 누르세요.`],
+    rest: isTalk ? ['곧 시작합니다', '상품을 들고 평소처럼 설명하세요.'] : ['다음 신호를 기다리세요', count],
+    go: ['지금!', count],
+    talk: ['상품을 들고 평소처럼 설명하세요', `남은 시간 ${Math.floor(left / 60)}분 ${left % 60}초`],
+  }[v.phase];
+  setText($('guideBig'), big);
+  setText($('guideSmall'), small);
+}
+
+async function finishRecording() {
+  if (closing) return;
+  closing = true;
+  wakeLock?.release();
+  $('proceed').hidden = true;
+  setText($('guideBig'), '저장하는 중입니다…');
+  setText($('guideSmall'), '');
+  refresh();
+  const { path, savedMs, finished, error } = await recording.close();
+  recording = null;
+  recognize = null;
+  closing = false;
+  refresh();
+  const length = `${Math.floor(savedMs / 60000)}분 ${Math.floor(savedMs / 1000) % 60}초`;
+  setText($('guideBig'), finished ? '손 기록을 저장했습니다' : '손 기록을 끝까지 하지 못했습니다');
+  setText($('guideSmall'), path ? `${finished ? '' : '여기까지는 남아 있습니다. '}${length} 분량: ${path}` : '저장한 것이 없습니다.');
+  if (!error) return;
+  showError(new Problem(`${path ? '손 기록을 이어서 저장하지 못해 멈췄습니다' : '손 기록 파일을 만들지 못했습니다'}(${error.message}).\n할 일: 페이지를 켠 PowerShell 창에 "node gesture/serve.mjs"가 켜져 있는지와 디스크에 빈 곳이 있는지 확인하고, 이 페이지를 새로 고침한 뒤 "손 기록"을 처음부터 다시 하세요.`));
+}
+
+// 기록하는 동안 창을 닫거나 새로 고침하면 브라우저가 한 번 묻는다.
+window.addEventListener('beforeunload', (e) => { if (recording) e.preventDefault(); });
+
 // ---- 시작 ----
 
 $('config').textContent = `모션은 ${CONFIG.minMs / 1000}~${CONFIG.maxMs / 1000}초로 하고, 하기 전과 한 뒤에 손을 ${CONFIG.stillMs / 1000}초 넘게 멈춰야 알아봅니다.`;
@@ -383,7 +478,8 @@ buildRows();
 refresh();
 $('camera').onclick = () => (stream ? stopCamera() : startCamera());
 $('exam').onclick = () => (exam ? finishExam() : startExam());
-$('proceed').onclick = () => (registration ? registration.next() : exam.ready());
+$('record').onclick = () => (recording ? finishRecording() : startRecording());
+$('proceed').onclick = () => (registration ? registration.next() : (recording ?? exam).ready());
 $('save').onclick = saveRegistration;
 $('again').onclick = () => startRegistration(registering);
 $('quit').onclick = closeRegistration;
