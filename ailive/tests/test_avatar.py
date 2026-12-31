@@ -5,7 +5,7 @@ import json
 import tempfile
 import time
 import unittest
-from collections import Counter
+from itertools import groupby
 from pathlib import Path
 from unittest import mock
 
@@ -13,10 +13,12 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from ailive import avatar, files, motion
+from ailive import avatar, files, motion, persona
 from ailive.app import CONFIG, create
 from ailive.astra import Astra, AstraDown
 from ailive.fake import FakeVoice, fake_brain
+from ailive.show import FIT
+from ailive.speech import Say
 
 from .fast import make, run
 from .test_app import KEY, THREE, glb
@@ -52,7 +54,7 @@ class FakeCodex:
     def __init__(self, logged_in=True):
         self.logged_in, self.now, self.most, self.asked = logged_in, 0, 0, []
         self.motion = MOTION
-        self.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.WHEN]
+        self.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.OWN]
         self.voice = {"voice": "M5", "why": "차분한 인상이다."}
         self.blind = False  # 입의 자리를 찾지 못한다
         self.models = set()  # (샌드박스, 부른 모델)
@@ -107,11 +109,42 @@ class Pictures(unittest.TestCase):
 
 
 class Motions(unittest.TestCase):
-    def test_ten_situations_have_two_or_more(self):
-        count = Counter(m["when"] for m in motion.builtin())
-        self.assertEqual(set(motion.WHEN), set(count))
-        self.assertGreaterEqual(min(count.values()), 2)
-        self.assertEqual(10, len(motion.WHEN))
+    def test_every_situation_has_three_that_look_different(self):
+        flows = {}
+        for m in motion.builtin():
+            flows.setdefault(m["when"], []).append(tuple(k for k, _ in groupby(s["pose"] for s in m["flat"])))
+        self.assertEqual(set(motion.WHEN), set(flows))
+        for when, all_ in flows.items():
+            self.assertGreaterEqual(len(set(all_)), 3, when)  # 자세의 순서가 다르다. 자리와 기울기만 다른 것은 세지 않는다
+            self.assertEqual(len(set(all_)), len(all_), when)
+        self.assertEqual(10, len(motion.OWN))
+
+    def test_situation_comes_from_the_words_when_model_does_not_choose(self):
+        show, _ = run(make())
+        when = lambda kind, text, heard="", wish=None, **more: show.moves.pick(wish, *show._when(Say(kind, text, motion=wish, heard=heard, **more)))["when"]  # noqa: E731
+        show.moves = motion.Picker(motion.builtin(), 1)
+        for want, got in (("pricey", when("chat", "그 마음 알아요.", "너무 비싸요")), ("praise", when("chat", "고마워요.", "진행 너무 잘하시네요")), ("laugh", when("chat", "그러게요.", "ㅋㅋㅋㅋ")),
+                          ("comfort", when("chat", "고생하셨어요.", "오늘 회사에서 힘들었어요")),
+                          ("chat", when("chat", "그렇군요.", "점심 먹었어요")), ("answer", when("answer", "네, 그렇게 쓰시면 돼요.")), ("detail", when("answer", "높이는 24cm예요.")), ("price", when("script", "가격은 32,000원이에요.")),
+                          ("ask", when("script", "여러분은 어떤 색이 좋으세요?")), ("choose", when("script", "천천히 골라 보세요.")),
+                          ("next", when("script", "다음 상품이에요.", hop="p2")), ("intro", when("script", "오늘의 주인공이에요.")),
+                          ("back", when("return", "하던 이야기 이어 갈게요.")), ("notice", when("tap", "세 분이 눌러 보셨어요.")), ("welcome", when("welcome", "어서 오세요.")),
+                          ("detail", when("script", "무게는 300g이에요.", wish="thanks")),  # 소개하면서 감사 인사를 하지 않는다
+                          ("scene", when("script", "무게는 300g이에요.", wish="scene")), ("intro", when("script", "좋네요.", wish="없는 것"))):
+            self.assertEqual(want, got)
+
+    def test_saved_motions_do_not_hide_the_new_ones(self):
+        mine = [motion.read({**MOTION, "id": f"own-{w}", "when": w}) for w in motion.OWN]
+        pick = motion.Picker([*motion.builtin(), *mine], 1, often=("intro-reveal", "own-intro", "price-point"))
+        for when in motion.WHEN:
+            self.assertLessEqual({m["id"] for m in motion.builtin() if m["when"] == when}, {pick.pick(None, when)["id"] for _ in range(12)})
+
+    def test_prompt_stays_short(self):
+        card, own = next(iter(persona.cards().values())), motion.read(MOTION)
+        text = persona.system(card, {}, [own])
+        self.assertTrue(all(f"{w}(" in text for w in [*motion.WHEN, "two-hands"]))
+        self.assertLess(len(text) - len(persona.system({**card}, {}, [])), 40)
+        self.assertNotIn("greet-bounce", text)  # 기본 모션이 늘어도 길어지지 않는다
 
     def test_only_known_fields_and_ranges(self):
         self.assertEqual("two-hands", motion.read(MOTION)["id"])
@@ -136,10 +169,11 @@ class Motions(unittest.TestCase):
         rows = show.timeline
         self.assertGreater(len(rows), 60)
         self.assertFalse([a["motion"] for a, b in zip(rows, rows[1:], strict=False) if a["motion"] == b["motion"]])
-        want = {"open": {"greet"}, "thanks": {"thanks"}, "stock": {"low", "thanks"}, "nudge": {"quiet"}, "close": {"close"}, "answer": {"unknown", "low", "intro", "price"}, "script": {"intro", "price"}}
+        want = {"open": {"greet"}, "thanks": {"thanks"}, "stock": {"low", "soldout"}, "nudge": {"quiet", "ask"}, "close": {"close"}, "answer": {"unknown", "low", "soldout"}, "script": {*FIT["script"], "next"}}
         for r in rows:
             self.assertIn(r["when"], want.get(r["kind"], set(motion.WHEN)), r["kind"])
         self.assertGreaterEqual(len({r["motion"] for r in rows if r["kind"] == "thanks"}), 2)
+        self.assertGreaterEqual(len({r["when"] for r in rows if r["kind"] == "script"}), 3)
 
     def test_model_picks_from_the_list(self):
         pick = motion.Picker([*motion.builtin(), motion.read(MOTION)], 1)
@@ -293,14 +327,14 @@ class Studio(unittest.TestCase):
         for p in one["poses"].values():
             self.assertAlmostEqual(0.9844, p["foot"][1], delta=0.02)
             self.assertGreater(p["same"], 0.9)
-        self.codex.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.WHEN]
-        self.assertEqual(set(motion.WHEN), {m["when"] for m in self.poses(key, ["motions"])["motions"]})
+        self.codex.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.OWN]
+        self.assertEqual(set(motion.OWN), {m["when"] for m in self.poses(key, ["motions"])["motions"]})
         self.assertEqual(9, self.astra.used)  # 모션은 그림의 수에 세지 않는다
         show = self.web.app.state.show
         self.ask("PUT", "setup", json={**THREE, "character": {"image": image, "mouth": None}})
         self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
         self.ask("POST", "start")
-        self.assertIn("own-greet", show.system)
+        self.assertNotIn("own-greet", show.system)  # AI는 상황만 고르고, 기본 모션과 섞어 고르는 것은 코드다
         self.assertIn("own-greet", show.moves.all)
 
     def test_another_3d_is_not_the_file_brought_before(self):

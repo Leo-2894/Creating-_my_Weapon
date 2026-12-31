@@ -21,6 +21,7 @@ class Say:
     first: bool = False  # 이야기의 첫 마디인가
     last: bool = False  # 이야기의 마지막 마디인가
     reply: list = field(default_factory=list)  # 답한 채팅의 번호
+    heard: str = ""  # 이 말이 답하는 손님의 말. 모션을 고를 때만 본다
     facts: list = field(default_factory=list)  # 말한 상품 정보의 번호
     hop: str | None = None  # 이 말이 끝나면 넘어갈 상품
     ask: dict | None = None  # 질문에 답할 때 화면에 띄울 것 {who, text}(LC-101)

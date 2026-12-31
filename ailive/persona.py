@@ -79,8 +79,7 @@ class Lines:
 
 
 def system(card, facts, motions):
-    """방송 내내 바뀌지 않는 앞부분. 같은 글이라 캐시 요금을 받는다. facts: {번호: 글}."""
-    moves = {w: ", ".join(f"{m['id']}({m['name']})" for m in motions if m["when"] == w) for w in WHEN}
+    """방송 내내 바뀌지 않는 앞부분. 같은 글이라 캐시 요금을 받는다. facts: {번호: 글}. motions: 진행자가 글로 만든 모션. 기본 모션은 상황만 고르게 해 글이 길어지지 않는다."""
     return f"""너는 라이브 방송에서 물건을 파는 AI 진행자 "{card['name']}"이다. 지금 소리 내어 할 말만 만든다.
 
 성격: {card['personality']}
@@ -102,8 +101,8 @@ def system(card, facts, motions):
 - '방송 상황'은 코드가 센 것이다. 이야기를 고르고 잇는 데만 쓰고, 그 안의 수를 말하지 않는다. 몇 명이 봤다, 샀다, 인기가 많다, 곧 마감이다, 서두르라고 하지 않는다. 아무도 묻지 않은 것을 다들 궁금해한다고 하지 않는다.
 - 묻지 않았는데 "정보에 없다"고 먼저 말하지 않는다. 짧은 문장과 긴 문장을 섞고, 바로 앞 말과 첫마디나 끝말을 다르게 한다.
 - 말투 예문은 분위기만 참고하고 그대로 쓰지 않는다. 이미 한 말과 같은 농담을 되풀이하지 않는다.
-- face는 {'/'.join(FACES)} 가운데 하나다. motion은 아래에서 말의 내용에 가장 맞는 것의 영어 번호다. 방금 쓴 것은 피한다.
-{chr(10).join(f'  {WHEN[w]}: {v}' for w, v in moves.items() if v)}
+- face는 {'/'.join(FACES)} 가운데 하나다. motion은 아래에서 말의 내용에 가장 맞는 것의 영어 이름이다.
+  {", ".join([*(f"{w}({name})" for w, name in WHEN.items()), *(f"{m['id']}({m['name']})" for m in motions)])}
 JSON만 낸다."""
 
 
