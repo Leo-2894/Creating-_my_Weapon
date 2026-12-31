@@ -15,7 +15,7 @@ let form = null; // 고치고 있는 준비 내용
 let lines = null; // 고치고 있는 대본
 let link = null;
 const preview = (window.__performer = createPerformer($('preview'), { onKind: (kind, why) => { $('bodyInfo').textContent = why; } }));
-let studio = { saved: [], names: {}, login: true, used: 0, most: 0, motions: [], whens: {} }; // 저장한 캐릭터, 자세, 모션, 로그인 상태
+let studio = { saved: [], names: {}, login: true, used: 0, most: 0, motions: [], whens: {}, style: {} }; // 저장한 캐릭터, 자세, 모션, 로그인 상태
 let trying = null;
 let catalog = []; // 상품 목록
 
@@ -133,7 +133,7 @@ function drawCharacter() {
   const a = mine();
   const poses = Object.fromEntries(Object.entries(a?.poses ?? {}).filter(([, p]) => p.on).map(([n, p]) => [n, { url: p.url, mouth: p.mouth }]));
   if (a && Object.keys(poses).length) poses.base = a.stand;
-  preview.set({ ...form.character, poses, body: a?.body && { url: `/avatar/${a.key}/${a.body.file}`, face: a.body.face } });
+  preview.set({ ...form.character, style: a?.style, poses, body: a?.body && { url: `/avatar/${a.key}/${a.body.file}`, face: a.body.face } });
   drawVoice(a);
   drawStudio(a);
 }
@@ -209,13 +209,29 @@ function drawStudio(a) {
   const old = $('motions').value;
   $('motions').replaceChildren(...Object.entries(whens).map(([w, label]) => el('optgroup', { label }, ...every().filter((m) => m.when === w).map((m) => el('option', { value: m.id, textContent: `${m.name}${m.own ? ' (직접 만듦)' : a?.motions.includes(m) ? ' (이 캐릭터)' : ''}` })))));
   if (every().some((m) => m.id === old)) $('motions').value = old;
+  drawStyle(a);
   drawMotion();
   if (busy && !watching) watching = setTimeout(async () => { watching = null; try { studio = await api('GET', 'avatars'); drawCharacter(); } catch (e) { alertUser(e.message); } }, 2500);
 }
 let watching = null;
 const every = () => [...(mine()?.motions ?? []), ...studio.motions]; // 이 캐릭터의 모션이 먼저다
 const chosen = () => every().find((m) => m.id === $('motions').value);
-function drawMotion() { $('dropMotion').hidden = !chosen()?.own; }
+function drawMotion() { $('dropMotion').hidden = !chosen()?.own; $('often').checked = styleNow().often.includes(chosen()?.id); }
+// 움직임의 성격: 직접 고른 것이 캐릭터를 보고 고른 것보다 먼저다
+const styleNow = () => mine()?.style ?? { speed: 1, size: 1, rest: 1, often: [] };
+function drawStyle(a) {
+  $('styleBox').hidden = !a;
+  for (const [k, [min, max]] of Object.entries(studio.style)) Object.assign($(k), { min, max, value: styleNow()[k] });
+  $('styleWhy').textContent = `${a?.style?.by === 'astra' ? '캐릭터를 보고 골랐습니다.' : a?.style ? '직접 고른 성격입니다.' : '보통입니다.'} 자주 쓰는 모션: ${every().filter((m) => styleNow().often.includes(m.id)).map((m) => m.name).join(', ') || '없음'}`;
+}
+for (const k of ['speed', 'size', 'rest', 'often']) $(k).onchange = act(async () => {
+  const old = styleNow();
+  const often = old.often.filter((i) => every().some((m) => m.id === i) && (k !== 'often' || i !== chosen().id)); // 지운 모션은 뺀다
+  if (k === 'often' && $('often').checked) often.push(chosen().id);
+  try {
+    studio = await api('PUT', `avatars/${mine().key}/style`, { speed: Number($('speed').value), size: Number($('size').value), rest: Number($('rest').value), often });
+  } finally { drawCharacter(); } // 저장하지 못했으면 되돌려 보인다
+});
 async function make(id, what) { studio = await api('POST', `avatars/${id}/poses`, { names: what }); drawCharacter(); }
 // 이 캐릭터에 아직 없는 것
 function lacking(a) { return [...(form.character.kind === '3d' ? [] : Object.keys(studio.names).filter((n) => !a?.poses[n])), ...(a?.motions.length ? [] : ['motions']), ...(a?.voice ? [] : ['voice'])]; }

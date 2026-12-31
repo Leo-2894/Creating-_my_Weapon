@@ -223,7 +223,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         app.state.making, app.state.cutting = False, 0
         app.state.goods = Goods()
         show.watching = lambda: [who for _, role, who in hub.lines.values() if role == "guest"]
-        show.look, show.voice_of, show.motions_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of
+        show.look, show.voice_of, show.motions_of, show.style_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of, app.state.avatars.style_of
         show.motions = motion.builtin() + motion.own(files.DATA)
         app.state.busy = False
         if keep and saved.exists():  # 준비하던 방송을 이어서 연다
@@ -362,7 +362,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     async def avatars_now(show):
         a = app.state.avatars
         return {"login": await a.astra.ready(), "used": a.astra.used, "most": a.astra.most, "names": {k: v[0] for k, v in POSES.items()}, "saved": a.all(), "making": app.state.making,
-                "motions": [{**m, "own": i >= len(motion.builtin())} for i, m in enumerate(show.motions)], "whens": motion.WHEN}
+                "motions": [{**m, "own": i >= len(motion.builtin())} for i, m in enumerate(show.motions)], "whens": motion.WHEN, "style": motion.STYLE}
 
     @app.get("/api/host/avatars")
     async def get_avatars(show=Depends(host)):
@@ -430,6 +430,18 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         if name not in list(VOICES):
             raise HTTPException(422, "모르는 목소리입니다.")
         a.set_voice(key, name)
+        return await avatars_now(show)
+
+    @app.put("/api/host/avatars/{key}/style")
+    async def set_style(key: str, request: Request, show=Depends(host)):
+        """움직임의 성격: 빠르기, 크기, 쉬는 길이, 자주 쓰는 모션."""
+        draft_only(show)
+        a, d = saved_avatar(key), await request.json()
+        try:
+            a.set_style(key, motion.style(d, {m["id"] for m in [*show.motions, *a.info(key).get("motions", [])]}))
+        except motion.Wrong as e:
+            raise HTTPException(422, str(e)) from e
+        show.tell_state()
         return await avatars_now(show)
 
     @app.get("/api/host/voices/{name}")

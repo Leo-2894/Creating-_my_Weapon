@@ -89,6 +89,7 @@ class Show:
         self.motions = motion.builtin()
         self.look = lambda c: c  # 화면에 넘길 진행자의 모습. 서버가 저장한 자세와 3D를 붙인다
         self.motions_of = lambda c: []  # 이 캐릭터에 맞게 만든 모션. 서버가 붙인다
+        self.style_of = lambda c: None  # 저장한 캐릭터의 움직임의 성격. 서버가 붙인다
         self.voice_of = lambda c: None  # 저장한 캐릭터의 목소리. 서버가 붙인다
         self.watching = lambda: []  # 지금 보고 있는 화면마다 그 사람의 번호. 서버가 붙인다
         self.voices = {}  # 한마디 번호 → 소리
@@ -188,7 +189,7 @@ class Show:
         self.covers = {t["id"]: self._facts_in(" ".join([t["title"], *t["lines"]]), t["product"]) for t in self.script["topics"]}
         self.seen = set(self.watching())
         self.system = persona.system(self.card, self.facts, motions)
-        self.moves = motion.Picker(motions, self.seed)
+        self.moves = motion.Picker(motions, self.seed, (self.style_of(self.setup["character"]) or {}).get("often", ()))
         self.state, self.started = "live", self.now()
         self.began = self.last_chat = self.started
         self.here, self.low = self.products[0]["id"], min(self.cfg["segment"]["low_s"], self.setup["minutes"] * 60 / len(self.products))

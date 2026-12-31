@@ -11,6 +11,7 @@ export function createPerformer(box, { onKind = () => {} } = {}) {
   const flat = createCharacter(flatBox);
   const broken = new Set(); // 이 화면에서 안 되는 3D의 주소
   let loading = Promise.resolve();
+  let style; // 움직임의 성격. 없으면 보통이다
   let solid = null; // { url, face, view }
 
   function use3d(on, why = '') {
@@ -28,10 +29,10 @@ export function createPerformer(box, { onKind = () => {} } = {}) {
     get body() { return solid?.view ?? null; },
     get flat() { return flat; },
     ready: () => loading, // 3D를 다 읽거나 포기할 때까지
-    set(c) { loading = change(c); return loading; },
+    set(c) { style = c?.style ?? undefined; loading = change(c); return loading; },
     draw(say, now) {
-      if (solid?.view && !solidBox.hidden) solid.view.draw(pose(say, now), now);
-      else flat.draw(pose(say, now, flat.has), now);
+      if (solid?.view && !solidBox.hidden) solid.view.draw(pose(say, now, undefined, style), now);
+      else flat.draw(pose(say, now, flat.has, style), now);
     },
   };
   async function change(c) {

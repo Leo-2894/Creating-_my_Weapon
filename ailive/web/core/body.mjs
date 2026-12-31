@@ -3,8 +3,9 @@ import * as THREE from 'three';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
+import { createSteps, FOLLOW, plant, share } from './gait.mjs';
 import { around, clear, hands, outline, reach, readFaces, readRig } from './rig.mjs';
-import { breath, glide, pose } from './stage.mjs';
+import { breath, glide, pose, STILL } from './stage.mjs';
 
 const RAD = Math.PI / 180;
 const HEAD = 0.1856; // 처음 만든 캐릭터의 머리뼈부터 정수리까지의 길이(키의 비율). 얼굴 크기의 기준이다
@@ -69,8 +70,8 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
     scene.add(sun);
     scene.updateMatrixWorld(true);
 
-    // 팔과 같은 관절에서 나란히 나온 보조 뼈(소매 등)는 팔을 따라가게 한다
-    for (const arm of [bones.armL, bones.armR]) for (const o of arm?.parent.children.filter((x) => x.isBone && x !== arm && at(x).distanceTo(at(arm)) < 0.01) ?? []) arm.attach(o);
+    // 팔다리와 같은 관절에서 나란히 나온 보조 뼈(소매, 바지 등)는 팔다리를 따라가게 한다
+    for (const arm of ['armL', 'armR', 'thighL', 'thighR', 'calfL', 'calfR'].map((k) => bones[k])) for (const o of arm?.parent.children.filter((x) => x.isBone && x !== arm && at(x).distanceTo(at(arm)) < 0.01) ?? []) arm.attach(o);
     // 뼈마다 처음 각도와, 화면 기준으로 돌리기 위한 부모의 각도를 적어 둔다
     const rest = new Map(Object.values(bones).map((b) => { const p = b.parent.getWorldQuaternion(new THREE.Quaternion()); return [b, { q: b.quaternion.clone(), p, back: p.clone().invert() }]; }));
     const e = new THREE.Euler();
@@ -88,6 +89,40 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
         b.quaternion.copy(r.back).multiply(q).multiply(r.p).multiply(r.q);
       }
       turns = new Map();
+    }
+
+    // ---- 다리 ---- 발은 디딘 자리에 두고 골반을 따라 허벅지와 종아리를 돌린다
+    let legs = null;
+    if (bones.footL && bones.footR) {
+      legs = Object.fromEntries(['L', 'R'].map((s) => {
+        const [a, b, c] = [bones[`thigh${s}`], bones[`calf${s}`], bones[`foot${s}`]].map(at);
+        const [line, off] = [c.clone().sub(a), b.clone().sub(a)];
+        return [s, { hip: a, foot: c.toArray(), up: a.distanceTo(b), low: b.distanceTo(c), d: line.length(), a: off.clone().normalize(), b: c.clone().sub(b).normalize(), off: off.projectOnPlane(line.normalize()).toArray() }];
+      }));
+      // 앉거나 다리를 벌린 모양이면 디딜 수 없다
+      if (['L', 'R'].some((s) => legs[s].d < 0.9 * (legs[s].up + legs[s].low) || legs[s].hip.y - legs[s].foot[1] < 0.9 * legs[s].d)) legs = null;
+    }
+    const steps = createSteps();
+    const UP = new THREE.Vector3(0, 1, 0);
+    const [turnTo, aim, own] = [new THREE.Quaternion(), new THREE.Quaternion(), new THREE.Quaternion()];
+    const [was, go] = [new THREE.Vector3(), new THREE.Vector3()];
+    // 뼈를 처음 모양에서 세로축으로 yaw만큼 돌리고, from 쪽이던 것을 way 쪽으로 향하게 한다(화면 기준)
+    function point(b, yaw, from, way) {
+      const r = rest.get(b);
+      turnTo.setFromAxisAngle(UP, yaw * RAD);
+      if (from) turnTo.premultiply(aim.setFromUnitVectors(was.copy(from).applyQuaternion(turnTo), go.fromArray(way)));
+      b.quaternion.copy(b.parent.getWorldQuaternion(own).invert()).multiply(turnTo).multiply(r.p).multiply(r.q);
+    }
+    function moveLegs(feet, hop) {
+      for (const s of ['L', 'R']) feet[s].up = Math.max(0, hop);
+      const joints = Object.fromEntries(['L', 'R'].map((s) => [s, at(bones[`thigh${s}`]).toArray()]));
+      const to = plant(legs, joints, feet);
+      whole.position.y += to.drop;
+      for (const s of ['L', 'R']) {
+        point(bones[`thigh${s}`], (feet[s].yaw + whole.rotation.y / RAD) / 2, legs[s].a, to[s].upper);
+        point(bones[`calf${s}`], feet[s].yaw, legs[s].b, to[s].fore);
+        point(bones[`foot${s}`], feet[s].yaw);
+      }
     }
 
     // ---- 팔 ---- 펴 있는 팔만 손의 자리를 정해 움직인다. 팔짱을 낀 모양은 팔을 펴면 몸이 찢어진다
@@ -145,7 +180,7 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
     function moveArms(v) {
       for (const x of arms) {
         const { s, arm, fore, up, low, out, from, a, b } = x;
-        const go = reach(aside(v, v.bend, x).map((n, i) => n - from.toArray()[i]), up, low, [v[`${s}e0`] * out, v[`${s}e1`], v[`${s}e2`]]);
+        const go = reach(aside(v, v.lean, x).map((n, i) => n - from.toArray()[i]), up, low, [v[`${s}e0`] * out, v[`${s}e1`], v[`${s}e2`]]);
         first.setFromUnitVectors(a, to.fromArray(go.upper));
         const [ra, rf] = [rest.get(arm), rest.get(fore)];
         arm.quaternion.copy(ra.back).multiply(first).multiply(ra.p).multiply(ra.q);
@@ -194,7 +229,7 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
     function portrait(px) {
       for (const [b, r] of rest) b.quaternion.copy(r.q);
       whole.rotation.set(0, 0, 0);
-      whole.position.y = 0;
+      whole.position.set(0, 0, 0);
       wear({});
       for (const x of stickers) x.m.visible = false;
       drawn = {};
@@ -315,26 +350,32 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
     watchSize.observe(box);
     renderer.domElement.addEventListener('webglcontextlost', () => { if (live) onSlow(0); });
     resize();
-    const smooth = glide(95);
-    const wobble = (now, ms) => Math.sin((2 * Math.PI * now) / ms);
+    const smooth = glide(95, FOLLOW);
+    const lean = glide(60);
     let last = 0;
     let count = 0;
     let began = 0;
     let fps = null;
     function move(p, now, dt) {
       const mood = Object.fromEntries(['happy', 'relaxed', 'sad', 'surprised'].map((k) => [k, p.face === k ? 0.6 : 0]));
-      const v = smooth({ ...p.solid, ...mood, ...outside(hands(p.pose, now), p.solid.bend) }, dt);
-      const [air, idle] = calm ? [0, 0] : [breath(now), wobble(now, 6100)];
-      const nodding = p.talking ? 1.2 * wobble(now, 900) * p.mouth : 0;
-      if (roles) whole.rotation.y = v.turn * RAD;
-      else whole.rotation.set((v.bend * 0.6 + v.nod * 0.4 + nodding) * RAD, (v.turn + v.twist * 0.5 + v.look * 0.5) * RAD, -(v.sway * 0.7 + v.tip * 0.6 + idle) * RAD); // 뼈대가 없으면 몸 전체를 움직인다
-      whole.position.y = v.hop;
-      bend('waist', v.bend * 0.6, v.twist * 0.5, v.sway * 0.5 + 0.5 * idle);
-      bend('chest', v.bend * 0.4 - 0.7 * air, v.twist * 0.5, v.sway * 0.5);
-      bend('neck', v.nod * 0.4 + 0.3 * air, v.look * 0.45, v.tip * 0.45);
-      bend('head', v.nod * 0.6 + nodding, v.look * 0.55 + 0.8 * idle, v.tip * 0.55);
-      for (const k of crossed) bend(k, -v.arms - 0.4 * air, 0, 0);
+      const goal = share(p, { legs, face: can(p.face), calm });
+      const reachTo = hands(p.pose, now);
+      for (const s of ['L', 'R']) if (reachTo[`${s}y`] > -0.5) reachTo[`${s}y`] -= 0.06 * goal.beat; // 든 손도 말의 힘을 따라간다
+      const v = smooth({ ...goal, ...mood, ...outside(reachTo, p.solid.bend), lean: p.solid.bend }, dt, p.speed);
+      const air = calm ? 0 : breath(now);
+      const { yaw, on, feet } = legs ? steps(v.turn, dt, p.speed) : { yaw: v.turn, on: 0 };
+      const { weight } = lean({ weight: v.weight * (1 - Math.abs(on)) + on }, dt, p.speed); // 발을 옮길 때는 디딘 발에 싣는다
+      if (roles) whole.rotation.y = yaw * RAD;
+      else whole.rotation.set((v.waistX + v.neckX + 2 * v.beat) * RAD, (yaw + v.waistY + v.neckY) * RAD, -(1.4 * v.waistZ + v.headZ + weight) * RAD); // 뼈대가 없으면 몸 전체를 움직인다
+      whole.position.set(legs ? 0.4 * weight * Math.abs(legs.L.foot[0]) : 0, v.hop, legs ? -0.0012 * v.waistX : 0);
+      if (legs) bend('hips', 0, 0, -1.8 * weight);
+      bend('waist', v.waistX, v.waistY, v.waistZ + (legs ? 2.6 : 0.8) * weight);
+      bend('chest', v.chestX - 0.7 * air + 1.2 * v.beat, v.chestY, v.chestZ);
+      bend('neck', v.neckX + 0.3 * air + 1.5 * v.beat, v.neckY, v.neckZ - 0.4 * weight);
+      bend('head', v.headX + 3 * v.beat, v.headY, v.headZ - 0.4 * weight);
+      for (const k of crossed) bend(k, -v.arms - 0.4 * air - 1.2 * v.beat, 0, 0);
       bendAll();
+      if (legs) moveLegs(feet, v.hop);
       moveArms(v);
       const open = Math.round(p.mouth * 6) / 6;
       const blink = !calm && v.happy < 0.3 && (now % 4300 < 130 || now % 11700 < 130) ? 1 : 0;
@@ -347,6 +388,7 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
       bones, move, scene, camera, renderer,
       why, // 뼈를 움직이지 못하는 까닭. 움직일 수 있으면 빈 글
       arms: arms.length > 0,
+      legs: Boolean(legs),
       needsFace: Boolean(bones.head) && !can('open'), // 입의 자리를 찾아야 하는가
       get hasFace() { return can('open') || stickers.length > 0; },
       get fps() { return fps; },
@@ -365,7 +407,7 @@ export async function createBody(box, url, face, { onSlow = () => {} } = {}) {
       photo: () => new Promise((r) => { portrait(768).canvas.toBlob(r, 'image/png'); }),
       // 기본 자세로 선 온몸(투명한 PNG). 2D로 보일 때와 겉모습을 보고 고를 때 쓴다
       full() {
-        move(pose(null, 0), 0, 1e6);
+        move({ ...pose(null, 0), life: STILL }, 0, 1e6);
         const box = new THREE.Box3().setFromObject(whole, true);
         const [wide, tall] = [Math.max(-box.min.x, box.max.x) + 0.02, box.max.y + 0.02];
         const g = shoot({ left: -wide, right: wide, top: tall, bottom: -0.02 }, Math.round((1024 * 2 * wide) / (tall + 0.02)), 1024);

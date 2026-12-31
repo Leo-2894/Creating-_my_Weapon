@@ -243,6 +243,17 @@ class Studio(unittest.TestCase):
         self.assertEqual({"name": "M5", "why": "차분한 인상이다.", "by": "astra"}, self.poses(key, ["voice"])["voice"])
         self.assertEqual(["face.png", "schema.json"], self.codex.asked[-1])
         self.assertEqual("M5", show.voice_name)
+        self.assertIsNone(show.look(show.setup["character"])["style"])  # 성격이 없거나 틀려도 목소리는 쓴다
+        ids = [m["id"] for m in motion.builtin()]
+        style = {"speed": 1.3, "size": 1.2, "rest": 0.7, "often": ids[:3]}
+        self.codex.voice["style"] = {**style, "speed": 9}
+        self.assertIsNone(self.poses(key, ["voice"])["style"])
+        self.codex.voice["style"] = style
+        self.assertEqual({**style, "by": "astra"}, self.poses(key, ["voice"])["style"])
+        for wrong in ({}, {**style, "size": 0}, {**style, "often": ["none"]}, {**style, "often": ids[:motion.OFTEN + 1]}, {**style, "rest": True}):
+            self.ask("PUT", f"avatars/{key}/style", 422, json=wrong)
+        self.ask("PUT", f"avatars/{key}/style", json={**style, "size": 0.8, "often": [ids[5]]})
+        self.assertEqual((0.8, [ids[5]], "host"), tuple(show.look(show.setup["character"])["style"][k] for k in ("size", "often", "by")))
         self.codex.voice = {"voice": "모름", "why": "복숭아 모양이다."}
         self.poses(key, ["voice"])
         self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
@@ -259,6 +270,7 @@ class Studio(unittest.TestCase):
             with self.web.websocket_connect("/ws") as ws:
                 while (m := ws.receive_json())["t"] != "say":
                     pass
+        self.assertEqual({ids[5]}, show.moves.often)
         self.assertEqual(({"F3"}, "F"), (set(heard), m["sex"]))
         self.assertEqual(0, self.astra.used)  # 그림은 만들지 않았다
 

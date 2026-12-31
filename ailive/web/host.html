@@ -45,6 +45,9 @@
         <label>지금 캐릭터에 3D 더하기(GLB, VRM 1개, 50MB까지) <input type="file" id="bodyFile" accept=".glb,.vrm,model/gltf-binary"></label>
         <p id="bodyInfo" class="info" role="status"></p>
         <div class="bar"><label>모션 <select id="motions"></select></label><button type="button" id="tryMotion">움직여 보기</button><button type="button" id="dropMotion">이 모션 지우기</button></div>
+        <div id="styleBox"><h3>움직임의 성격</h3><p id="styleWhy" class="info" role="status"></p>
+          <div class="bar"><label>빠르기 <input type="range" id="speed" step="0.05"></label><label>크기 <input type="range" id="size" step="0.05"></label><label>쉬는 길이 <input type="range" id="rest" step="0.05"></label>
+            <label><input type="checkbox" id="often"> 위에서 고른 모션을 자주 쓰기</label></div></div>
         <form id="wishForm" class="bar"><input id="wish" maxlength="200" placeholder="예: 신상품을 두 손으로 소개" aria-label="새 모션 설명"><button>새 모션 만들기</button><span id="wishing" class="info" role="status"></span></form>
       </div>
     </section>

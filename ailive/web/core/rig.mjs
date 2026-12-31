@@ -2,9 +2,12 @@
 const HEADS = /^(mixamorig\d*|j_bip_[clr]_|cc_base_|bip\d*|valvebiped|def|org)[:_\-. ]*/;
 const PARTS = {
   hips: ['hips', 'hip', 'pelvis'], head: ['head'], neck: ['neck', 'necktwist'],
+  thigh: ['thigh', 'upperleg', 'upleg', 'legupper'], calf: ['calf', 'lowerleg', 'leg', 'shin', 'leglower'], foot: ['foot', 'ankle'],
   arm: ['upperarm', 'uparm', 'arm', 'armupper'], fore: ['forearm', 'lowerarm', 'lowarm', 'armlower'], hand: ['hand', 'wrist', 'palm'],
 };
-const VRM = { hips: 'hips', neck: 'neck', head: 'head', leftUpperArm: 'armL', leftLowerArm: 'foreL', leftHand: 'handL', rightUpperArm: 'armR', rightLowerArm: 'foreR', rightHand: 'handR' };
+const VRM = { hips: 'hips', neck: 'neck', head: 'head', leftUpperArm: 'armL', leftLowerArm: 'foreL', leftHand: 'handL', rightUpperArm: 'armR', rightLowerArm: 'foreR', rightHand: 'handR',
+  leftUpperLeg: 'thighL', leftLowerLeg: 'calfL', leftFoot: 'footL', rightUpperLeg: 'thighR', rightLowerLeg: 'calfR', rightFoot: 'footR' };
+const PAIRED = ['arm', 'fore', 'hand', 'thigh', 'calf', 'foot'];
 
 // 뼈 이름 하나 → 역할. 모르면 null
 export function roleOf(name) {
@@ -12,8 +15,8 @@ export function roleOf(name) {
   const side = /(^|[^a-z])(l|left)([^a-z]|$)/.test(flat) ? 'L' : /(^|[^a-z])(r|right)([^a-z]|$)/.test(flat) ? 'R' : '';
   const core = flat.replace(HEADS, '').replace(/(^|[^a-z])(l|r|left|right)(?=[^a-z]|$)/g, '').replace(/[^a-z]/g, '');
   const part = Object.keys(PARTS).find((k) => PARTS[k].includes(core));
-  if (!part || (['arm', 'fore', 'hand'].includes(part) && !side)) return null;
-  return ['arm', 'fore', 'hand'].includes(part) ? part + side : part;
+  if (!part || (PAIRED.includes(part) && !side)) return null;
+  return PAIRED.includes(part) ? part + side : part;
 }
 
 // nodes: [{ name, parent(번호 또는 -1), bone }]. human: VRM이 적어 둔 { 뼈: 번호 }
@@ -38,6 +41,9 @@ export function readRig(nodes, human = null) {
   const back = roles.neck === undefined ? spine : spine.slice(0, spine.indexOf(roles.neck));
   if (back.length) { roles.waist = back[0]; roles.chest = back.at(-1); }
   for (const s of ['L', 'R']) if (!['arm', 'fore', 'hand'].every((k) => roles[k + s] !== undefined)) for (const k of ['fore', 'hand']) delete roles[k + s];
+  // 두 다리가 골반에서 허벅지, 종아리, 발로 이어지지 않으면 다리는 움직이지 않는다
+  const under = (a, b) => a !== undefined && b !== undefined && up(a).includes(b);
+  if (!['L', 'R'].every((s) => under(roles[`foot${s}`], roles[`calf${s}`]) && under(roles[`calf${s}`], roles[`thigh${s}`]) && under(roles[`thigh${s}`], roles.hips))) for (const s of ['L', 'R']) for (const k of ['thigh', 'calf', 'foot']) delete roles[k + s];
   return { roles, why: '' };
 }
 
@@ -138,11 +144,11 @@ export function around({ from, h, up, low, side, r }, body, lean = 0) {
   return best;
 }
 // 어깨에서 손까지의 자리 t와 두 뼈의 길이로 윗팔과 아랫팔의 방향을 정한다. hint: 팔꿈치가 나갈 쪽
-export function reach(t, up, low, hint) {
+export function reach(t, up, low, hint, most = 0.995) {
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const unit = (a) => { const n = Math.hypot(...a) || 1; return a.map((v) => v / n); };
   const u = unit(t);
-  const d = Math.min(Math.max(Math.hypot(...t), Math.abs(up - low) + 0.05 * (up + low)), 0.995 * (up + low));
+  const d = Math.min(Math.max(Math.hypot(...t), Math.abs(up - low) + 0.05 * (up + low)), most * (up + low));
   const k = dot(hint, u);
   const side = unit(hint.map((v, i) => v - k * u[i]));
   const cos = Math.min(1, Math.max(-1, (up * up + d * d - low * low) / (2 * up * d)));

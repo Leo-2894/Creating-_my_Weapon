@@ -14,6 +14,9 @@ FLAT = {"s": (0.2, 4), "x": (-0.08, 0.08), "y": (-0.06, 0.03), "tilt": (-8, 8), 
 # 3D: 관절의 각도(도). hop은 키에 대한 비율. 팔은 팔짱을 낀 채 조금만 들린다
 SOLID = {"s": (0.2, 4), "turn": (-40, 40), "bend": (-6, 18), "twist": (-14, 14), "sway": (-8, 8), "nod": (-14, 16), "look": (-20, 20), "tip": (-12, 12), "arms": (-5, 5), "hop": (0, 0.03)}
 STEPS, SECONDS = 8, 10
+# 캐릭터마다 다른 움직임의 성격(배, 1이 보통). often은 자주 쓰는 모션의 번호
+STYLE = {"speed": (0.6, 1.5), "size": (0.5, 1.5), "rest": (0.5, 2)}
+OFTEN = 6
 
 
 class Wrong(ValueError):
@@ -34,7 +37,7 @@ def _steps(rows, limits, words=None):
             if row[k] not in allowed:
                 raise Wrong(f"모르는 {k}입니다.")
         out.append(dict(row))
-    if sum(r["s"] for r in out) > SECONDS:
+    if sum(r.get("s", 0) for r in out) > SECONDS:
         raise Wrong(f"모션 하나는 {SECONDS}초까지입니다.")
     return out
 
@@ -54,6 +57,14 @@ def read(d):
     return {"id": d["id"], "name": d["name"].strip(), "when": d["when"], "flat": _steps(d["flat"], FLAT, {"pose": tuple(POSES)}), "solid": _steps(d["solid"], SOLID)}
 
 
+def style(d, ids):
+    """움직임의 성격을 확인한다. ids: 이 캐릭터가 쓰는 모션의 번호. 틀리면 Wrong."""
+    if not isinstance(d, dict) or not isinstance(d.get("often"), list) or len(d["often"]) > OFTEN or any(not isinstance(i, str) or i not in ids for i in d["often"]):
+        raise Wrong(f"자주 쓰는 모션은 있는 것에서 {OFTEN}개까지 고릅니다.")
+    [one] = _steps([{k: d.get(k) for k in STYLE}], STYLE)
+    return {**one, "often": list(dict.fromkeys(d["often"]))}
+
+
 def builtin():
     return [read(m) for m in json.loads((Path(__file__).parent / "motions.json").read_text("utf-8"))]
 
@@ -61,9 +72,10 @@ def builtin():
 class Picker:
     """말마다 모션 하나를 고른다. AI가 고른 것을 쓰되, 바로 앞과 같거나 모르는 것이면 같은 상황의 다른 것으로 바꾼다."""
 
-    def __init__(self, motions, seed=None):
+    def __init__(self, motions, seed=None, often=()):
         self.all, self.rng, self.last = {m["id"]: m for m in motions}, random.Random(seed), None
         self.used = {}  # 모션 → 쓴 횟수
+        self.often = set(often)  # 두 배로 자주 쓴다
 
     def pick(self, wish, usual):
         """wish: AI가 고른 번호나 코드가 정한 상황. 둘 다 아니면 usual 상황에서 고른다."""
@@ -72,8 +84,8 @@ class Picker:
             when = got["when"] if got else wish if wish in WHEN else usual
             others = [m for m in self.all.values() if m["id"] != self.last] or list(self.all.values())
             pool = [m for m in others if m["when"] == when] or others
-            least = min(self.used.get(m["id"], 0) for m in pool)
-            got = self.rng.choice([m for m in pool if self.used.get(m["id"], 0) == least])
+            tired = {m["id"]: self.used.get(m["id"], 0) / (2 if m["id"] in self.often else 1) for m in pool}
+            got = self.rng.choice([m for m in pool if tired[m["id"]] == min(tired.values())])
         self.last = got["id"]
         self.used[got["id"]] = self.used.get(got["id"], 0) + 1
         return got
@@ -85,6 +97,8 @@ def _row(limits, words=None):
     return {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}}
 
 
+STYLE_SCHEMA = _row(STYLE)["items"]
+STYLE_SCHEMA = {**STYLE_SCHEMA, "required": [*STYLE, "often"], "properties": {**STYLE_SCHEMA["properties"], "often": {"type": "array", "items": {"type": "string"}}}}
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["motions"], "properties": {"motions": {"type": "array", "items": {
     "type": "object", "additionalProperties": False, "required": ["id", "name", "when", "flat", "solid"],
     "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "when": {"type": "string", "enum": list(WHEN)}, "flat": _row(FLAT, {"pose": POSES}), "solid": _row(SOLID)}}}}}
