@@ -15,7 +15,7 @@ let form = null; // 고치고 있는 준비 내용
 let lines = null; // 고치고 있는 대본
 let link = null;
 const preview = (window.__performer = createPerformer($('preview'), { onKind: (kind, why) => { $('bodyInfo').textContent = why; } }));
-let studio = { saved: [], names: {}, more: {}, login: true, used: 0, most: 0, motions: [], whens: {}, style: {} }; // 저장한 캐릭터, 자세, 모션, 로그인 상태
+let studio = { saved: [], kits: {}, names: {}, more: {}, login: true, used: 0, most: 0, motions: [], whens: {}, style: {} }; // 저장한 캐릭터, 자세, 모션, 로그인 상태
 let trying = null;
 let catalog = []; // 상품 목록
 
@@ -128,12 +128,13 @@ $('stageFile').onchange = act(async () => {
   if (url) await setStage(url);
 });
 const mine = () => studio.saved.find((a) => a.image === form.character.image); // 지금 고른 저장한 캐릭터
+const kit = () => studio.kits[form.character.image]; // 카드의 캐릭터와 함께 있는 자세. 고치기 시작하면 저장한 캐릭터가 된다
 function drawCharacter() {
   $('mouthSize').value = form.character.mouth?.size ?? 0.12;
   const a = mine();
   const poses = Object.fromEntries(Object.entries(a?.poses ?? {}).filter(([, p]) => p.on).map(([n, p]) => [n, { url: p.url, mouth: p.mouth }]));
   if (a && Object.keys(poses).length) poses.base = a.stand;
-  preview.set({ ...form.character, style: a?.style, poses, body: a?.body && { url: `/avatar/${a.key}/${a.body.file}`, face: a.body.face } });
+  preview.set({ ...form.character, ...(a ? { style: a.style, poses, body: a.body && { url: `/avatar/${a.key}/${a.body.file}`, face: a.body.face } } : { style: kit()?.style, poses: kit()?.poses }) });
   drawVoice(a);
   drawStudio(a);
 }
@@ -178,7 +179,7 @@ function drawStudio(a) {
   const [doing, busy] = [Object.keys({ ...names, ...more }).filter((n) => work[n] === '만드는 중').length, Object.values(work).includes('만드는 중')];
   const bare = form.character.kind === '3d' && !Object.keys(a?.poses ?? {}).length; // 3D만 있으면 자세 그림은 없어도 된다
   $('poses').hidden = $('makePoses').hidden = bare;
-  $('flatMouth').hidden = bare || Object.keys(a?.poses ?? {}).length > 0; // 자세마다 입의 자리가 따로 있다
+  $('flatMouth').hidden = bare || Object.keys((a ?? kit())?.poses ?? {}).length > 0; // 자세마다 입의 자리가 따로 있다
   $('login2').hidden = login;
   $('savedOnes').replaceChildren(el('option', { value: '', textContent: '고르지 않음', selected: !a }), ...studio.saved.map((x, i) => el('option', { value: x.image, textContent: `캐릭터 ${studio.saved.length - i} (자세 ${Object.keys(x.poses).length}장${x.body ? ', 3D' : ''})`, selected: x === a })));
   $('dropSaved').hidden = !a;
@@ -222,7 +223,7 @@ const styleNow = () => mine()?.style ?? { speed: 1, size: 1, rest: 1, often: [] 
 function drawStyle(a) {
   $('styleBox').hidden = !a;
   for (const [k, [min, max]] of Object.entries(studio.style)) Object.assign($(k), { min, max, value: styleNow()[k] });
-  $('styleWhy').textContent = `${a?.style?.by === 'astra' ? '캐릭터를 보고 골랐습니다.' : a?.style ? '직접 고른 성격입니다.' : '보통입니다.'} 자주 쓰는 모션: ${every().filter((m) => styleNow().often.includes(m.id)).map((m) => m.name).join(', ') || '없음'}`;
+  $('styleWhy').textContent = `${a?.style?.by === 'astra' ? '캐릭터를 보고 골랐습니다.' : a?.style?.by === 'card' ? '이 캐릭터의 처음 성격입니다.' : a?.style ? '직접 고른 성격입니다.' : '보통입니다.'} 자주 쓰는 모션: ${every().filter((m) => styleNow().often.includes(m.id)).map((m) => m.name).join(', ') || '없음'}`;
 }
 for (const k of ['speed', 'size', 'rest', 'often']) $(k).onchange = act(async () => {
   const old = styleNow();
@@ -234,7 +235,7 @@ for (const k of ['speed', 'size', 'rest', 'often']) $(k).onchange = act(async ()
 });
 async function make(id, what) { studio = await api('POST', `avatars/${id}/poses`, { names: what }); drawCharacter(); }
 // 이 캐릭터에 아직 없는 것
-function lacking(a) { return [...(form.character.kind === '3d' ? [] : Object.keys(studio.names).filter((n) => !a?.poses[n])), ...(a?.motions.length ? [] : ['motions']), ...(a?.voice ? [] : ['voice'])]; }
+function lacking(a) { return [...(form.character.kind === '3d' ? [] : Object.keys(studio.names).filter((n) => !(a ?? kit())?.poses?.[n])), ...(a?.motions.length ? [] : ['motions']), ...(a?.voice ? [] : ['voice'])]; }
 async function changePose(a, name, change) { studio = await api('PUT', `avatars/${a.key}/poses/${name}`, change); drawCharacter(); }
 // 고른 그림을 저장한 캐릭터로 바꾼다. 이미 저장한 것이면 그대로 쓴다. 직접 고른 목소리도 함께 저장한다.
 const keepCharacter = () => hold(async () => {
@@ -510,7 +511,7 @@ $('charFile').onchange = act(async () => {
   if (f) await bring(f);
 });
 $('preview').onclick = (e) => {
-  if (preview.kind === '3d' || Object.keys(mine()?.poses ?? {}).length) return; // 자세마다 아래에서 정한다
+  if (preview.kind === '3d' || Object.keys((mine() ?? kit())?.poses ?? {}).length) return; // 자세마다 아래에서 정한다
   const img = $('preview').querySelector('img').getBoundingClientRect();
   const [x, y] = [(e.clientX - img.left) / img.width, (e.clientY - img.top) / img.height];
   if (x < 0 || x > 1 || y < 0 || y > 1) return;

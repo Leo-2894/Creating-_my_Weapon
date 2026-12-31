@@ -365,6 +365,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     async def avatars_now(show):
         a = app.state.avatars
         return {"login": await a.astra.ready(), "used": a.astra.used, "most": a.astra.most, "names": {k: v[0] for k, v in POSES.items()}, "more": {k: v[0] for k, v in MORE.items()}, "saved": a.all(), "making": app.state.making,
+                "kits": {c["image"]: a.look({"image": c["image"]}) for c in app.state.cards.values()},
                 "motions": [{**m, "own": i >= len(motion.builtin())} for i, m in enumerate(show.motions)], "whens": motion.WHEN, "style": motion.STYLE}
 
     @app.get("/api/host/avatars")

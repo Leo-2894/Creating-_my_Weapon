@@ -10,6 +10,7 @@ import logging
 import re
 import shutil
 import uuid
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -45,6 +46,7 @@ TALL, WIDE = 1024, 820  # 맞춘 그림의 크기
 EXTRAS = ("motions", "voice")  # 자세 말고 캐릭터마다 만드는 것
 FACE_TALL = 640  # 입을 찾을 때 보내는 위쪽. 머리가 큰 캐릭터는 입이 가운데쯤에 있다
 FOOT, BODY = 1008, 976  # 발끝의 자리와 원본 캐릭터의 키(점)
+ART = Path(__file__).parent / "art"  # 카드의 캐릭터는 자세와 움직임의 성격을 art/poses/<이름>/에 함께 둔다. 모양은 저장한 캐릭터의 폴더와 같다
 
 
 def excess(rgb, key):
@@ -57,7 +59,7 @@ def pick_key(base):
     """캐릭터에 가장 적게 든 배경색."""
     a = np.asarray(base.convert("RGBA"))
     body = a[a[..., 3] > 128][None]
-    return min(KEYS, key=lambda k: float((excess(body, KEYS[k]) > 0.2).mean()) if body.size else 0)
+    return min(KEYS, key=lambda k: float((excess(body, KEYS[k]) > 0.06).mean()) if body.size else 0)  # cut이 지우기 시작하는 값. 옅은 초록도 함께 바랜다
 
 
 def cut(image, key):
@@ -178,12 +180,20 @@ class Avatars:
         new.write_text(json.dumps(info, ensure_ascii=False), "utf-8")
         new.replace(folder / "info.json")
 
+    def kit(self, image):
+        """카드의 캐릭터(/art/<이름>.webp)와 함께 둔 기록. 없으면 None."""
+        path = ART / "poses" / Path(image or "").stem / "info.json"
+        return json.loads(path.read_text("utf-8")) if (image or "").startswith("/art/") and path.is_file() else None
+
     def open(self, data, source=None):
         """캐릭터 그림(파일 내용)의 지문. 처음 보는 그림이면 폴더를 만든다. source: 줄이기 전 그림의 지문"""
         key = hashlib.sha256(data).hexdigest()[:16]
         if not (self._path(key) / "base.webp").exists():
             with Image.open(io.BytesIO(data)) as im:
                 stand = anchor(im.convert("RGBA"))  # 쓸 수 없는 그림이면 저장하기 전에 던진다
+            kit = next((p for p in (ART / "poses").glob("*") if (ART / f"{p.name}.webp").read_bytes() == data), None)
+            if kit:  # 카드의 캐릭터를 고치기 시작했다. 함께 둔 자세를 이어서 쓴다
+                shutil.copytree(kit, self._path(key), dirs_exist_ok=True)
             self._keep(key, {**self.info(key), "source": source})
             stand.save(self._path(key) / "stand.webp", "WEBP", quality=90)  # 자세 그림과 같은 크기로 놓은 원본
             (self._path(key) / "base.webp").write_bytes(data)
@@ -200,13 +210,13 @@ class Avatars:
     def look(self, c):
         """화면에 넘길 모습: 원본에 만든 자세와 3D를 붙인다. 3D가 없으면 2D다."""
         key = self.key_of((c or {}).get("image"))
-        if not key:
+        info, at = (self.info(key), f"/avatar/{key}/") if key else (self.kit((c or {}).get("image")), f"/art/poses/{Path((c or {}).get('image') or '').stem}/")
+        if not info:
             return c and {**c, "kind": "2d"}
-        info, at = self.info(key), f"/avatar/{key}/"
         poses = {n: {"url": at + p["file"], "mouth": p["mouth"]} for n, p in info["poses"].items() if p["on"]}
         body = info["body"] and {"url": at + info["body"]["file"], "face": info["body"]["face"]}
         if poses:
-            poses["base"] = {"url": at + "stand.webp", "mouth": self._stand_mouth(key, c.get("mouth")) or info.get("stand")}
+            poses["base"] = {"url": at + "stand.webp", "mouth": key and self._stand_mouth(key, c.get("mouth")) or info.get("stand")}
         return {**c, "style": info.get("style"), "poses": poses, "body": body, "kind": "3d" if body and c.get("kind") == "3d" else "2d"}
 
     def _stand_mouth(self, key, mouth):
@@ -279,8 +289,9 @@ class Avatars:
 
     def style_of(self, c):
         """이 캐릭터의 움직임의 성격. 정하지 않았으면 None(보통)."""
-        key = self.key_of((c or {}).get("image"))
-        return self.info(key).get("style") if key else None
+        image = (c or {}).get("image")
+        key = self.key_of(image)
+        return (self.info(key) if key else self.kit(image) or {}).get("style")
 
     def set_style(self, key, style, by="host"):
         self._keep(key, {**self.info(key), "style": {**style, "by": by}})
@@ -398,6 +409,7 @@ class Avatars:
         base.save(out, "PNG")
         raw = await self.astra.draw(name, out.getvalue(), f"""내장 그림 도구(image_gen)로 첨부한 캐릭터를 고쳐 그림 한 장만 만들어라. 라이브 판매 방송 진행자의 "{label}" 자세다.
 - 같은 사람으로 보이게 얼굴, 머리 모양과 색, 장신구, 옷, 신발, 그림체, 몸 비율을 그대로 둔다. 옷 길이와 노출을 바꾸지 않는다. 원본에서 팔에 가려졌던 곳은 옷감을 그대로 잇고, 원본에 없는 띠, 주머니, 단추, 무늬를 더하지 않는다.
+- 팔과 손의 생김새(굵기, 색, 테두리가 있고 없음)도 원본 그대로다. 원본의 손에 손가락이 없으면 손가락을 그리지 않는다. 팔은 모두 합해 둘이다.
 - 자세: {how} 다리와 발은 원본과 같은 모양, 같은 자리다.
 - 머리끝부터 신발까지 모두 보이고 원본과 같은 비율의 화면에서 같은 크기, 같은 자리에 선다. 손과 머리카락이 화면 밖으로 잘리지 않는다.
 - 배경은 무늬와 그림자가 없는 순수한 {color} 한 색. 글자 없음.

@@ -78,7 +78,7 @@ class Picker:
     def __init__(self, motions, seed=None, often=()):
         self.all, self.rng, self.last = {m["id"]: m for m in motions}, random.Random(seed), None
         self.used = {}  # 모션 → 쓴 횟수
-        self.often = set(often)  # 두 배로 자주 쓴다
+        self.often = set(often)  # 먼저, 두 배로 자주 쓴다
 
     def pick(self, wish, usual, fit=tuple(WHEN)):
         """wish: AI나 코드가 고른 모션의 번호나 상황. 모르는 것이거나 fit에 없는 상황이면 usual 상황에서 고른다."""
@@ -89,7 +89,7 @@ class Picker:
             when = got["when"] if got else wish if wish in WHEN else usual
             others = [m for m in self.all.values() if m["id"] != self.last] or list(self.all.values())
             pool = [m for m in others if m["when"] == when] or others
-            tired = {m["id"]: self.used.get(m["id"], 0) / (2 if m["id"] in self.often else 1) for m in pool}
+            tired = {m["id"]: (self.used.get(m["id"], 0) + 1) / (2 if m["id"] in self.often else 1) for m in pool}
             got = self.rng.choice([m for m in pool if tired[m["id"]] == min(tired.values())])
         self.last = got["id"]
         self.used[got["id"]] = self.used.get(got["id"], 0) + 1
