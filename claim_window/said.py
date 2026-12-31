@@ -23,6 +23,7 @@ for sound, letters in {"시": "市時詩示是始視施侍屍矢", "발": "發�
                        "미": "美米未味迷", "친": "親", "존": "存尊", "나": "那羅奈", "씨": "氏", "팔": "八", "염": "炎染", "등": "等登燈", "창": "窓昌倉", "족": "足族", "구": "九", "애": "愛", "금": "金", "마": "馬魔", "니": "尼", "쌍": "雙双", "사": "四", "대": "大", "자": "子"}.items():
     LOOKS.update(dict.fromkeys(letters, [sound]))
 WAYS, WINDOW, LINES = 48, 4, 4
+WORDS = "words2.json"  # 분류기 폴더의 낱말 파일
 
 VOWELS = {"ㅏ": "ㅏㅑㅓㅕㅘ", "ㅑ": "ㅑㅏㅕ", "ㅓ": "ㅓㅕㅏㅝ", "ㅕ": "ㅕㅓㅑㅠㅛㅡㅐㅔㅖㅣㅝㅜ", "ㅗ": "ㅗㅛㅜㅠㅘ", "ㅜ": "ㅜㅠㅗㅡ", "ㅡ": "ㅡㅜㅓㅢ", "ㅣ": "ㅣㅟㅡㅢㅠㅜ", "ㅐ": "ㅐㅔㅖㅒㅚㅙㅞ", "ㅔ": "ㅔㅐㅖㅒㅚㅙㅞ"}
 FIRST = {c: g for g in ("ㄱㄲㅋ", "ㄷㄸㅌ", "ㅂㅃㅍ", "ㅅㅆ", "ㅈㅉㅊ") for c in g}
@@ -143,6 +144,8 @@ class Curses:
         self.phrase = re.compile(f"(?:^| )(?:{words['phrase']})")  # 혼자서는 멀쩡한 말이지만 뒤나 앞의 말과 함께면 욕인 말
         self.call = re.compile(words["call"])  # 그 앞뒤에 붙을 수 있는 부르는 말과 "빨리" 같은 말
         self.carry = re.compile(words["carry"])  # 앞줄이 이 말로 끝나면 다음 줄로 이어지는 말이다("제일 잘 / 나가")
+        self.parent = re.compile(words["parent"])  # 부르는 말과 부모를 낮춰 부르는 말이 이어진 것
+        self.mild = re.compile(words["mild"])  # 짜증 내는 약한 말. 소리는 끄지 않고 경고만 한다
         self.surname = words["surname"]
         self.pairs = set(words["pairs"])  # 온전한 낱말로 이루어졌지만 이으면 욕인 말
         self.allowed = tuple(words["allowed"])
@@ -272,7 +275,7 @@ class Curses:
             return False
         last = len(lines[-LINES:]) - 1
         size = [sum(len(t) for t, n in tokens if n == k) for k in range(last + 1)]
-        if self.ordered(lines) or self.phrase.search(" ".join(self._bare(lines[-1]))) or any(self.one(t) for t, n in tokens if n == last):
+        if self.ordered(lines) or ends_here(self.parent, lines) or self.phrase.search(" ".join(self._bare(lines[-1]))) or any(self.one(t) for t, n in tokens if n == last):
             return True
         for i, j in itertools.combinations(range(len(tokens) + 1), 2):
             if not 2 <= j - i <= WINDOW or tokens[j - 1][1] != last:
@@ -289,6 +292,12 @@ class Curses:
     def restored(line):
         """글자 사이에 끼운 것과 늘린 것을 걷어 내고 자모를 모은 줄. 팀의 목록에 한 번 더 물어볼 때 쓴다."""
         return " ".join(t if re.match(r"\d", t) else shrink(compose(re.sub(r"(?<=[가-힣ㄱ-ㅣ])(?:[^가-힣ㄱ-ㅣ]|[ㅋㅎㅠㅜ])+(?=[가-힣ㄱ-ㅣ])", "", t))) for t in line.split())
+
+
+def ends_here(pattern, lines):
+    """마지막 줄에 이 꼴이 있는가. 앞줄에서 시작해 마지막 줄에서 끝난 것도 건다."""
+    front = "".join(f"{line} " for line in lines[:-1])
+    return any(m.end() > len(front) for m in pattern.finditer(front + lines[-1]))
 
 
 def load(path):
@@ -390,17 +399,12 @@ def pattern(word, sound):
 MARK = re.compile("|".join(pattern(*mark) for mark in MARKS.items()))
 
 
-def marked(lines):
-    """마지막 줄에 지정어가 있는가. 앞줄에서 시작해 마지막 줄에서 끝난 것도 건다."""
-    front = "".join(f"{line} " for line in lines[:-1])
-    return any(m.end() > len(front) for m in MARK.finditer(front + lines[-1]))
-
-
 def listed(match, curses):
-    """코드로 거는 일 전부. 걸린 까닭들을 돌려준다. match(앞줄, 글)는 팀의 목록이고, 원래 글과 되돌린 글을 모두 물어본다."""
+    """코드로 거는 일 전부. 걸린 까닭들(kinds)과 소리를 끌 말인가(loud)를 돌려준다. match(앞줄, 글)는 팀의 목록이고, 원래 글과 되돌린 글을 모두 물어본다."""
     def look(lines):
         before, text = [*lines[-2:-1], ""][0], lines[-1]
         again = curses.restored(before), curses.restored(text)
         cursed = match(before, text)[0] or again != (before, text) and match(*again)[0] or curses.find(lines)
-        return [CURSE] * bool(cursed) + [MARKED] * marked(lines)
+        kinds = [CURSE] * bool(cursed) + [MARKED] * ends_here(MARK, lines)
+        return {"kinds": kinds or [CURSE] * bool(curses.mild.search(text)), "loud": bool(kinds)}
     return look

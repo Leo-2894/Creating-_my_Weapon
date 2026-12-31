@@ -20,7 +20,7 @@ const TROUBLE = {
 };
 
 const sound = new Sound(draw, {
-  list: async (lines) => (await post('/list', lines))?.kinds ?? null,
+  list: (lines) => post('/list', lines),
   look: async (lines, chat) => (await post('/look', lines, chat))?.seen ?? null,
 });
 let gate; // 시청자에게 나가는 소리. 마이크는 끄지 않는다
@@ -33,14 +33,18 @@ let socket;
 let trouble = '';
 let state = '시작을 누르면 마이크와 카메라를 켜요';
 
+const plain = (kinds) => kinds.map((kind) => PLAIN[kind]).join(', ');
+
 function draw() {
-  const { off, words, lines, note, tally } = sound;
+  const { off, words, soft, lines, note, tally } = sound;
   if (gate) gate.gain.value = off ? 0 : 1;
   $('host').classList.toggle('off', off);
   $('viewer').classList.toggle('off', off);
   $('warning').hidden = !off;
   $('lines').hidden = off;
-  $('word').textContent = words.map((kind) => PLAIN[kind]).join(', ');
+  $('word').textContent = plain(words);
+  $('care').hidden = !soft.length;
+  $('care').textContent = `조심해 주세요: ${plain(soft)}`;
   $('blind').hidden = !sound.trouble;
   $('blind').textContent = TROUBLE[sound.trouble] ?? '';
   $('tally').textContent = `${tally.lines}줄 · 잘못 걸었어요 ${tally.wrong} · 놓쳤어요 ${tally.missed}`;
@@ -54,17 +58,18 @@ function draw() {
   $('sound').textContent = off ? '🔇 소리 꺼짐' : '🔊 소리 켜짐';
 }
 
-/** 말 한 줄. 걸린 줄은 빨갛게, 그 밑에 가장 높은 묶음과 점수, 걸린 시간을 적는다. */
+/** 말 한 줄. 소리를 끈 줄은 빨갛게, 경고만 한 줄은 노랗게, 그 밑에 가장 높은 묶음과 점수, 걸린 시간을 적는다. */
 function row(line) {
   const p = document.createElement('p');
   const said = Object.assign(document.createElement(line.kinds.length ? 'mark' : 'span'), { textContent: line.text });
+  said.classList.toggle('soft', !line.loud);
   const told = document.createElement('small');
   told.textContent = [
     line.typed && '직접 친 글',
     line.state === 'wait' && '보는 중',
     line.state === 'missed' && '못 봄',
     line.held && '확인 중',
-    line.kinds.length && `걸림: ${line.kinds.map((kind) => PLAIN[kind]).join(', ')}`,
+    line.kinds.length && `${line.loud ? '걸림' : '주의'}: ${plain(line.kinds)}`,
     line.top && `가장 높은 것 ${line.top[0]} ${line.top[1].toFixed(2)}`,
     line.ms !== null && `${Math.round(line.ms)}ms`,
   ].filter(Boolean).join(' · ');

@@ -1,24 +1,29 @@
 // 분류기 시험 창의 소리 규칙(LC-112). 분류기와 목록의 답은 가짜다. 실행: node --test tests/claim_window.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CURSE, HOLD_MS, PLAIN, Sound, apologizes, endsSorry } from '../claim_window/rules.mjs';
+import { CURSE, DONE_MS, HOLD_MS, PLAIN, Sound, apologizes, endsSorry } from '../claim_window/rules.mjs';
 
-const seen = (...kinds) => ({ kinds, top: [kinds[0] ?? '보장', kinds.length ? 0.9 : 0.01] });
+const seen = (...kinds) => ({ kinds, loud: kinds.length > 0, top: [kinds[0] ?? '보장', kinds.length ? 0.9 : 0.01] });
 
 /** 글에 [몸]처럼 적은 묶음이 걸리고, 같은 문장에 "괜찮은"이 있으면 걸리지 않는다. "반"과 "쪽"이 이어지면 보장이 걸리고, "목록"은 욕설 목록에, "지정"은 지정어에 걸린다.
- * "~"로 끝난 줄은 문장이 끝나지 않은 것이다. */
+ * "~"로 끝난 줄은 문장이 끝나지 않은 것이다. "애매"가 있는 문장과 "약한"은 걸려도 소리를 끌 만큼 확실하지 않다. */
 function start(t, { look, list } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 100_000;
   const asked = [];
   const kinds = (text) => seen(...(/괜찮은[^[]*$/.test(text) ? [] : [...text.matchAll(/\[(.+?)\]/g)].map((m) => m[1])), ...(/반~( 둘~)? 쪽/.test(text) ? ['보장'] : []));
-  const none = { kinds: [], top: null };
+  const none = { kinds: [], loud: false, top: null };
   const answer = (lines, chat) => {
     const open = lines.slice(lines.slice(0, -1).findLastIndex((text) => !text.endsWith('~')) + 1).join(' ');
-    return open.endsWith('~') && !chat ? [none, kinds(open)] : [kinds(open), none];
+    const told = kinds(open);
+    told.loud &&= !open.includes('애매');
+    return open.endsWith('~') && !chat ? [none, told] : [told, none];
   };
   const sound = new Sound(() => {}, {
-    list: list ?? (async (lines) => [...(lines.at(-1).includes('목록') ? [CURSE] : []), ...(lines.at(-1).includes('지정') ? ['지정어'] : [])]),
+    list: list ?? (async (lines) => {
+      const kinds = [...(/목록|약한/.test(lines.at(-1)) ? [CURSE] : []), ...(lines.at(-1).includes('지정') ? ['지정어'] : [])];
+      return { kinds, loud: kinds.length > 0 && !lines.at(-1).includes('약한') };
+    }),
     look: look ?? (async (lines, chat) => { asked.push(lines); return answer(lines, chat); }),
   }, () => now);
   const say = async (text, more) => { await sound.hear(text, more); };
@@ -315,7 +320,7 @@ test('처음부터를 누르면 비우고, 그전에 한 말의 답은 쓰지 �
 
 test('분류기가 답하지 않으면 "못 봄"으로 남고, 목록으로는 계속 건다', async (t) => {
   let up = false;
-  const { sound, say, pass } = start(t, { look: async () => (up ? [seen(), { kinds: [], top: null }] : null) });
+  const { sound, say, pass } = start(t, { look: async () => (up ? [seen(), { kinds: [], loud: false, top: null }] : null) });
   await say('이거 드시면 [병]');
   assert.deepEqual([sound.off, sound.trouble, sound.lines[0].state], [false, 'look', 'missed']);
   await say('목록에 있는 말');
@@ -340,6 +345,73 @@ test('줄마다 잘못 걸었는지 놓쳤는지 세고, 다시 누르면 뺀다
   sound.mark(sound.lines[1]);
   sound.startOver();
   assert.deepEqual(sound.tally, { lines: 2, wrong: 1, missed: 0 });
+});
+
+test('애매한 말은 소리를 그대로 두고 경고만 하다가 10초 뒤에 지운다. 또 나오면 새 까닭으로 다시 센다', async (t) => {
+  const { sound, say, pass } = start(t);
+  await say('애매한 [몸]');
+  assert.deepEqual([sound.off, sound.words, sound.soft, sound.lines[0].kinds, sound.lines[0].loud], [false, [], ['몸'], ['몸'], false]);
+  pass(DONE_MS - 1);
+  await say('애매한 [보장]');
+  pass(DONE_MS - 1);
+  assert.deepEqual(sound.soft, ['보장']);
+  pass(1);
+  assert.deepEqual([sound.off, sound.soft, sound.note], [false, [], null]);
+  await say('약한 말'); // 코드가 거는 약한 말도 같다
+  assert.deepEqual([sound.off, sound.soft], [false, [CURSE]]);
+  sound.mark(sound.lines.at(-1));
+  assert.equal(sound.tally.wrong, 1);
+  sound.startOver();
+  assert.deepEqual(sound.soft, []);
+  await say('애매한 [몸]', { chat: true });
+  assert.deepEqual([sound.off, sound.soft], [false, ['몸']]);
+});
+
+test('확실한 말이 나오면 경고를 지우고 끈다. 꺼진 동안의 애매한 말은 줄에만 적고, 사과로 켜지는 것을 막지 않는다', async (t) => {
+  const { sound, say, pass } = start(t);
+  await say('애매한 [몸]');
+  await say('이거 드시면 [병]');
+  assert.deepEqual([sound.off, sound.words, sound.soft], [true, ['병'], []]);
+  await say('죄송합니다');
+  pass(1000);
+  await say('애매한 [보장]'); // 사과한 뒤 켜지기 전에 나왔다
+  assert.deepEqual([sound.off, sound.words, sound.soft, sound.lines.at(-1).kinds], [true, ['병'], [], ['보장']]);
+  pass(HOLD_MS - 1000);
+  assert.deepEqual([sound.off, sound.note.viewer], [false, '방금 한 말을 사과했어요']);
+  await say('목록에 있는 말');
+  await say('죄송합니다 애매한 [보장]'); // 한 줄에 사과와 애매한 말이 있어도 켠다
+  pass(HOLD_MS);
+  assert.ok(!sound.off);
+});
+
+test('욕설 목록은 애매한 줄 너머의 앞줄까지 이어 본다. 분류기도 끝난 애매한 줄은 이어 준다', async (t) => {
+  const listed = [];
+  const { sound, say, asked, pass } = start(t, { list: async (lines) => { listed.push(lines); return { kinds: [], loud: false }; } });
+  await say('하나~');
+  await say('애매한 [몸]');
+  await say('셋');
+  assert.deepEqual([listed.at(-1), asked.at(-1)], [['하나~', '애매한 [몸]', '셋'], ['하나~', '애매한 [몸]', '셋']]);
+  await say('확실한 [몸]');
+  await say('다섯');
+  assert.deepEqual([listed.at(-1), asked.at(-1)], [['다섯'], ['다섯']]);
+  sound.startOver();
+  await say('애매한 [몸]~');
+  pass(4000); // 끝나지 않은 채로 경고했다. 다음 줄에 붙이면 같은 말이 또 걸린다
+  assert.deepEqual([sound.off, sound.soft], [false, ['몸']]);
+  await say('색은 두 가지예요');
+  assert.deepEqual([listed.at(-1), asked.at(-1), sound.lines.at(-1).kinds], [['애매한 [몸]~', '색은 두 가지예요'], ['색은 두 가지예요'], []]);
+});
+
+test('끝나지 않은 문장은 끝난 뒤의 답으로 끌지 경고만 할지 정한다. 약한 말은 그 확인을 끝내지 않는다', async (t) => {
+  const { sound, say, pass } = start(t);
+  await say('[몸]~');
+  await say('애매해요'); // 붙이니 애매해졌다
+  assert.deepEqual([sound.off, sound.soft], [false, ['몸']]);
+  sound.startOver();
+  await say('약한 말 [몸]~');
+  assert.deepEqual([sound.off, sound.soft, sound.held !== null], [false, [CURSE], true]);
+  pass(4000);
+  assert.deepEqual([sound.off, sound.words, sound.soft, sound.lines[0].kinds], [true, ['몸'], [], [CURSE, '몸']]);
 });
 
 test('꺼진 동안 받아쓰기가 끊기면 30초 뒤에 켠다', async (t) => {

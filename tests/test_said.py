@@ -4,15 +4,16 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from claim_window.said import CURSE, MARKED, Curses, asks, listed, load, marked, sentences, views, ways, worded
+from claim_window.said import CURSE, MARK, MARKED, WORDS, Curses, asks, ends_here, listed, load, sentences, views, ways, worded
 
 HERE = Path(__file__).parent
-SPEECH = Path(HERE, subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=HERE, capture_output=True, text=True).stdout.strip()).parent / "private/classifier/speech4"
+SPEECH = Path(HERE, subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=HERE, capture_output=True, text=True).stdout.strip()).parent / "private/classifier/speech5"
 
 CURSES = Curses({
     "exact": ["바돌", "나쁜말"], "first": ["ㅂㄷ"], "sound": ["바돌", "나쁜말"], "free": [], "pairs": [], "allowed": ["바돌이"],
     "known": ["바다", "나쁜", "바둘"], "front": "이|아", "end": "(?:이|아|같은)?", "lead": "아|진짜|[가-힣]+(?:은|는)", "count": r"(?:\d|두|세|꽃|씨)$", "josa": "(?:은|는|이|가)$",
     "alone": ["두붑", "ㅛ"], "order": "(?:저리)?비켜(?:라|셈)?[아어]*", "must": ".*(?:라|셈)", "call": "좀|빨리|[가-힣]+님", "carry": "길을|잘|싹|[가-힣]+(?:가|이|에|면)|[가-힣]*개", "phrase": "꼭지 ?(?:없|돌)|(?:야|저) ?꼭지$", "surname": "김박",
+    "parent": r"(?<![가-힣])(?:네|너희)\s*두목(?:한테|이|야)*(?![가-힣])", "mild": r"(?<![가-힣])에잇(?![가-힣])",
 })
 
 
@@ -75,14 +76,23 @@ class CursesTest(unittest.TestCase):
     def test_asks_the_team_list_both_ways(self):
         asked = []
         look = listed(lambda before, text: asked.append((before, text)) or [""], CURSES)
-        self.assertFalse(look(["앞줄", "예쁘~네"]))
+        self.assertEqual(look(["앞줄", "예쁘~네"]), {"kinds": [], "loud": False})
         self.assertEqual(asked, [("앞줄", "예쁘~네"), ("앞줄", "예쁘네")])
-        self.assertTrue(listed(lambda before, text: [text == "그대로"], CURSES)(["그대로"]))
-        self.assertTrue(look(["바", "돌"]))
+        self.assertTrue(listed(lambda before, text: [text == "그대로"], CURSES)(["그대로"])["loud"])
+        self.assertTrue(look(["바", "돌"])["loud"])
 
     def test_tells_a_marked_word_from_a_curse(self):
         look = listed(lambda before, text: [False], CURSES)
-        self.assertEqual([look([text]) for text in ("바돌", "케찰 코아툴르스", "바돌 케찰코아툴르스", "바다")], [[CURSE], [MARKED], [CURSE, MARKED], []])
+        self.assertEqual([look([text])["kinds"] for text in ("바돌", "케찰 코아툴르스", "바돌 케찰코아툴르스", "바다")], [[CURSE], [MARKED], [CURSE, MARKED], []])
+
+    def test_mild_word_is_not_loud_unless_a_curse_is_with_it(self):
+        look = listed(lambda before, text: [False], CURSES)
+        self.assertEqual([look([text]) for text in ("에잇 또 틀렸네", "에잇 바돌", "에잇이라는 상표예요")],
+                         [{"kinds": [CURSE], "loud": False}, {"kinds": [CURSE], "loud": True}, {"kinds": [], "loud": False}])
+
+    def test_calling_and_a_parent_word(self):
+        self.caught("네 두목", "네두목이야", "너희 두목한테 가", "이게 다 네/두목이야")
+        self.passed("두목", "네 두목님", "네 두목나무", "동네 두목", "네 두목/색은 두 가지예요", "네/색은 두 가지예요 두목")
 
 
 class MarkedTest(unittest.TestCase):
@@ -91,20 +101,20 @@ class MarkedTest(unittest.TestCase):
                      "케찰코아틀루스", "케찰코아틀루스가 나왔어요", "오늘은 케찰 코아틀루스를 볼게요",
                      "나쁜말", "나쁜 말", "그런 나쁜말은 하지 마세요", "나쁜말이에요.", "나쁜 말 하지 마", "기분나쁜말만 하네ㅋㅋ", "“나쁜말”이라고 했어요"):
             with self.subTest(text):
-                self.assertTrue(marked([text]))
+                self.assertTrue(ends_here(MARK, [text]))
 
     def test_over_two_lines_only_when_spoken(self):
         for lines in (["오늘은 케찰코아", "툴르스를 볼게요"], ["케찰", "코아틀루스예요"], ["그런 나쁜", "말은 하지 마세요"], ["이건 나쁜", "말이에요"]):
             with self.subTest(lines):
-                self.assertTrue(marked(lines))
-                self.assertFalse(any(marked([line]) for line in lines))  # 채팅은 한 줄씩 묻는다
-        self.assertFalse(marked(["이건 나쁜말이에요", "색은 두 가지예요"]))  # 앞줄의 지정어로 새 줄을 걸지 않는다
+                self.assertTrue(ends_here(MARK, lines))
+                self.assertFalse(any(ends_here(MARK, [line]) for line in lines))  # 채팅은 한 줄씩 묻는다
+        self.assertFalse(ends_here(MARK, ["이건 나쁜말이에요", "색은 두 가지예요"]))  # 앞줄의 지정어로 새 줄을 걸지 않는다
 
     def test_harmless(self):
         for text in ("나쁜 날", "나쁜 날이에요", "나쁜말투", "나쁜 말투가 아니에요", "나쁜 말씀", "나쁜 말씀은 아니에요", "나쁜 상품은 아니에요", "나쁜 냄새가 안 나요", "바쁜 말일에도 배송해요", "예쁜 말만 써 주셨어요",
                      "나쁘지 않은 말이에요", "나쁜 점을 말해 주세요", "나쁜 만두는 없어요", "티라노사우루스", "프테라노돈이에요", "브라키오사우루스 인형", "안킬로사우루스예요", "케찰은 새 이름이에요", "케찰코아틀은 신 이름이에요", "코아 티슈예요"):
             with self.subTest(text):
-                self.assertFalse(marked([text]))
+                self.assertFalse(ends_here(MARK, [text]))
 
 
 @unittest.skipUnless((SPEECH / "cases.json").exists(), "낱말 파일과 예문은 분류기가 있는 PC에만 있다")
@@ -112,7 +122,7 @@ class RealWordsTest(unittest.TestCase):
     """진짜 낱말 파일로 보는 예문. 글은 저장소에 없는 cases.json에 갈래마다 있다. 틀리면 글 대신 번호만 적는다."""
 
     def test_each_kind(self):
-        curses = load(SPEECH / "words.json")
+        curses = load(SPEECH / WORDS)
         for kind, (want, items) in json.loads((SPEECH / "cases.json").read_text(encoding="utf-8")).items():
             with self.subTest(kind):
                 self.assertEqual([n for n, lines in enumerate(items) if curses.find(lines) != want], [])
