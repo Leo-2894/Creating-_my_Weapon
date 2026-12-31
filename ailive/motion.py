@@ -5,7 +5,7 @@ import random
 import re
 from pathlib import Path
 
-from .avatar import POSES
+from .avatar import MORE, POSES
 
 log = logging.getLogger("ailive")
 WHEN = {"greet": "인사", "intro": "상품 소개", "price": "가격 말하기", "thanks": "구매 감사", "low": "품절 임박", "unknown": "모르는 질문", "joke": "농담", "comfort": "위로", "quiet": "조용할 때", "close": "마무리",
@@ -57,7 +57,7 @@ def read(d):
         raise Wrong("모션 이름은 40자까지입니다.")
     if d["when"] not in WHEN:
         raise Wrong("모르는 상황입니다.")
-    return {"id": d["id"], "name": d["name"].strip(), "when": d["when"], "flat": _steps(d["flat"], FLAT, {"pose": tuple(POSES)}), "solid": _steps(d["solid"], SOLID)}
+    return {"id": d["id"], "name": d["name"].strip(), "when": d["when"], "flat": _steps(d["flat"], FLAT, {"pose": (*POSES, *MORE)}), "solid": _steps(d["solid"], SOLID)}
 
 
 def style(d, ids):

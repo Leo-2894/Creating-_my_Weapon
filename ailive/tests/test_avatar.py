@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import re
 import tempfile
 import time
 import unittest
@@ -118,6 +119,21 @@ class Motions(unittest.TestCase):
             self.assertGreaterEqual(len(set(all_)), 3, when)  # 자세의 순서가 다르다. 자리와 기울기만 다른 것은 세지 않는다
             self.assertEqual(len(set(all_)), len(all_), when)
         self.assertEqual(10, len(motion.OWN))
+
+    def test_every_extra_pose_has_a_stand_in_and_is_used(self):
+        """화면의 CLOSE와 여기의 MORE가 어긋나면 자세가 기본으로 떨어진다."""
+        line = re.search(r"const CLOSE = \{(.+?)\};", (Path(avatar.__file__).parent / "web/core/stage.mjs").read_text("utf-8"))[1]
+        close = dict(re.findall(r"(\w+): '(\w+)'", line))
+        self.assertEqual(set(avatar.MORE), set(close))
+        self.assertLessEqual(set(close.values()), set(avatar.POSES))
+        self.assertLessEqual(set(avatar.MORE), {s["pose"] for m in motion.builtin() for s in m["flat"]})
+        for m in motion.builtin():  # 9장뿐인 캐릭터에서도 상황마다 서로 다르게 보인다
+            twins = [x["id"] for x in motion.builtin() if x["when"] == m["when"] and self.flow(x, close) == self.flow(m, close)]
+            self.assertEqual([m["id"]], twins)
+        self.assertEqual(set(avatar.POSES), set(motion.SCHEMA["properties"]["motions"]["items"]["properties"]["flat"]["items"]["properties"]["pose"]["enum"]))  # 캐릭터의 모션은 9장으로만 만들게 한다
+
+    def flow(self, m, close):
+        return [k for k, _ in groupby(close.get(s["pose"], s["pose"]) for s in m["flat"])]
 
     def test_situation_comes_from_the_words_when_model_does_not_choose(self):
         show, _ = run(make())
@@ -236,10 +252,15 @@ class Studio(unittest.TestCase):
             seen = ws.receive_json()["character"]
         self.assertEqual({*avatar.POSES, "base"} - {"bow"}, set(seen["poses"]))
         self.assertEqual("2d", seen["kind"])  # 3D 파일이 없으면 2D다
+        # 더 있으면 좋은 자세는 부탁할 때만 만든다
+        now = self.ask("GET", "avatars")
+        self.assertEqual((set(avatar.POSES), set(avatar.MORE)), (set(now["names"]), set(now["more"])))
+        self.assertIn("open", self.poses(key, ["open"])["poses"])
+        self.assertEqual(10, self.astra.used)
         # 하나만 다시 만든다
         again = self.poses(key, ["bow"])
         self.assertTrue(again["poses"]["bow"]["on"])
-        self.assertEqual(10, self.astra.used)
+        self.assertEqual(11, self.astra.used)
         self.ask("DELETE", f"avatars/{key}")
         self.assertEqual([], self.ask("GET", "avatars")["saved"])
         self.assertEqual("/art/salgu.webp", self.ask("GET", "show")["setup"]["character"]["image"])

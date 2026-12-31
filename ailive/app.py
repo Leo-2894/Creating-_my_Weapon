@@ -27,7 +27,7 @@ from PIL import Image
 
 from . import cutout, files, motion, persona, script
 from .astra import Astra, AstraDown
-from .avatar import EXTRAS, POSES, Avatars
+from .avatar import EXTRAS, MORE, POSES, Avatars
 from .brain import USAGE, Brain, Money
 from .goods import Goods
 from .show import STAGE, Show, dump
@@ -361,7 +361,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
 
     async def avatars_now(show):
         a = app.state.avatars
-        return {"login": await a.astra.ready(), "used": a.astra.used, "most": a.astra.most, "names": {k: v[0] for k, v in POSES.items()}, "saved": a.all(), "making": app.state.making,
+        return {"login": await a.astra.ready(), "used": a.astra.used, "most": a.astra.most, "names": {k: v[0] for k, v in POSES.items()}, "more": {k: v[0] for k, v in MORE.items()}, "saved": a.all(), "making": app.state.making,
                 "motions": [{**m, "own": i >= len(motion.builtin())} for i, m in enumerate(show.motions)], "whens": motion.WHEN, "style": motion.STYLE}
 
     @app.get("/api/host/avatars")
@@ -390,7 +390,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     async def make_poses(key: str, request: Request, show=Depends(host)):
         draft_only(show)
         a, names = saved_avatar(key), (await request.json()).get("names")
-        if not isinstance(names, list) or not names or any(n not in (*POSES, *EXTRAS) for n in names):
+        if not isinstance(names, list) or not names or any(n not in (*POSES, *MORE, *EXTRAS) for n in names):
             raise HTTPException(422, "모르는 자세입니다.")
         if not await a.astra.ready():
             raise HTTPException(409, "로그인 필요")

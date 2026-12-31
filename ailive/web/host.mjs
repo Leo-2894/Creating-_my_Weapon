@@ -15,7 +15,7 @@ let form = null; // 고치고 있는 준비 내용
 let lines = null; // 고치고 있는 대본
 let link = null;
 const preview = (window.__performer = createPerformer($('preview'), { onKind: (kind, why) => { $('bodyInfo').textContent = why; } }));
-let studio = { saved: [], names: {}, login: true, used: 0, most: 0, motions: [], whens: {}, style: {} }; // 저장한 캐릭터, 자세, 모션, 로그인 상태
+let studio = { saved: [], names: {}, more: {}, login: true, used: 0, most: 0, motions: [], whens: {}, style: {} }; // 저장한 캐릭터, 자세, 모션, 로그인 상태
 let trying = null;
 let catalog = []; // 상품 목록
 
@@ -173,9 +173,9 @@ $('hear').onclick = act(async () => {
   await sample.play();
 });
 function drawStudio(a) {
-  const { names, login, used, most, whens } = studio;
+  const { names, more, login, used, most, whens } = studio;
   const work = a?.work ?? {};
-  const [doing, busy] = [Object.keys(names).filter((n) => work[n] === '만드는 중').length, Object.values(work).includes('만드는 중')];
+  const [doing, busy] = [Object.keys({ ...names, ...more }).filter((n) => work[n] === '만드는 중').length, Object.values(work).includes('만드는 중')];
   const bare = form.character.kind === '3d' && !Object.keys(a?.poses ?? {}).length; // 3D만 있으면 자세 그림은 없어도 된다
   $('poses').hidden = $('makePoses').hidden = bare;
   $('flatMouth').hidden = bare || Object.keys(a?.poses ?? {}).length > 0; // 자세마다 입의 자리가 따로 있다
@@ -192,9 +192,9 @@ function drawStudio(a) {
     work.motions && work.motions !== '만드는 중' && `이 캐릭터의 모션을 만들지 못해 기본 모션으로 방송합니다. ${work.motions}`, `오늘 만든 그림 ${used}장, 하루 한도 ${most}장`].filter(Boolean).join('\n');
   $('makeMotions').textContent = a?.motions.length ? '모션 다시 만들기' : '이 캐릭터의 모션 만들기';
   $('makeMotions').disabled = !login || work.motions === '만드는 중';
-  $('poses').replaceChildren(...(a ? Object.entries(names).map(([n, label]) => {
+  $('poses').replaceChildren(...(a ? Object.entries({ ...names, ...more }).map(([n, label]) => {
     const [p, work] = [a.poses[n], a.work[n]];
-    const shot = el('div', { className: `shot${p && !p.on ? ' off' : ''}` }, ...(p ? [el('img', { src: p.url, alt: `${label} 자세` })] : [work ?? '없음']));
+    const shot = el('div', { className: `shot${p && !p.on ? ' off' : ''}` }, ...(p ? [el('img', { src: p.url, alt: `${label} 자세` })] : [work ?? (more[n] ? '없어도 됩니다' : '없음')]));
     if (p?.mouth) shot.append(Object.assign(el('i'), { style: `left:${p.mouth.x * 100}%;top:${p.mouth.y * 100}%` }));
     if (p) shot.onclick = act(async (e) => {
       const box = shot.getBoundingClientRect();

@@ -56,6 +56,17 @@ test('말하는 동안에만 입이 움직인다', () => {
   assert.equal(pose(null, 5).talking, false);
 });
 
+test('더 있으면 좋은 자세의 그림이 없으면 뜻이 가까운 자세로 대신하고, 그 그림도 없으면 기본 그림을 그 자세처럼 움직인다', () => {
+  const at = (name, has) => pose({ ...SAY, moves: { flat: [{ ...FLAT, pose: name, s: 1 }] } }, 1150, has);
+  const nine = ['idle', 'talk', 'greet', 'show', 'nod', 'think', 'bow', 'surprised', 'sorry'];
+  for (const [name, close] of Object.entries({ open: 'surprised', laugh: 'nod', shy: 'nod', listen: 'think', right: 'talk', cheer: 'surprised' })) {
+    assert.equal(at(name, () => true).pose, name);
+    assert.deepEqual(at(name, (n) => nine.includes(n)), at(close, (n) => nine.includes(n)));
+    assert.deepEqual(at(name), at(close)); // 그림이 한 장뿐인 캐릭터와 3D
+  }
+  assert.ok(at('cheer').y < 0);
+});
+
 test('모션의 자세를 차례로 하고, 끝나면 마지막 자세에 잠깐 머문 뒤 기본으로 돌아간다', () => {
   const at = (t) => pose(SAY, 1000 + t, () => true);
   assert.deepEqual([at(-1), at(0), at(99), at(100), at(900), at(1200)].map((p) => p.pose), ['idle', 'greet', 'greet', 'bow', 'bow', 'idle']);

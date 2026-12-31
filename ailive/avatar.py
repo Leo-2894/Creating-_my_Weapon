@@ -30,6 +30,16 @@ POSES = {
     "surprised": ("놀람", "두 손을 가슴 높이로 들고 눈을 크게 뜬다. 입은 다문다. 기쁘게 놀란 표정이다."),
     "sorry": ("아쉬움", "두 손을 앞에 모으고 눈썹을 내려 아쉬워한다. 고개를 살짝 기울인다. 입은 다문다."),
 }
+# 더 있으면 좋은 자세. 부탁할 때만 만들고, 없으면 화면이 가까운 자세로 대신한다(web/core/stage.mjs의 CLOSE)
+MORE = {
+    "open": ("두 손 벌리기", "팔꿈치를 굽혀 두 손을 배 높이에서 몸 너비보다 넓게 양옆으로 벌리고, 손바닥을 마주 보게 해 \"이만해요\" 하고 크기를 보여 준다. "
+             "두 손은 몸의 바깥쪽에 있어 몸을 가리지 않는다. 몸의 방향은 원본과 같다. 얼굴은 정면을 본다. 표정은 밝고 입은 다문다."),
+    "laugh": ("활짝 웃기", "두 손을 가슴 앞에 가볍게 모으고 눈을 감아 웃는 눈으로 활짝 웃는다. 입은 다문 채 입꼬리만 크게 올린다. 이가 보이지 않는다. 손이 입을 가리지 않는다."),
+    "shy": ("볼에 손 대기", "한 손을 볼 옆에 가볍게 대고 쑥스럽게 웃는다. 볼이 조금 붉다. 다른 팔은 편하게 내린다. 입은 다문다. 손이 입을 가리지 않는다."),
+    "listen": ("귀에 손 대기", "한 손을 펴서 귀 뒤에 대고 고개를 그쪽으로 조금 기울여 귀를 기울인다. 다른 팔은 편하게 내린다. 표정은 궁금해하며 밝고 입은 다문다. 손이 얼굴을 가리지 않는다."),
+    "right": ("오른쪽 가리키기", "그림의 오른쪽을 향해 팔을 옆으로 뻗어 손바닥을 펴고 오른쪽을 가리킨다. 그림에서 왼쪽에 있는 팔은 편하게 내린다. 얼굴은 정면을 본다. 표정은 밝고 입은 다문다."),
+    "cheer": ("두 팔 들기", "두 팔을 굽혀 두 손을 머리 양옆으로 들고 기뻐한다. 손은 가볍게 주먹을 쥐고, 머리끝보다 높이 올리지 않는다. 옷은 모두 원본과 같은 자리에 있고 위로 들리지 않는다. 표정은 활짝 웃고 입은 다문다."),
+}
 KEYS = {"초록 #00FF00": (0, 255, 0), "자홍 #FF00FF": (255, 0, 255)}
 TALL, WIDE = 1024, 820  # 맞춘 그림의 크기
 EXTRAS = ("motions", "voice")  # 자세 말고 캐릭터마다 만드는 것
@@ -334,7 +344,7 @@ class Avatars:
     async def make(self, key, names):
         """자세와 모션, 목소리를 만든다. 만드는 중인 것은 건너뛴다. 하나가 안 되어도 나머지는 만든다."""
         work = self.work.setdefault(key, {})
-        names = [n for n in names if n in (*POSES, *EXTRAS) and work.get(n) != "만드는 중"]
+        names = [n for n in names if n in (*POSES, *MORE, *EXTRAS) and work.get(n) != "만드는 중"]
         work.update(dict.fromkeys(names, "만드는 중"))
         done = []
 
@@ -356,7 +366,7 @@ class Avatars:
                 raise
 
         async def poses():
-            rest = [n for n in names if n in POSES]
+            rest = [n for n in names if n not in EXTRAS]
             if rest and not self.info(key).get("cut") and solid(self.base(key)):  # 배경이 있으면 기본 자세부터 배경 없이 그려 나머지의 원본으로 쓴다
                 await one("idle")
                 if "idle" not in done:
@@ -379,15 +389,16 @@ class Avatars:
                 work.pop(name)
 
     async def _make(self, key, name):
+        label, how = {**POSES, **MORE}[name]
         base = self.base(key)
         color = pick_key(base)
         flat = Image.new("RGBA", base.size, (255, 255, 255, 255))
         flat.alpha_composite(base)
         out = io.BytesIO()
         base.save(out, "PNG")
-        raw = await self.astra.draw(name, out.getvalue(), f"""내장 그림 도구(image_gen)로 첨부한 캐릭터를 고쳐 그림 한 장만 만들어라. 라이브 판매 방송 진행자의 "{POSES[name][0]}" 자세다.
-- 같은 사람으로 보이게 얼굴, 머리 모양과 색, 장신구, 옷, 신발, 그림체, 몸 비율을 그대로 둔다. 옷 길이와 노출을 바꾸지 않는다.
-- 자세: {POSES[name][1]} 다리와 발은 원본과 같은 모양, 같은 자리다.
+        raw = await self.astra.draw(name, out.getvalue(), f"""내장 그림 도구(image_gen)로 첨부한 캐릭터를 고쳐 그림 한 장만 만들어라. 라이브 판매 방송 진행자의 "{label}" 자세다.
+- 같은 사람으로 보이게 얼굴, 머리 모양과 색, 장신구, 옷, 신발, 그림체, 몸 비율을 그대로 둔다. 옷 길이와 노출을 바꾸지 않는다. 원본에서 팔에 가려졌던 곳은 옷감을 그대로 잇고, 원본에 없는 띠, 주머니, 단추, 무늬를 더하지 않는다.
+- 자세: {how} 다리와 발은 원본과 같은 모양, 같은 자리다.
 - 머리끝부터 신발까지 모두 보이고 원본과 같은 비율의 화면에서 같은 크기, 같은 자리에 선다. 손과 머리카락이 화면 밖으로 잘리지 않는다.
 - 배경은 무늬와 그림자가 없는 순수한 {color} 한 색. 글자 없음.
 - 도구가 준 크기 그대로 둔다. 줄이거나 다른 코드로 다시 그리지 않는다.""")

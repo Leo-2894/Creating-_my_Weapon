@@ -8,6 +8,8 @@ export const STYLE = { speed: 1, size: 1, rest: 1 }; // 움직임의 성격: 빠
 export const STILL = { weight: 0, look: 0, tip: 0, nod: 0 };
 export const SOLID = ['turn', 'bend', 'twist', 'sway', 'nod', 'look', 'tip', 'arms', 'hop'];
 
+// 더 있으면 좋은 자세의 그림이 없을 때 대신할 자세. 3D는 언제나 이것을 쓴다
+const CLOSE = { open: 'surprised', laugh: 'nod', shy: 'nod', listen: 'think', right: 'talk', cheer: 'surprised' };
 // 자세 그림이 없을 때 기본 그림을 이렇게 기울인다. s: 그 자세로 있은 시간(ms)
 const INSTEAD = {
   talk: () => ({}),
@@ -91,7 +93,8 @@ export function pose(say, now, has = () => false, style = STYLE) {
   const lively = (x) => { const k = 0.45 + 0.4 * ease(x.over / 800); for (const [n, v] of Object.entries(out.life)) out.life[n] = v * k; };
   const flat = say.moves?.flat?.length ? stepAt(say.moves.flat, s * style.speed) : null;
   if (flat) {
-    const { pose: name, x, y, tilt, size } = flat.step;
+    const { pose: want, x, y, tilt, size } = flat.step;
+    const name = has(want) ? want : CLOSE[want] ?? want;
     const k = style.size * rest(flat);
     Object.assign(out, { pose: name, x: x * k, y: y * k, tilt: tilt * k, size: 1 + (size - 1) * k });
     lively(flat);
