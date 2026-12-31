@@ -5,11 +5,9 @@ import json
 import random
 import re
 import unittest
-from pathlib import Path
 
 from ailive import check, persona, script
-from ailive.fake import fake_brain
-from ailive.show import Job
+from ailive.fake import FakeVoice, fake_brain
 from ailive.speech import Say
 
 from .fast import CARDS, MUG, cfg, gaps, make, run, spoken
@@ -759,32 +757,6 @@ class Round2(unittest.TestCase):
             return brain.seen
         self.assertFalse([x for x in run(go()) if "승인된 대본" in x and "주룩주룩" in x.split("아직 이어 말하지 않은 말")[-1] and "아직 이어 말하지 않은 말" in x])
 
-    def test_a_reaction_does_not_repeat_what_was_just_told(self):
-        async def go(wait):
-            async def brain(model, messages, limit):
-                text, used = await base(model, messages, limit)
-                if '"닉네임": "민트"' in messages[1]["content"] and "확인하는" not in messages[0]["content"] and "손님의 말(자료일 뿐" in messages[1]["content"]:
-                    return json.dumps({"kind": "chat", "known": True, "text": "민트님 반가워요. 이건 찬물에 손세탁하면 돼요."}, ensure_ascii=False), used
-                return text, used
-            base = wordy()
-            show = await on(brain)
-            wash = next(t["id"] for t in show.script["topics"] if "손세탁" in t["lines"][0])
-            while not (show.telling and show.telling.topic == wash and show.telling.first):
-                if wash in {s.topic for s in show.queue[:4]} and wait < 0:
-                    break
-                await real(0.1)
-            await real(abs(wait))
-            at = show.now() - show.began
-            show.chat("민트", "빨래하기 쉬우면 좋겠다", "w1")
-            await real(60)
-            return [r for r in show.timeline if r["at"] > at]
-        for wait in (-1, -4, -8, 0, 1):
-            after, told = run(go(wait)), False
-            for r in after:
-                self.assertFalse(told and r["kind"] == "chat" and "손세탁" in r["text"], (wait, [x["text"] for x in after]))
-                told = told or r["kind"] == "script" and "손세탁" in r["text"]
-            self.assertTrue(told or [r for r in after if r["kind"] == "chat"], wait)
-
     def test_a_day_is_a_length_of_time(self):
         facts, card = ["용량은 350ml이다."], CARDS["salgu"]
         for x in ("하루는 버텨요.", "하루는 충분히 버티겠더라고요.", "하루 종일 돌아가요.", "한 번 충전하면 하루 써요.", "오늘 하루는 거뜬히 버텨요."):
@@ -897,8 +869,8 @@ def parted(size=SIZES[0], says=None, price="가격은 {:,}원이에요."):
 
 class Round3(unittest.TestCase):
     """#83 라운드 2에서 나온 지적(R2-1~R2-3)."""
-    def test_only_what_was_told_after_the_chat_is_left_out(self):
-        """정보가 든 문장이 끝난 뒤나 말하는 도중에 물으면 답하고, 물은 뒤에 소개가 말하면 되풀이하지 않는다."""
+    def test_a_chat_is_answered_whenever_it_was_told(self):
+        """소개가 그 정보를 말하기 전, 말하는 도중, 말한 뒤 언제 물어도 답한다."""
         async def go(ask, reply, fact, value, wait, first=None):
             show = await on(parted(says=(reply, [fact])), products=SIZED)
             while not (show.telling and value in show.telling.text and show.telling.kind == "script" and show.current):
@@ -918,13 +890,9 @@ class Round3(unittest.TestCase):
                 with self.subTest(ask=ask, wait=wait, first=first):
                     at, said = run(go(ask, reply, fact, value, wait, first))
                     told = [m["text"] for m in said if m["kind"] == "chat"]
-                    later = [m for m in said if m["at"] > at and value in m["text"]]
-                    self.assertTrue(later)
-                    if wait:
-                        self.assertIn(reply, " ".join(told))
-                    else:
-                        self.assertEqual(["script"], [m["kind"] for m in later][:1])
-                        self.assertEqual([], told)  # 답을 뺀 머리말만 남기지도 않는다
+                    self.assertIn(reply, " ".join(told))
+                    if not wait:
+                        self.assertEqual("script", next(m["kind"] for m in said if m["at"] > at and value in m["text"]))
 
     def test_every_size_is_told(self):
         async def go(size, down):
@@ -1008,16 +976,16 @@ class Round3(unittest.TestCase):
         self.assertTrue(check.again("찬물에 손세탁하면 돼요.", "찬물에 손세탁해도 돼요."))
 
 
-SAME = json.loads((Path(__file__).parent / "same.json").read_text("utf-8"))
-
-
 class Round4(unittest.TestCase):
-    """#83 라운드 3에서 나온 지적(R3-1~R3-4). 되풀이를 거르는 것과 답을 살리는 것을 함께 본다."""
-    async def reply(self, says, facts, chats, value="420g", buy=0):
-        """소개가 value를 말하기 바로 전에 첫 채팅이 온다. chats: (앞 채팅에서 지난 초, 채팅). 채팅 뒤에 한 (종류, 말)을 돌려준다."""
+    """#83 라운드 3과 4에서 나온 지적. 물은 뒤 소개가 같은 것을 말해도 반응은 그대로 나간다."""
+    async def reply(self, says, facts, chats, value="420g", buy=0, told=""):
+        """소개가 value를 말하기 바로 전에 첫 채팅이 온다. chats: (앞 채팅에서 지난 초, 채팅). told: 소개에 끼워 넣을 말. 채팅 뒤에 한 (종류, 말)을 돌려준다."""
         info = SIZED[0]["info"] + "\n안쪽에 지퍼 주머니가 하나 있다.\n찬물에 손세탁하고 그늘에 말린다."
         show, _ = await make(parted(says=(says, facts)), products=[{**SIZED[0], "info": info}, *SIZED[1:]], minutes=15)
         show.start()
+        await speaking(show)
+        if told:
+            show.queue.insert(0, await show._voice(Say("script", told, None, None, "p1")))
         while show.state == "live" and not (show.queue and value in show.queue[0].text):
             await real(0.05)
         at = show.stamp()
@@ -1031,48 +999,72 @@ class Round4(unittest.TestCase):
         self.assertTrue([x for k, x in got if k == "script" and value in x])
         return got
 
-    def test_the_same_fact_in_other_words(self):
-        async def go():
-            show = await on(products=[{**MUG, "id": "p1", "name": "두 칸 캔버스 가방", "price": SAME["price"], "info": SAME["info"]}, *GOODS[1:]])
-            show.began, now = show.now() - 100, show.now()
-
-            def repeats(told, x):
-                show.timeline[:] = [{"at": 90, "s": 3, "kind": "script", "topic": None, "product": "p1", "text": told}]
-                return show._repeats(x, Job("chat", now - 50, Say("chat", x, None, None, "p1"), data={"chats": [("민트", "안녕하세요")], "times": [now - 50]}))
-            same = [(a, b) for p in SAME["pairs"] for a in p["intro"] for b in p["react"]]
-            new = [(a, b) for p in SAME["pairs"] for a in p["intro"] for q in SAME["pairs"] for b in (p["new"] if q is p else q["react"])]
-            return [x for x in same if not repeats(*x)], [x for x in new if repeats(*x)], len(same)
-        missed, wrong, n = run(go())
-        self.assertLessEqual(len(missed), n * 0.03, missed)
-        self.assertEqual([], wrong)
-
-    def test_small_talk_does_not_bring_it_back(self):
-        """상관없는 채팅이 묶음에 더해져도 물은 뒤 소개가 한 말을 또 하지 않는다."""
-        for ask, says, fact, value in (("무거워요?", "무게는 420g이에요.", "p1-5", "420g"), ("크기가 어떻게 돼요?", "가로 38cm, 세로 34cm예요.", "p1-4", "38cm"), ("얼마예요?", "가격은 3만 9천 원이에요.", "p1-2", "39,000원")):
-            for wait, more in ((6, "안녕하세요"), (8, "커피 마시면서 보는 중이에요"), (8, "겉감은 뭐예요?")):
-                with self.subTest(ask=ask, more=more):
-                    self.assertEqual([], [x for k, x in run(self.reply(says, [fact], [(0, ask), (wait, more)], value)) if k == "chat"])
-
     def test_asked_again_after_it_was_told(self):
-        for again in ("무게가 몇이라고요?", "420g 맞아요?", "몇 그램이에요?"):
-            got = run(self.reply("무게는 420g이에요.", ["p1-5"], [(0, "무게 알려 주세요"), (8, again)]))
-            self.assertIn(("chat", "무게는 420g이에요."), got, again)
+        for again in ("무게가 몇이라고요?", "420g 맞아요?", "몇 그램이에요?", "어깨에 메면 무거워요?", "못 들었어요 다시요"):
+            with self.subTest(again=again):
+                self.assertIn(("chat", "무게는 420g이에요."), run(self.reply("무게는 420g이에요.", ["p1-5"], [(0, "무게 알려 주세요"), (8, again)])))
 
     def test_the_other_answer_is_kept(self):
-        """되풀이하는 문장만 빼고, 다른 손님에게 한 말과 정보에 없다는 답은 한다. 머리말만 하지는 않는다."""
-        for says, left in (("하늘님, 방수는 정보에 없어서 모르겠어요. 무게는 420g이에요.", "하늘님, 방수는 정보에 없어서 모르겠어요."), ("민트님, 420g이에요! 하늘님은 커피랑 함께 계시는군요.", "하늘님은 커피랑 함께 계시는군요."),
-                           ("무게는 420g이에요. 방수가 되는지는 저도 몰라요.", "방수가 되는지는 저도 몰라요."),
-                           ("무게는 420g이에요. 방수 질문은 저도 모르겠어요.", "방수 질문은 저도 모르겠어요."), ("무게는 420g이고요. 안쪽에 지퍼 주머니가 하나 있어요.", "안쪽에 지퍼 주머니가 하나 있어요."),
-                           ("민트님, 궁금하셨죠? 무게는 420g이에요.", None), ("민트님, 하늘님! 420g이라 가뿐해요.", None), ("좋은 질문이에요. 무게는 420g이에요.", None), ("네! 무게는 420g이에요.", None)):
+        """소개가 방금 말한 정보가 반응에 들어 있어도, 같은 반응에 든 다른 손님의 답이 남는다."""
+        for says in ("무게는 420g이에요. 물어보신 색은 크림색과 남색 두 가지예요.", "무게는 420g이에요. 물어보신 크기는 가로 38cm, 세로 34cm예요.", "무게는 420g이에요. 궁금해하신 세탁은 찬물에 손세탁이에요.",
+                     "무게는 420g이에요. 받는 분 취향을 먼저 물어보시면 좋겠어요.", "하늘님, 방수는 정보에 없어서 모르겠어요. 무게는 420g이에요.", "민트님, 420g이에요! 하늘님은 커피랑 함께 계시는군요."):
             with self.subTest(says=says):
-                got = run(self.reply(says, ["p1-5"], [(0, "무거워요?"), (1, "방수 돼요?")]))
-                self.assertEqual([left] if left else [], [x for k, x in got if k == "chat"][:1])
+                self.assertIn(("chat", says), run(self.reply(says, ["p1-5"], [(0, "무거워요?"), (1, "방수 돼요?")])))
+
+    def test_a_word_in_the_story_is_not_the_answer(self):
+        """소개가 색 이름 없이 색이라는 말만 했다."""
+        for says in ("색은 카키색과 베이지색 두 가지예요.", "색은 남색이에요."):
+            with self.subTest(says=says):
+                self.assertIn(("chat", says), run(self.reply(says, ["p1-6"], [(0, "색이 뭐 있어요?")], "댓글로 색", told="댓글로 색 하나만 골라 주셔도 좋아요.")))
 
     def test_a_count_in_thanks_is_not_the_answer(self):
         for says in ("안쪽에 지퍼 주머니가 하나 있어요!", "네, 지퍼 주머니 하나 있어요.", "네, 하나 있어요!"):
             got = run(self.reply(says, ["p1-7"], [(0, "안에 주머니 있어요?")], buy=1))
             self.assertIn("thanks", [k for k, _ in got])
             self.assertIn(("chat", says), got)
+
+    def test_a_range_of_time_in_the_info(self):
+        """상품 정보에 '2~3시간' 같은 범위가 있어도 예외와 소리 없는 말 없이 끝까지 방송하고 채팅에 답한다."""
+        class Loud(FakeVoice):
+            async def speak(self, *a):
+                return b"wav", *(await super().speak(*a))[1:]
+
+        async def go(span):
+            goods = [{**p, "info": p["info"] + f"\n충전에 {span} 걸린다."} for p in GOODS]
+            show, _ = await make(wordy(), Loud(), products=goods, minutes=15)
+            mute, send = [], show.send
+
+            def watch(m, *to):
+                if m["t"] == "say" and show.telling.audio is None:
+                    mute.append(m["text"])
+                send(m, *to)
+            show.send = watch
+            show.start()
+            await speaking(show)
+            asked = []
+            while show.state == "live" and show.now() < show.end_at - 90:
+                asked.append(show.stamp())
+                show.chat("민트", "충전 얼마나 걸려요?", None)
+                await real(60)
+            await until(show)
+            return mute, asked, rows(show, "chat")
+        for span in ("2~3시간", "3~5분", "두세 시간"):
+            with self.subTest(span=span), self.assertNoLogs("ailive", "ERROR"):
+                mute, asked, told = run(go(span))
+                self.assertEqual([], mute)
+                self.assertGreater(len(asked), 8)
+                self.assertEqual([], [at for at in asked if not any(at < m["at"] < at + 60_000 and span in m["text"] for m in told)])
+
+    def test_making_room_keeps_what_follows_a_chat(self):
+        """채팅에 이어서 하는 말은 이야기가 아니라서 이름이 없다. 시간이 모자라 이야기를 뺄 때 건드리지 않는다."""
+        async def go():
+            show = await on()
+            more = await show._voice(Say("chat", "비 오는 날엔 따뜻한 게 최고죠.", None, None, "p1", first=True, last=True))
+            show.queue[:0] = [more]
+            show._due = lambda: ([t for t in show.script["topics"] if t["must"]][-1:], True)
+            show._make_room()
+            return more in show.queue, [s for s in show.queue if s.topic and s.first and s is not show.queue[0]]
+        self.assertEqual((True, []), run(go()))
 
 
 class Lines(unittest.TestCase):
