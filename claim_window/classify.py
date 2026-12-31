@@ -30,12 +30,12 @@ def main():
     cuts = report["기준 점수"]
     tuned = (here / "data" / "조정.jsonl").read_text(encoding="utf-8").splitlines()
     louds = louder(cuts, report["점수"], [json.loads(line)["kind"] for line in tuned])
-    mild = load(here / WORDS).mild
+    curses = load(here / WORDS)
     tok = AutoTokenizer.from_pretrained(run / "model", local_files_only=True)
     model = AutoModelForSequenceClassification.from_pretrained(run / "model", local_files_only=True).eval()
 
     def look(lines, chat=False):
-        asked = asks([mild.sub(" ", line) for line in lines], chat)  # 약한 말은 코드가 경고만 한다
+        asked = asks(curses.eased(lines), chat)
         told = iter(score(model, tok, [t for texts in asked for t in texts], "cpu"))
         seen = []
         for texts in asked:

@@ -146,6 +146,7 @@ class Curses:
         self.carry = re.compile(words["carry"])  # 앞줄이 이 말로 끝나면 다음 줄로 이어지는 말이다("제일 잘 / 나가")
         self.parent = re.compile(words["parent"])  # 부르는 말과 부모를 낮춰 부르는 말이 이어진 것
         self.mild = re.compile(words["mild"])  # 짜증 내는 약한 말. 소리는 끄지 않고 경고만 한다
+        self.person = re.compile(words["person"])  # 사람을 낮춰 부르는 말. 약한 말과 같이 쓰면 혼잣말이 아니다
         self.surname = words["surname"]
         self.pairs = set(words["pairs"])  # 온전한 낱말로 이루어졌지만 이으면 욕인 말
         self.allowed = tuple(words["allowed"])
@@ -287,6 +288,11 @@ class Curses:
             if self.spaced(tokens, i, j):
                 return True
         return False
+
+    def eased(self, lines):
+        """혼잣말로 짜증 낸 약한 말을 뺀 줄들. 약한 말은 코드가 경고만 하므로 분류기가 그 말로 소리를 끄지 않게 한다.
+        같은 줄이나 바로 다음 줄에 사람을 낮춰 부르는 말이 있으면 그대로 둔다."""
+        return [line if self.person.search(" ".join(lines[n:n + 2])) else self.mild.sub(" ", line) for n, line in enumerate(lines)]
 
     @staticmethod
     def restored(line):

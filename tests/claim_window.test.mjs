@@ -384,13 +384,13 @@ test('확실한 말이 나오면 경고를 지우고 끈다. 꺼진 동안의 �
   assert.ok(!sound.off);
 });
 
-test('욕설 목록은 애매한 줄 너머의 앞줄까지 이어 본다. 분류기도 끝난 애매한 줄은 이어 준다', async (t) => {
+test('욕설 목록은 애매한 줄 너머의 앞줄까지 이어 본다. 분류기에는 경고한 줄을 이어 주지 않는다', async (t) => {
   const listed = [];
   const { sound, say, asked, pass } = start(t, { list: async (lines) => { listed.push(lines); return { kinds: [], loud: false }; } });
   await say('하나~');
   await say('애매한 [몸]');
   await say('셋');
-  assert.deepEqual([listed.at(-1), asked.at(-1)], [['하나~', '애매한 [몸]', '셋'], ['하나~', '애매한 [몸]', '셋']]);
+  assert.deepEqual([listed.at(-1), asked.at(-1)], [['하나~', '애매한 [몸]', '셋'], ['셋']]);
   await say('확실한 [몸]');
   await say('다섯');
   assert.deepEqual([listed.at(-1), asked.at(-1)], [['다섯'], ['다섯']]);
@@ -400,6 +400,23 @@ test('욕설 목록은 애매한 줄 너머의 앞줄까지 이어 본다. 분�
   assert.deepEqual([sound.off, sound.soft], [false, ['몸']]);
   await say('색은 두 가지예요');
   assert.deepEqual([listed.at(-1), asked.at(-1), sound.lines.at(-1).kinds], [['애매한 [몸]~', '색은 두 가지예요'], ['색은 두 가지예요'], []]);
+});
+
+test('경고한 문장 뒤의 짧은 대답에 경고가 다시 뜨지 않는다. 끝나지 않은 뒷말이 남은 줄은 이어 묻는다', async (t) => {
+  const { sound, say, asked, pass } = start(t);
+  await say('애매한 [몸]');
+  pass(6000);
+  await say('네');
+  assert.deepEqual([asked.at(-1), sound.lines.at(-1).kinds, sound.soft], [['네'], [], ['몸']]);
+  pass(DONE_MS - 6000);
+  assert.deepEqual([sound.off, sound.soft], [false, []]); // 처음 경고한 때부터 센다
+
+  const asks = [];
+  const answers = [[{ kinds: ['몸'], loud: false, top: ['몸', 0.3] }, seen()], [seen('보장'), { kinds: [], loud: false, top: null }]];
+  const two = start({ mock: { timers: { enable() {}, tick() {} } } }, { look: async (lines) => { asks.push(lines); return answers.shift(); } });
+  await two.say('애매한 말이에요 그리고 이건'); // 한 줄에 끝난 문장과 끝나지 않은 뒷말이 있다
+  await two.say('약속해요');
+  assert.deepEqual([asks.at(-1), two.sound.words], [['애매한 말이에요 그리고 이건', '약속해요'], ['보장']]);
 });
 
 test('끝나지 않은 문장은 끝난 뒤의 답으로 끌지 경고만 할지 정한다. 약한 말은 그 확인을 끝내지 않는다', async (t) => {

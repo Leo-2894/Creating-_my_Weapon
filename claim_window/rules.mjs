@@ -91,7 +91,7 @@ export class Sound {
     // 소리를 끈 줄과 그 앞은 잇지 않는다. 앞줄 때문에 새 줄이 또 걸린다. 채팅은 줄마다 쓴 사람이 달라서 잇지 않는다
     const recent = chat ? [] : this.before.filter((front) => said - front.said < JOIN_MS);
     const joined = (cut) => [...recent.slice(recent.findLastIndex(cut) + 1).map((front) => front.text), text];
-    const line = { id: ++this.tally.lines, text, typed, said, state: 'wait', kinds: [], loud: false, open: false, top: null, ms: null, chat, held: false, marked: false };
+    const line = { id: ++this.tally.lines, text, typed, said, state: 'wait', kinds: [], loud: false, told: false, top: null, ms: null, chat, held: false, marked: false };
     if (!chat) this.before = [...recent, line];
     this.lines = [...this.lines, line].slice(-5);
     // 목록의 답은 바로 와서, 분류기를 기다리지 않고 먼저 쓴다
@@ -102,7 +102,7 @@ export class Sound {
     // 말한 차례대로 묻고 쓴다. 앞줄이 걸렸는지 알아야 어디부터 붙일지 안다
     this.#queue = this.#queue.then(async () => {
       if (turn !== this.turn) return;
-      const [found, seen] = await Promise.all([listed, this.ask.look(joined((front) => front.loud || front.open), chat)]);
+      const [found, seen] = await Promise.all([listed, this.ask.look(joined((front) => front.loud || front.told), chat)]);
       if (turn === this.turn) this.#answer(line, found, seen);
     });
     this.changed();
@@ -127,6 +127,7 @@ export class Sound {
       line.top = [done.top, rest.top].filter(Boolean).sort((a, b) => b[1] - a[1])[0] ?? null;
       if (done.top && !line.chat) this.#settle(); // 기다리던 문장이 끝났다. 붙인 답을 쓴다
       this.#caught(line, done);
+      if (done.kinds.length && !rest.top) line.told = true; // 끝난 문장의 답을 냈다. 다음 줄에 붙이면 같은 말이 또 걸린다
       if (rest.top && !line.loud) this.#hold(line, rest);
     }
     // 걸린 말 뒤에 사과했으면 푼다. 이 줄보다 늦게 걸린 말이 있으면 풀지 않는다.
@@ -141,10 +142,10 @@ export class Sound {
     if (!this.held && !found.kinds.length) return;
     if (this.held) this.held.line.held = false;
     else this.#later('wait', Math.max(0, line.said + WAIT_MS - this.now()), () => {
-      const { line: last, found: told } = this.held;
+      const { line: last, found: answer } = this.held;
       this.#settle();
-      last.open = told.kinds.length > 0; // 끝나지 않은 채로 걸었다. 다음 줄에 붙이면 같은 말이 또 걸린다
-      this.#caught(last, told);
+      last.told = answer.kinds.length > 0; // 끝나지 않은 채로 답을 냈다
+      this.#caught(last, answer);
       this.changed();
     });
     line.held = true;

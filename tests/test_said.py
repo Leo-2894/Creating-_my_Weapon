@@ -13,7 +13,7 @@ CURSES = Curses({
     "exact": ["바돌", "나쁜말"], "first": ["ㅂㄷ"], "sound": ["바돌", "나쁜말"], "free": [], "pairs": [], "allowed": ["바돌이"],
     "known": ["바다", "나쁜", "바둘"], "front": "이|아", "end": "(?:이|아|같은)?", "lead": "아|진짜|[가-힣]+(?:은|는)", "count": r"(?:\d|두|세|꽃|씨)$", "josa": "(?:은|는|이|가)$",
     "alone": ["두붑", "ㅛ"], "order": "(?:저리)?비켜(?:라|셈)?[아어]*", "must": ".*(?:라|셈)", "call": "좀|빨리|[가-힣]+님", "carry": "길을|잘|싹|[가-힣]+(?:가|이|에|면)|[가-힣]*개", "phrase": "꼭지 ?(?:없|돌)|(?:야|저) ?꼭지$", "surname": "김박",
-    "parent": r"(?<![가-힣])(?:네|너희)\s*두목(?:한테|이|야)*(?![가-힣])", "mild": r"(?<![가-힣])에잇(?![가-힣])",
+    "parent": r"(?<![가-힣])(?:네|너희)\s*두목(?:한테|이|야)*(?![가-힣])", "mild": r"(?<![가-힣])에잇(?![가-힣])", "person": r"두목(?:아|이)?(?![가-힣])",
 })
 
 
@@ -90,6 +90,14 @@ class CursesTest(unittest.TestCase):
         self.assertEqual([look([text]) for text in ("에잇 또 틀렸네", "에잇 바돌", "에잇이라는 상표예요")],
                          [{"kinds": [CURSE], "loud": False}, {"kinds": [CURSE], "loud": True}, {"kinds": [], "loud": False}])
 
+    def test_mild_word_is_kept_for_the_classifier_when_it_is_said_to_someone(self):
+        eased = CURSES.eased
+        for lines in (["에잇 저 두목아"], ["저 두목이 에잇"], ["에잇", "저 두목아"], ["에잇 / 두목"]):
+            self.assertEqual(eased(lines), lines)
+        self.assertEqual(eased(["에잇 또 틀렸네"]), ["  또 틀렸네"])
+        self.assertEqual(eased(["에잇", "색은 두 가지예요", "두목"]), [" ", "색은 두 가지예요", "두목"])  # 바로 다음 줄까지만 본다
+        self.assertEqual(eased(["두목", "에잇 또 틀렸네"]), ["두목", "  또 틀렸네"])
+
     def test_calling_and_a_parent_word(self):
         self.caught("네 두목", "네두목이야", "너희 두목한테 가", "이게 다 네/두목이야")
         self.passed("두목", "네 두목님", "네 두목나무", "동네 두목", "네 두목/색은 두 가지예요", "네/색은 두 가지예요 두목")
@@ -126,6 +134,12 @@ class RealWordsTest(unittest.TestCase):
         for kind, (want, items) in json.loads((SPEECH / "cases.json").read_text(encoding="utf-8")).items():
             with self.subTest(kind):
                 self.assertEqual([n for n, lines in enumerate(items) if curses.find(lines) != want], [])
+
+    def test_mild_words(self):
+        curses = load(SPEECH / WORDS)
+        for kind, items in json.loads((SPEECH / "mild.json").read_text(encoding="utf-8")).items():
+            with self.subTest(kind):
+                self.assertEqual([n for n, lines in enumerate(items) if (curses.eased(lines) == lines) != (kind == "사람에게")], [])
 
 
 class SentencesTest(unittest.TestCase):
