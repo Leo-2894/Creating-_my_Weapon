@@ -16,6 +16,7 @@ import uvicorn
 
 from audio_check.server import make_usage
 from claim_window import server
+from claim_window.classify import louder
 from tests.test_audio_check import TEAM
 from word_mute.server import Listener, without_aws
 
@@ -34,6 +35,13 @@ for line in sys.stdin:
 
 def fake(code=FAKE):
     return [sys.executable, "-X", "utf8", "-c", code]
+
+
+class LouderTest(unittest.TestCase):
+    def test_keeps_95_percent_of_what_is_caught_now(self):
+        scores = [[n / 100, 0.9] for n in range(100)] + [[1, 0]]
+        # "가"의 기준에 걸리는 40개(0.60~0.99) 가운데 38개를 남긴다. 기준에 못 미친 말과 다른 묶음의 말은 세지 않는다
+        self.assertEqual(louder({"가": 0.6, "나": 0.5}, scores, ["가"] * 99 + ["나", "나"]), {"가": 0.61, "나": 0.9})
 
 
 class ClassifierTest(unittest.TestCase):
@@ -81,7 +89,7 @@ class ClaimWindowTest(unittest.TestCase):
         self.dir = Path(folder.name)
         self.asked = []
         listener = Listener(TEAM, without_aws, make_usage(self.dir / "used.json", 1))
-        app = server.make_app(listener, lambda lines: self.asked.append(lines) or ["욕"] * ("목록" in lines[-1]), lambda texts, chat: [{"kinds": texts, "chat": chat}])
+        app = server.make_app(listener, lambda lines: self.asked.append(lines) or {"kinds": ["욕"] * ("목록" in lines[-1]), "loud": "목록" in lines[-1]}, lambda texts, chat: [{"kinds": texts, "chat": chat}])
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
@@ -99,7 +107,7 @@ class ClaimWindowTest(unittest.TestCase):
             return page.read().decode()
 
     def test_list_and_classifier(self):
-        self.assertEqual(json.loads(self.ask("/list", ["앞줄", "목록"])), {"kinds": ["욕"]})
+        self.assertEqual(json.loads(self.ask("/list", ["앞줄", "목록"])), {"kinds": ["욕"], "loud": True})
         self.assertEqual(self.asked, [["앞줄", "목록"]])
         self.assertEqual(json.loads(self.ask("/look", ["하나", "둘"])), {"seen": [{"kinds": ["하나", "둘"], "chat": False}]})
         self.assertTrue(json.loads(self.ask("/look", ["하나"], chat=True))["seen"][0]["chat"])

@@ -78,7 +78,7 @@ class Said(BaseModel):
 
 
 def make_app(listener, listed, classify):
-    """listed(줄들)는 마지막 줄이 욕설 목록이나 지정어에 걸린 까닭들을, classify(줄들, 채팅인가)는 분류기의 답이나 None을 돌려준다."""
+    """listed(줄들)는 마지막 줄이 욕설 목록이나 지정어에 걸린 까닭들과 소리를 끌 말인가를, classify(줄들, 채팅인가)는 분류기의 답이나 None을 돌려준다."""
     app = FastAPI(openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     one = threading.Lock()  # 목록 프로그램은 한 번에 하나만 답한다
@@ -86,7 +86,7 @@ def make_app(listener, listed, classify):
     @app.post("/list")
     def look_up(said: Said):
         with one:
-            return {"kinds": listed(said.lines)}
+            return listed(said.lines)
 
     @app.post("/look")
     def look(said: Said):
@@ -119,7 +119,7 @@ def main():
     match = team_code.Matcher(args.team, args.sha)
     classifier = Classifier([args.python, "-X", "utf8", str(HERE / "classify.py"), args.speech, args.run])
     print("" if classifier.ready else "분류기가 켜지지 않았어요. 목록에 있는 욕설만 걸어요.", flush=True)
-    app = make_app(Listener(team, open_stream, make_usage(args.usage, args.limit)), said_code.listed(match, said_code.load(Path(args.speech) / "words.json")), classifier)
+    app = make_app(Listener(team, open_stream, make_usage(args.usage, args.limit)), said_code.listed(match, said_code.load(Path(args.speech) / said_code.WORDS)), classifier)
     print(f"http://127.0.0.1:{args.port}/ 을 Chrome이나 Edge로 여세요. 끄려면 Ctrl+C", flush=True)
     try:
         uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False, log_level="warning")
