@@ -33,7 +33,6 @@ LASTS = re.compile(r"버티|버텨|돌아가|유지|지속|쓸 수|쓰실 수|�
 NOT_A_DAY = re.compile(r"^[^.!?]{0,12}?(?:힘들|어렵|어려|무리|(?<!뿐 )(?<!뿐만 )(?:아니|아닙)|모자라|부족|못\s?(?:가|버|쓰|써|틀|켜|돌|견|해|하)|안\s?(?:돼|되|됩|가|갑|버))(?![^.!?,]{0,4}(?:않|없))"
                        r"|^[^.!?]{0,12}?(?:가|버티|쓰|틀|켜|돌아가|견디|유지하|유지되)지(?:는|도|를)?\s?(?:않|못)")  # '하루 종일은 힘들고', '하루는 버티지 못해요'
 ORDER = re.compile(r"(?:첫|처음|다음|마지막|(?:첫|두|세|네|다섯)\s?번째)(?:으로)?\s?(?:(?:소개|보여|만나)\S*\s)?(?:상품|제품|아이템)")  # 차례는 방송 중에 바뀔 수 있다
-COUNTS = ("개", "명", "가지", "회", "번째", "분", "잔", "컵", "초", "통", "병", "세트", "상자", "박스", "장", "묶음")
 
 
 def plain(text):
@@ -74,19 +73,6 @@ def measure(source, n):
     tail = source[n.cut:]  # '34cm'는 엔진이 단위까지 읽고 '34cm니까'는 수만 읽는다. 둘 다 수 바로 뒤에서 본다
     found = [name for short, name in UNITS.items() if re.match(rf"\s?(?:{re.escape(short)}(?![a-z])|{name})", tail, re.IGNORECASE)]
     return max(found, key=len) if found else None
-
-
-def amounts(text):
-    """글에 나온 수와 단위. '34cm예요'와 '34cm니까'는 같다."""
-    return {(n.value, name) if (name := measure(text, n)) else (n.same, n.unit) for n in read(text)} | {(ROOMS[n], "칸") for n in re.findall(r"([한두세네])\s?칸", text)}
-
-
-ROOMS = dict(zip("한두세네", (1, 2, 3, 4), strict=True))  # 엔진이 '두 칸'을 읽지 않는다
-
-
-def common(amount):
-    """'하나', '두 가지'처럼 어디에나 나와서 이것만으로는 무슨 이야기인지 모르는 수인가. 8시간(480분)은 아니다."""
-    return amount[1] in (*COUNTS, "칸") and not (amount[1] == "분" and amount[0] == amount[0] and amount[0] >= 60)
 
 
 def nick(raw):

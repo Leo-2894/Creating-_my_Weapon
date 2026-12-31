@@ -10,7 +10,6 @@ import logging
 import math
 import random
 import re
-import unicodedata
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -47,36 +46,16 @@ PRICE = re.compile(r"^(?!.*(?:높이|길이|크기|무게|용량|두께|너비|�
 QUESTION = re.compile(r"\?|나요|까요|가요|얼마|뭐|뭘|무슨|무엇|어디|언제|몇|어떻|어때|되나|돼요|인지|알려")
 
 
-ENDING = re.compile("(?:[\u1161-\u1175]?" + unicodedata.normalize("NFD", "(?:는다|\u11ab?다|고|어|아)|운|한") + ")$")  # '말리'와 '말려'가 같게 줄기 끝의 모음도 뺀다
-HEAD = re.compile(r"궁금|질문|물어|물으|기다리셨|싶(?:죠|으)|(?:알려|말씀)\s?드(?:릴|리)")  # 답 앞에 붙이는 머리말
-SAME_WORD = (("빨래", "세탁"), ("빨아", "세탁"), ("세척", "세탁"), ("구워", "굽어"), ("구우", "굽으"), ("구울", "굽을"), ("구운", "굽은"), ("건조", "말려"), ("한꺼번에", "한 번에"), ("동시에", "한 번에"),
-             ("사이즈", "크기"), ("컬러", "색"), ("색상", "색"), ("재질", "소재"))
+SAME_WORD = (("빨래", "세탁"), ("빨아", "세탁"), ("세척", "세탁"), ("사이즈", "크기"), ("컬러", "색"), ("색상", "색"), ("재질", "소재"))
 SMALL = re.compile(r"어떻|어떤|얼마|궁금|알려|주세|있어|있나|있을|돼요|되나|인가|이거|저거|그거|혹시|진짜|너무|정말|여기|오늘|안녕|좋아|예쁘|예뻐|처음|감사|그냥|많이|저도|저는|해요|하나|나요|까요|상품|정보|지금|뭐가|무슨|이다|예요|이에요|한다|된다|있다|없다")
-
-
-def alike(text):
-    """뜻이 같은 낱말을 하나로 바꾼 글."""
-    for a, b in SAME_WORD:
-        text = text.replace(a, b)
-    return text
 
 
 def keys(text):
     """이야기와 채팅을 견줄 낱말. 조사와 어디에나 나오는 말은 뺀다."""
-    text = alike(text)
+    for a, b in SAME_WORD:
+        text = text.replace(a, b)
     found = {re.sub(r"(?<=[가-힣])(?:에서|으로|은|는|이|가|을|를|도|의|에|로|과|와)$", "", w) for w in re.findall(r"[가-힣]+|[A-Za-z]{2,}", text)}
     return {w for w in found if (len(w) > 1 or w == "색") and not SMALL.match(w)}
-
-
-def stem(word):
-    """동사와 형용사의 줄기. '말린다'와 '말려'처럼 어미만 다른 것을 같게 본다. 다른 낱말은 그대로."""
-    return ENDING.sub("", unicodedata.normalize("NFD", word))
-
-
-def kin(word, said):
-    """상품 정보의 낱말이 말에 나왔는가."""
-    root = stem(word)
-    return word in said or said in word or len(root) > 2 and root != unicodedata.normalize("NFD", word) and unicodedata.normalize("NFD", said).startswith(root)
 
 
 def with_josa(word, pair):
@@ -402,13 +381,13 @@ class Show:
 
     def _join(self, job, name, text, mid, who):
         """같은 말을 한 사람을 이미 있는 일에 더한다."""
-        for key, value in (("chats", (name, text)), ("times", self.now()), ("ids", mid), ("who", who)):
+        for key, value in (("chats", (name, text)), ("ids", mid), ("who", who)):
             job.data[key].append(value)
         if job.data.get("base") and job.task.done():
             job.task = self._spawn(self._name(job))
 
     def _job(self, kind, name, text, mid, who):
-        job = Job(kind, self.now(), data={"chats": [(name, text)], "times": [self.now()], "ids": [mid], "who": [who], "shown": self._shown()})
+        job = Job(kind, self.now(), data={"chats": [(name, text)], "ids": [mid], "who": [who], "shown": self._shown()})
         self.jobs.append(job)
         return job
 
@@ -589,28 +568,10 @@ class Show:
 
     def _unqueue(self, topics):
         """아직 시작하지 않은 이야기를 줄에서 뺀다. 나중에 다시 고를 수 있다."""
-        out = {s.topic for s in self.queue if s.first} & {*topics}
+        out = {s.topic for s in self.queue if s.first and s.topic} & {*topics}  # 채팅에 이어서 하는 말은 이야기가 아니라 번호가 없다
         for s in [s for s in self.queue if s.topic in out and not s.hop]:
             self.queue.remove(s)
             self.lines_of[s.topic].remove(s.text)  # 하지 않은 말이다
-
-    def _info(self, text, pid, told=False):
-        """글이 말하는 상품 정보의 낱말과 수. 되풀이인지 볼 때 쓴다. 어느 정보인지 알 수 없으면 빈 집합. told: 이미 한 말이라 빠진 낱말을 채워 본다."""
-        name = self.product(pid)["name"]
-        word = lambda x: keys(re.sub(r"\d\S*|[한두세네]\s?(?:가지|칸|장|번|개)\S*", " ", x)) - keys(name)  # noqa: E731 - '28cm이고', '두 가지다'는 수로 본다
-        many = lambda x: {a for a in check.amounts(x) if a[1] != "가지"}  # noqa: E731 - '크림색과 남색'을 말했으면 '두 가지'도 말한 것이다
-        text = alike(text.replace(name, " "))
-        said, every = word(text) | {*re.findall(r"[가-힣]{2,}", text)}, many(text)  # '굽는'은 조사를 빼면 한 글자가 된다
-        out, sure = {a for a in every if not check.common(a)}, False
-        for part in (x for k, fact in self.facts.items() if k.startswith(f"{pid}-") and k != f"{pid}-1" for x in re.split(r"(?<=고)\s|,\s", fact)):
-            words, amounts = word(part), many(part)
-            hit, exact = {w for w in words if any(kin(w, s) for s in said)}, amounts & out
-            shared, lack = amounts & every, amounts - every
-            if told and shared and (hit or exact) and all(map(check.common, lack)) and len(words - hit) + len(lack) <= (2 if exact else 1):
-                hit, shared = words, amounts  # 수를 말했으면 거의 다 말한 것이다: '420g이에요'는 무게, '두 칸으로 나뉘어요'는 안쪽
-            out |= {stem(w) for w in hit} | (shared if hit else set())
-            sure = sure or bool(exact) or len(hit) + len(shared) > 1 and len(hit) * 2 >= len(words)  # '색' 하나로는 모른다
-        return out if sure else set()
 
     def _facts_in(self, text, pid):
         """글에 들어 있는 상품 정보의 번호. 이름은 어디에나 나오므로 세지 않는다."""
@@ -988,39 +949,10 @@ class Show:
         given = [x for x in check.sentences(str(got.get("more") or ""))[:2] if not self._bad(x, *names, heard=heard)]
         return self._fit(given, {"product": product["id"]}, not self.asked_last, [line])
 
-    def _repeats(self, x, job):
-        """그것을 물은 뒤에 시작한 말에 이미 나온 상품 정보만 되풀이하는 문장인가. 확실하지 않으면 아니라고 본다."""
-        def told(pid, info):
-            at = max((at for at, (_, text) in zip(job.data["times"], job.data["chats"], strict=True) if self._asks_for(text, info, pid)), default=job.at)
-            return info - {(1, "개")} <= set().union(*(self._info(r["text"], pid, told=True) for r in self.timeline if self.began + r["at"] > at and r["product"] == pid and not r.get("cut")))  # '하나 있어요'의 하나는 있다는 말과 같다
-        found = {pid: info for pid in {job.say.product, *(f.rsplit("-", 1)[0] for f in job.say.facts)} - {None} if (info := self._info(x, pid))}
-        return bool(found) and all(told(*f) for f in found.items())
-
-    def _asks_for(self, text, info, pid):
-        """손님의 말이 이 정보를 물은 것일 수 있는가. 다른 이야기를 묻거나 묻지 않는 말만 아니라고 본다."""
-        topic = self._about(text)
-        facts = self.covers[topic] if topic else self._facts_in(text, pid)
-        return bool(info & self._info(" ".join(self.facts[f] for f in facts), pid)) if facts else bool(QUESTION.search(text))
-
-    def _still_new(self, job):
-        """반응에서 채팅이 온 뒤 이미 말한 정보를 되풀이하는 문장을 뺀 것. 뺄 것이 없으면 None, 부름말이나 머리말만 남으면 빈 글."""
-        every = check.sentences(job.say.text)
-        keep = [x for x in every if not self._repeats(x, job)]
-        if len(keep) == len(every):
-            return None
-        names = "|".join(re.escape(check.call(n)) for n, _ in job.data["chats"])
-        bare = (re.sub(rf"{names}|[^가-힣A-Za-z0-9]", "", x) for x in keep)
-        return " ".join(keep) if any(len(b) > 3 and (check.NOT.search(x) or not HEAD.search(x)) for b, x in zip(bare, keep, strict=True)) else ""
-
-    async def _shorter(self, job, say):
-        for s in job.data.get("more", []):
-            await self._voice(s)
-        await self._line(job, say)
-
     async def _go_on(self, job):
         """채팅에 반응하는 동안 이어서 할 말의 소리를 만들어, 하던 소개보다 먼저 한다."""
         await asyncio.wait([job.task])
-        says = [s for s in job.data.get("more", []) if not self._repeats(s.text, job)]
+        says = job.data.get("more", [])
         if middle := bool(self.queue) and not self.queue[0].first:  # 이야기 도중에 반응했으면 돌아가는 말로 잇는다
             await self._plan_back(job)
             says, self.back = [*says, *([self.back] if self.back else [])], None
@@ -1325,14 +1257,6 @@ class Show:
                     best.task.cancel()
                     best.say, best.data["named"], best.data["base"] = None, 0, self._how_many(best, left[0])
                     best.task = self._spawn(self._name(best))
-                    continue
-                if best.kind == "chat" and (rest := self._still_new(best)) is not None:
-                    best.task.cancel()
-                    if not rest:  # 하려던 말을 소개에서 다 했다
-                        self._drop(best)
-                        continue
-                    say, best.say = replace(best.say, text=rest), None
-                    best.task = self._spawn(self._shorter(best, say))
                     continue
                 self.jobs.remove(best)
                 self.chats_in_row = self.chats_in_row + 1 if best.kind == "chat" else 0
