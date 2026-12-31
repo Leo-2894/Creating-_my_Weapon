@@ -75,7 +75,10 @@ function hear(m) {
   if (m.t === 'say') $('now').textContent = m.text;
   if (m.t === 'cost') cost(m);
 }
+const clock = (s) => `${Math.floor(s / 60)}분 ${String(Math.round(s) % 60).padStart(2, '0')}초`;
 function cost(c) {
+  $('plan').replaceChildren(...(show?.state === 'draft' || !c.plan ? [] : c.plan.map((x) => el('li', { className: x.state, textContent: `${show.setup.products.find((p) => p.id === x.id)?.name}: ${
+    { done: `${clock(x.s)} 소개함`, now: `지금 ${clock(x.gone ?? 0)}째 (예정 ${clock(x.s)})`, next: `예정 ${clock(x.s)}`, soldout: '다 팔려서 건너뜀' }[x.state]}` }))));
   $('cost').textContent = `쓴 금액 $${c.usd.toFixed(3)}${c.per_hour === null ? '' : ` · 1시간에 $${c.per_hour.toFixed(2)}`} · ${c.role === 'main' ? '메인 모델' : `예비 모델(${c.why})`}${c.stopped ? ' · 금액 한도에 닿아 승인한 대본으로만 진행' : ''}${c.voice ? '' : ' · 브라우저 음성'}`;
 }
 
@@ -96,7 +99,6 @@ function draw() {
     el('h3', { textContent: '판 것(모의)' }), el('ul', {}, ...show.summary.sold.map((s) => el('li', { textContent: `${s.name} ${s.qty}개, ${s.won.toLocaleString('ko-KR')}원` }))),
     el('h3', { textContent: '답하지 못한 질문' }), el('ul', {}, ...show.summary.unanswered.map((q) => el('li', { textContent: q })))] : []));
   $('card').replaceChildren(...show.cards.map((c) => el('option', { value: c.id, textContent: `${c.name} (${c.field})`, selected: c.id === form.card })));
-  $('minutes').value = form.minutes;
   $('spin').value = form.spin_people;
   drawCharacter();
   drawGoods();
@@ -240,17 +242,35 @@ function drawGoods() {
   clear(views.show);
   $('goods').replaceChildren(...form.products.map((p, i) => {
     const box = goodForm(p, () => { changed(); drawGoods(); }, views.show);
-    if (p.blanks.length) box.append(el('div', {}, el('b', { textContent: '정보에 없는 것: 알면 채우고, 모르면 비워 두세요. 비워 두면 AI가 모른다고 답합니다.' }), el('div', { className: 'blanks' }, ...p.blanks.map((b) => field(b.label, b.value, (v) => { b.value = v; }, { maxLength: 200 })))));
+    const few = told(p);
+    if (few < 3 && !p.blanks.length && !lines) p.blanks = show.fields.map((label) => ({ label, value: '' }));
+    if (p.blanks.length) box[few < 3 ? 'prepend' : 'append'](el('div', {}, el('b', { textContent: '정보에 없는 것: 알면 채우고, 모르면 비워 두세요. 비워 두면 AI가 모른다고 답합니다.' }), el('div', { className: 'blanks' }, ...p.blanks.map((b) => field(b.label, b.value, (v) => { b.value = v; }, { maxLength: 200 })))));
+    if (few < 5) box.prepend(el('p', { className: 'thin', textContent: `${few < 3 ? '정보를 더 적으면 대사가 좋아져요. ' : ''}지금 정보로는 5분을 채우기 어려워 비슷한 이야기가 나올 수 있어요. 아는 것을 더 적어 주세요.` }));
     const drop = el('button', { textContent: '이 상품 빼기', type: 'button' });
     drop.onclick = () => { form.products.splice(i, 1); changed(); drawGoods(); };
     box.append(drop);
     return box;
   }));
+  drawTiming();
+}
+// 상품 정보가 몇 줄인가. 채운 빈칸도 센다.
+const told = (p) => p.info.split(/\n|(?<=[.!?])\s+/).filter((x) => x.trim()).length + p.blanks.filter((b) => b.value.trim()).length;
+// 방송 길이는 상품 수에 맞춘다: 상품마다 5~10분
+function drawTiming() {
+  const { least, most, low_s: low, high_s: high } = show.segment;
+  const count = form.products.length;
+  const n = Math.max(least, count);
+  const shortest = form.minutes === Number($('minutes').min); // 가장 짧게 두었으면 상품 수가 바뀌어도 가장 짧게 둔다
+  Object.assign($('minutes'), { min: (n * low) / 60, max: (n * high) / 60 });
+  form.minutes = shortest ? (n * low) / 60 : Math.min((n * high) / 60, Math.max((n * low) / 60, form.minutes || 0));
+  $('minutes').value = form.minutes;
+  const each = clock((form.minutes * 60) / n);
+  $('timing').textContent = count < least ? `상품을 ${least - count}개 더 넣어야 시작할 수 있어요(${least}~${most}개).` : `상품 ${count}개는 ${(n * low) / 60}~${(n * high) / 60}분 방송할 수 있어요. 예정: ${form.products.map((p) => `${p.name || '이름 없음'} ${each}`).join(', ')}`;
 }
 const copyOf = ({ id, field: _, ...g }) => ({ ...structuredClone(g), from: id });
 function drawCatalog() {
   const full = form.products.length >= 5;
-  $('picked').textContent = `${form.products.length}개 고름(5개까지)`;
+  $('picked').textContent = `${form.products.length}개 고름(3~5개)`;
   $('catalog').replaceChildren(...catalog.map((g) => {
     const at = form.products.findIndex((p) => p.from === g.id);
     const pick = el('button', { type: 'button', textContent: at < 0 ? '방송에 넣기' : '방송에서 빼기', disabled: at < 0 && full, className: at < 0 ? '' : 'main' });
@@ -321,8 +341,9 @@ function drawScript() {
     title.oninput = () => { t.title = title.value; changed(); };
     const drop = el('button', { textContent: '빼기', type: 'button' });
     drop.onclick = () => { lines.topics.splice(i, 1); changed(); drawScript(); };
-    return el('div', { className: 'topic' }, el('div', { className: 'bar' }, title, el('small', { textContent: names[t.product] }), el('label', {}, must, '꼭 할 이야기'), drop), area('할 말', t.lines, (v) => { t.lines = v; }));
-  }), area('닫는 말', lines.close, (v) => { lines.close = v; })] : []));
+    return el('div', { className: 'topic' }, el('div', { className: 'bar' }, title, el('small', { textContent: [names[t.product], show.parts[t.part]].filter(Boolean).join(' · ') }), el('label', {}, must, '꼭 할 이야기'), drop), area('할 말', t.lines, (v) => { t.lines = v; }));
+  }), area('닫는 말', lines.close, (v) => { lines.close = v; }),
+    ...(lines.lines ? [el('p', { textContent: '방송 중에 돌려 쓰는 문장입니다. {who}, {item} 같은 자리는 그대로 두세요. 이름과 수가 그 자리에 들어갑니다.' }), ...Object.entries(show.pools).map(([k, label]) => area(label, lines.lines[k] ?? [], (v) => { lines.lines[k] = v; }))] : [])] : []));
   $('start').disabled = !show.approved;
   $('ready').textContent = show.approved ? '승인했습니다. 시작할 수 있어요.' : '';
 }
@@ -357,7 +378,7 @@ async function saveSetup() {
   if (!mine) return false;
   const ids = new Set(data.setup.products.map((p) => p.id));
   const added = (data.script?.topics ?? []).filter((t) => !old.has(t.product));
-  lines = { ...mine, topics: [...mine.topics.filter((t) => ids.has(t.product)), ...added] };
+  lines = { ...mine, topics: [...mine.topics.filter((t) => ids.has(t.product) && ids.has(t.to ?? t.product)), ...added] };
   if (JSON.stringify(lines) !== JSON.stringify(data.script)) changed(); // 서버가 승인했다는 것은 서버의 대본이다. 보이는 대본이 다르면 승인한 것이 아니다
   drawScript();
   return added.length > 0;
@@ -504,7 +525,7 @@ $('wishForm').onsubmit = act(async (e) => {
     $('wish').value = '';
   } finally { $('wishing').textContent = ''; }
 });
-$('minutes').oninput = () => { form.minutes = Number($('minutes').value); };
+$('minutes').onchange = () => { form.minutes = Number($('minutes').value); drawTiming(); };
 $('spin').oninput = () => { form.spin_people = Number($('spin').value); };
 $('write').onclick = act(async () => {
   settled();
@@ -531,6 +552,8 @@ $('approve').onclick = act(() => locked(async () => {
 }));
 $('start').onclick = act(() => locked(async () => {
   await saveSetup();
+  const short = show.segment.least - form.products.length;
+  if (short > 0) throw new Error(`상품을 ${show.segment.least}개 이상 넣어야 시작할 수 있습니다. ${short}개를 더 넣어 주세요.`);
   if (!show.approved) throw new Error('보이는 대본을 승인해야 시작할 수 있습니다. 읽고 다시 승인하세요.');
   take(await api('POST', 'start', { digest: show.digest }));
 }));

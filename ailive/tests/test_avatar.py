@@ -19,7 +19,7 @@ from ailive.astra import Astra, AstraDown
 from ailive.fake import FakeVoice, fake_brain
 
 from .fast import make, run
-from .test_app import KEY, SETUP, glb
+from .test_app import KEY, THREE, glb
 
 GREEN = (0, 255, 0)
 
@@ -197,7 +197,7 @@ class Studio(unittest.TestCase):
         self.assertEqual(9, self.astra.used)
         # 뺀 자세는 화면에 넘기지 않는다
         self.ask("PUT", f"avatars/{key}/poses/bow", json={"on": False})
-        self.ask("PUT", "setup", json={**SETUP, "character": {"image": image, "mouth": {"x": 0.5, "y": 0.2, "size": 0.1}, "kind": "3d"}})
+        self.ask("PUT", "setup", json={**THREE, "character": {"image": image, "mouth": {"x": 0.5, "y": 0.2, "size": 0.1}, "kind": "3d"}})
         with self.web.websocket_connect("/ws") as ws:
             seen = ws.receive_json()["character"]
         self.assertEqual({*avatar.POSES, "base"} - {"bow"}, set(seen["poses"]))
@@ -217,7 +217,7 @@ class Studio(unittest.TestCase):
         self.assertFalse(self.ask("GET", "avatars")["login"])
         self.assertEqual("로그인 필요", self.ask("POST", f"avatars/{key}/poses", 409, json={"names": ["bow"]})["detail"])
         self.assertEqual("로그인 필요", self.ask("POST", "motions", 409, json={"wish": "손 흔들기"})["detail"])
-        self.ask("PUT", "setup", json={**SETUP, "character": {"image": image, "mouth": None, "kind": "2d"}})
+        self.ask("PUT", "setup", json={**THREE, "character": {"image": image, "mouth": None, "kind": "2d"}})
         self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
         self.assertEqual("live", self.ask("POST", "start")["state"])
         with self.web.websocket_connect("/ws") as ws:
@@ -230,7 +230,7 @@ class Studio(unittest.TestCase):
     def test_voice_that_fits_the_character(self):
         key, image = self.saved()
         show = self.web.app.state.show
-        self.ask("PUT", "setup", json={**SETUP, "character": {"image": image, "mouth": None}})
+        self.ask("PUT", "setup", json={**THREE, "character": {"image": image, "mouth": None}})
         self.assertEqual("F1", show.voice_name)  # 아직 고르지 않았으면 카드의 목소리
         self.codex.logged_in = False
         self.ask("POST", f"avatars/{key}/poses", 409, json={"names": ["voice"]})
@@ -285,7 +285,7 @@ class Studio(unittest.TestCase):
         self.assertEqual(set(motion.WHEN), {m["when"] for m in self.poses(key, ["motions"])["motions"]})
         self.assertEqual(9, self.astra.used)  # 모션은 그림의 수에 세지 않는다
         show = self.web.app.state.show
-        self.ask("PUT", "setup", json={**SETUP, "character": {"image": image, "mouth": None}})
+        self.ask("PUT", "setup", json={**THREE, "character": {"image": image, "mouth": None}})
         self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
         self.ask("POST", "start")
         self.assertIn("own-greet", show.system)
@@ -308,7 +308,7 @@ class Studio(unittest.TestCase):
 
     def test_no_drawing_during_the_show(self):
         key, _ = self.saved()
-        self.ask("PUT", "setup", json=SETUP)
+        self.ask("PUT", "setup", json=THREE)
         self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
         self.ask("POST", f"avatars/{key}/poses", json={"names": ["idle"]})
         self.ask("POST", "start", 409)
@@ -377,7 +377,7 @@ class Studio(unittest.TestCase):
         self.ask("PUT", f"avatars/{key}/body", content=glb())
         got = self.ask("PUT", f"avatars/{key}/face", content=png(person()))["saved"][0]["body"]
         self.assertEqual(0.5, got["face"]["mouth"]["x"])
-        self.ask("PUT", "setup", json={**SETUP, "character": {"image": image, "mouth": None, "kind": "3d"}})
+        self.ask("PUT", "setup", json={**THREE, "character": {"image": image, "mouth": None, "kind": "3d"}})
         with self.web.websocket_connect("/ws") as ws:
             seen = ws.receive_json()["character"]
         self.assertEqual("3d", seen["kind"])
