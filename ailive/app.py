@@ -30,7 +30,7 @@ from .astra import Astra, AstraDown
 from .avatar import EXTRAS, POSES, Avatars
 from .brain import USAGE, Brain, Money
 from .goods import Goods
-from .show import STAGE, Show, dump
+from .show import Show, dump
 from .voice import VOICES, Voice
 
 log = logging.getLogger("ailive")
@@ -228,7 +228,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         app.state.busy = False
         if keep and saved.exists():  # 준비하던 방송을 이어서 연다
             old = json.loads(saved.read_text("utf-8"))
-            show.setup, show.script, show.approved = {"stage": STAGE, **old["setup"]}, old["script"], old["approved"]
+            show.setup, show.script, show.approved = {"stage": "plain", **old["setup"]}, old["script"], old["approved"]
         warm = asyncio.create_task(show.voice.warm()) if hasattr(show.voice, "warm") else None
 
         async def costs():
