@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 LETTERS, KEEP = "가나다라", "지금 것 그대로 (Supertonic 3)"
-NAMES = {"supertonic": "Supertonic 3 (지금 목소리)", "qwen17": "Qwen3-TTS 1.7B, Sohee", "qwen06": "Qwen3-TTS 0.6B, Sohee", "eleven": "ElevenLabs v4 Turbo", "zunda": "Voiceger:Zundamon"}
+NAMES = {"supertonic": "Supertonic 3 (지금 목소리)", "qwen17": "Qwen3-TTS 1.7B, Sohee", "qwen06": "Qwen3-TTS 0.6B, Sohee", "eleven": "ElevenLabs v4 Turbo (글로 만든 목소리)", "zunda": "Voiceger:Zundamon"}
 
 
 def level(wave, rate):

@@ -2,6 +2,7 @@
 import json
 import unittest
 
+from tools.voices.check import apart
 from tools.voices.hear import KEEP, LETTERS, NAMES, Test, mix
 
 LINES = [{"id": f"l{i}", "name": "인사", "text": "안녕하세요."} for i in range(10)]
@@ -45,6 +46,13 @@ class Blind(unittest.TestCase):
     def test_the_order_is_kept_but_mixed_again_when_a_voice_is_added(self):
         self.assertIs(mix(LINES, VOICES, self.order), self.order)
         self.assertIsNot(mix(LINES, VOICES[:3], self.order), self.order)
+
+
+class Heard(unittest.TestCase):
+    def test_only_words_read_differently_are_listed(self):
+        self.assertEqual(apart("가방은 삼만 이천 원, 물통은 이 점 오 리터예요.", "가방은 32,000원 물통은 2.5L예요"), [])
+        self.assertEqual(apart("Soft Mist 가습기는 USB-C로 꽂아요.", "소프트 미스트 가습기는 유에스비 씨로 꽂아요."), [])
+        self.assertEqual(len(apart("가방은 삼만 이천 원이에요.", "가방은 사만 이천 원이에요.")), 1)
 
 
 if __name__ == "__main__":
