@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>목소리 고르기</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d5d9de, #434a52); --soft: light-dark(#5b6570, #a9b3bd); --on: light-dark(#0b62c4, #6fb1ff); --bg: light-dark(#fff, #16191d); }
+  body { max-width: 720px; margin: 0 auto; padding: 24px 20px 64px; font: 17px/1.6 "Malgun Gothic", system-ui, sans-serif; background: var(--bg); word-break: keep-all; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 0; }
+  .soft, footer { color: var(--soft); font-size: 15px; }
+  #bar { position: sticky; top: 0; background: var(--bg); padding: 10px 0; border-bottom: 1px solid var(--line); z-index: 1; }
+  section { padding: 22px 0; border-bottom: 1px solid var(--line); }
+  section p { margin: 6px 0 14px; }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+  .clip { border: 2px solid var(--line); border-radius: 10px; padding: 8px; display: grid; gap: 6px; }
+  .clip:has(:checked) { border-color: var(--on); }
+  button { font: inherit; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+  button.now { border-color: var(--on); color: var(--on); font-weight: 700; }
+  label { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; cursor: pointer; font-size: 15px; }
+  input { width: 18px; height: 18px; accent-color: var(--on); }
+  .who { font-size: 14px; text-align: center; font-weight: 700; }
+  td, th { text-align: left; padding: 6px 20px 6px 0; }
+  #final { display: grid; gap: 8px; margin-top: 12px; }
+  :focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
+</style>
+<h1>어느 목소리가 가장 사람 같나요?</h1>
+<p>대사마다 목소리를 모두 듣고 하나씩 고르세요. 순서는 대사마다 다르게 섞었습니다. 10개를 모두 고르면 이름과 결과가 나옵니다. 그 뒤에는 대사마다의 선택을 바꿀 수 없습니다.</p>
+<div id="bar" role="status"></div>
+<main></main>
+<div id="result"></div>
+<footer><p>이 페이지에 쓴 목소리(순서는 뜻이 없습니다): <span id="all"></span></p></footer>
+<script>
+const $ = s => document.querySelector(s), sound = new Audio();
+let test, lit;
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+function quiet() { lit?.classList.remove('now'); if (lit) lit.textContent = lit.dataset.say; lit = null; }
+sound.onended = quiet;
+function play(button, url) {
+  const same = lit === button;
+  sound.pause(); quiet();
+  if (same) return;
+  lit = button; button.classList.add('now'); button.textContent = '■ 멈추기';
+  sound.src = url; sound.play().catch(e => { if (e.name !== 'AbortError') { quiet(); $('#bar').textContent = '소리를 틀지 못했습니다. 페이지를 새로 고쳐 주세요.'; } });
+}
+async function send(what) {
+  const r = await fetch('/api/pick', { method: 'POST', body: JSON.stringify(what) }).catch(() => null);
+  if (!r?.ok) { $('#bar').textContent = '저장하지 못했습니다. 페이지를 새로 고친 뒤 다시 골라 주세요.'; return; }
+  test = await r.json(); show();
+}
+function show() {
+  const best = test.picks.best, done = Object.keys(best).length, end = test.result;
+  $('#bar').textContent = end ? '다 골랐습니다. 결과는 맨 아래에 있습니다.' : `${test.lines.length}개 가운데 ${done}개 골랐습니다.`;
+  for (const line of test.lines) for (const k in line.clips) {
+    const box = document.getElementById(`${line.id}-${k}`), input = box.querySelector('input');
+    input.checked = best[line.id] === k; input.disabled = !!end;
+    box.querySelector('.who').textContent = end ? end.who[line.id][k] : '';
+  }
+  if (!end) return;
+  const table = el('table', {}, el('tr', {}, el('th', { textContent: '목소리' }), el('th', { textContent: '고른 횟수' })));
+  for (const [name, n] of end.count) table.append(el('tr', {}, el('td', { textContent: name }), el('td', { textContent: `${n}번` })));
+  const final = el('div', { id: 'final' });
+  for (const name of end.choices) final.append(el('button', { textContent: name, className: test.picks.final === name ? 'now' : '', ariaPressed: String(test.picks.final === name), onclick: () => send({ final: name }) }));
+  $('#result').replaceChildren(el('section', {}, el('h2', { textContent: '결과' }), table, el('h2', { textContent: '방송에 쓰고 싶은 목소리를 하나 고르세요' }),
+    el('p', { className: 'soft', textContent: '여기서 골라도 방송이 바로 바뀌지는 않습니다.' }), final, el('p', { textContent: test.picks.final ? `"${test.picks.final}"로 저장했습니다.` : '' })));
+}
+(async () => {
+  test = await (await fetch('/api/test')).json();
+  $('#all').textContent = test.voices.join(', ');
+  test.lines.forEach((line, i) => {
+    const row = el('div', { className: 'row', role: 'radiogroup', ariaLabel: `${line.name}에서 가장 사람 같은 목소리` });
+    for (const [k, url] of Object.entries(line.clips)) {
+      const button = el('button', { textContent: `▶ ${k}`, onclick: () => play(button, url) });
+      button.dataset.say = `▶ ${k}`;
+      row.append(el('div', { className: 'clip', id: `${line.id}-${k}` }, button, el('label', {}, el('input', { type: 'radio', name: line.id, ariaLabel: `${k} 고르기`, onchange: () => send({ line: line.id, best: k }) }), '고르기'), el('div', { className: 'who' })));
+    }
+    $('main').append(el('section', {}, el('h2', { textContent: `${i + 1}. ${line.name}` }), el('p', { textContent: line.text }), row));
+  });
+  show();
+})().catch(() => { $('#bar').textContent = '페이지를 읽지 못했습니다. 프로그램이 켜져 있는지 확인해 주세요.'; });
+</script>
+</html>
