@@ -2,10 +2,11 @@
 import asyncio
 import io
 import json
+import re
 import tempfile
 import time
 import unittest
-from collections import Counter
+from itertools import groupby
 from pathlib import Path
 from unittest import mock
 
@@ -13,10 +14,12 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from ailive import avatar, cutout, files, motion
+from ailive import avatar, cutout, files, motion, persona
 from ailive.app import CONFIG, create
 from ailive.astra import Astra, AstraDown
 from ailive.fake import FakeVoice, fake_brain
+from ailive.show import FIT
+from ailive.speech import Say
 
 from .fast import make, run
 from .test_app import KEY, THREE, glb
@@ -52,7 +55,7 @@ class FakeCodex:
     def __init__(self, logged_in=True):
         self.logged_in, self.now, self.most, self.asked = logged_in, 0, 0, []
         self.motion = MOTION
-        self.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.WHEN]
+        self.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.OWN]
         self.voice = {"voice": "M5", "why": "차분한 인상이다."}
         self.blind = False  # 입의 자리를 찾지 못한다
         self.models = set()  # (샌드박스, 부른 모델)
@@ -102,16 +105,63 @@ class Pictures(unittest.TestCase):
             self.assertGreater(same, 0.9)
 
     def test_key_color_is_not_in_the_character(self):
+        self.assertTrue(avatar.pick_key(Image.new("RGBA", (20, 20), "#7fe0b0")).startswith("자홍"))  # 옅은 초록도 바랜다
         self.assertTrue(avatar.pick_key(Image.new("RGBA", (20, 20), "#20c030")).startswith("자홍"))
         self.assertTrue(avatar.pick_key(Image.new("RGBA", (20, 20), "#c030c0")).startswith("초록"))
 
 
 class Motions(unittest.TestCase):
-    def test_ten_situations_have_two_or_more(self):
-        count = Counter(m["when"] for m in motion.builtin())
-        self.assertEqual(set(motion.WHEN), set(count))
-        self.assertGreaterEqual(min(count.values()), 2)
-        self.assertEqual(10, len(motion.WHEN))
+    def test_every_situation_has_three_that_look_different(self):
+        flows = {}
+        for m in motion.builtin():
+            flows.setdefault(m["when"], []).append(tuple(k for k, _ in groupby(s["pose"] for s in m["flat"])))
+        self.assertEqual(set(motion.WHEN), set(flows))
+        for when, all_ in flows.items():
+            self.assertGreaterEqual(len(set(all_)), 3, when)  # 자세의 순서가 다르다. 자리와 기울기만 다른 것은 세지 않는다
+            self.assertEqual(len(set(all_)), len(all_), when)
+        self.assertEqual(10, len(motion.OWN))
+
+    def test_every_extra_pose_has_a_stand_in_and_is_used(self):
+        """화면의 CLOSE와 여기의 MORE가 어긋나면 자세가 기본으로 떨어진다."""
+        line = re.search(r"const CLOSE = \{(.+?)\};", (Path(avatar.__file__).parent / "web/core/stage.mjs").read_text("utf-8"))[1]
+        close = dict(re.findall(r"(\w+): '(\w+)'", line))
+        self.assertEqual(set(avatar.MORE), set(close))
+        self.assertLessEqual(set(close.values()), set(avatar.POSES))
+        self.assertLessEqual(set(avatar.MORE), {s["pose"] for m in motion.builtin() for s in m["flat"]})
+        for m in motion.builtin():  # 9장뿐인 캐릭터에서도 상황마다 서로 다르게 보인다
+            twins = [x["id"] for x in motion.builtin() if x["when"] == m["when"] and self.flow(x, close) == self.flow(m, close)]
+            self.assertEqual([m["id"]], twins)
+        self.assertEqual(set(avatar.POSES), set(motion.SCHEMA["properties"]["motions"]["items"]["properties"]["flat"]["items"]["properties"]["pose"]["enum"]))  # 캐릭터의 모션은 9장으로만 만들게 한다
+
+    def flow(self, m, close):
+        return [k for k, _ in groupby(close.get(s["pose"], s["pose"]) for s in m["flat"])]
+
+    def test_situation_comes_from_the_words_when_model_does_not_choose(self):
+        show, _ = run(make())
+        when = lambda kind, text, heard="", wish=None, **more: show.moves.pick(wish, *show._when(Say(kind, text, motion=wish, heard=heard, **more)))["when"]  # noqa: E731
+        show.moves = motion.Picker(motion.builtin(), 1)
+        for want, got in (("pricey", when("chat", "그 마음 알아요.", "너무 비싸요")), ("praise", when("chat", "고마워요.", "진행 너무 잘하시네요")), ("laugh", when("chat", "그러게요.", "ㅋㅋㅋㅋ")),
+                          ("comfort", when("chat", "고생하셨어요.", "오늘 회사에서 힘들었어요")),
+                          ("chat", when("chat", "그렇군요.", "점심 먹었어요")), ("answer", when("answer", "네, 그렇게 쓰시면 돼요.")), ("detail", when("answer", "높이는 24cm예요.")), ("price", when("script", "가격은 32,000원이에요.")),
+                          ("ask", when("script", "여러분은 어떤 색이 좋으세요?")), ("choose", when("script", "천천히 골라 보세요.")),
+                          ("next", when("script", "다음 상품이에요.", hop="p2")), ("intro", when("script", "오늘의 주인공이에요.")),
+                          ("back", when("return", "하던 이야기 이어 갈게요.")), ("notice", when("tap", "세 분이 눌러 보셨어요.")), ("welcome", when("welcome", "어서 오세요.")),
+                          ("detail", when("script", "무게는 300g이에요.", wish="thanks")),  # 소개하면서 감사 인사를 하지 않는다
+                          ("scene", when("script", "무게는 300g이에요.", wish="scene")), ("intro", when("script", "좋네요.", wish="없는 것"))):
+            self.assertEqual(want, got)
+
+    def test_saved_motions_do_not_hide_the_new_ones(self):
+        mine = [motion.read({**MOTION, "id": f"own-{w}", "when": w}) for w in motion.OWN]
+        pick = motion.Picker([*motion.builtin(), *mine], 1, often=("intro-reveal", "own-intro", "price-point"))
+        for when in motion.WHEN:
+            self.assertLessEqual({m["id"] for m in motion.builtin() if m["when"] == when}, {pick.pick(None, when)["id"] for _ in range(12)})
+
+    def test_prompt_stays_short(self):
+        card, own = next(iter(persona.cards().values())), motion.read(MOTION)
+        text = persona.system(card, {}, [own])
+        self.assertTrue(all(f"{w}(" in text for w in [*motion.WHEN, "two-hands"]))
+        self.assertLess(len(text) - len(persona.system({**card}, {}, [])), 40)
+        self.assertNotIn("greet-bounce", text)  # 기본 모션이 늘어도 길어지지 않는다
 
     def test_only_known_fields_and_ranges(self):
         self.assertEqual("two-hands", motion.read(MOTION)["id"])
@@ -136,16 +186,24 @@ class Motions(unittest.TestCase):
         rows = show.timeline
         self.assertGreater(len(rows), 60)
         self.assertFalse([a["motion"] for a, b in zip(rows, rows[1:], strict=False) if a["motion"] == b["motion"]])
-        want = {"open": {"greet"}, "thanks": {"thanks"}, "stock": {"low", "thanks"}, "nudge": {"quiet"}, "close": {"close"}, "answer": {"unknown", "low", "intro", "price"}, "script": {"intro", "price"}}
+        want = {"open": {"greet"}, "thanks": {"thanks"}, "stock": {"low", "soldout"}, "nudge": {"quiet", "ask"}, "close": {"close"}, "answer": {"unknown", "low", "soldout"}, "script": {*FIT["script"], "next"}}
         for r in rows:
             self.assertIn(r["when"], want.get(r["kind"], set(motion.WHEN)), r["kind"])
         self.assertGreaterEqual(len({r["motion"] for r in rows if r["kind"] == "thanks"}), 2)
+        self.assertGreaterEqual(len({r["when"] for r in rows if r["kind"] == "script"}), 3)
 
     def test_model_picks_from_the_list(self):
         pick = motion.Picker([*motion.builtin(), motion.read(MOTION)], 1)
         self.assertEqual("two-hands", pick.pick("two-hands", "joke")["id"])
         self.assertEqual("intro", pick.pick("two-hands", "joke")["when"])  # 바로 이어서 고르면 같은 상황의 다른 것
         self.assertEqual("joke", pick.pick("없는 것", "joke")["when"])
+
+    def test_favourite_motions_come_first_and_twice_as_often(self):
+        for seed in range(20):
+            pick = motion.Picker(motion.builtin(), seed, ["price-point"])
+            got = [(pick.pick("price", "price")["id"], pick.pick("joke", "joke"))[0] for _ in range(40)]
+            self.assertEqual("price-point", got[0])
+            self.assertAlmostEqual(20, got.count("price-point"), delta=2)  # 가격 모션 3개에서 2 : 1 : 1
 
 
 class Studio(unittest.TestCase):
@@ -202,13 +260,18 @@ class Studio(unittest.TestCase):
             seen = ws.receive_json()["character"]
         self.assertEqual({*avatar.POSES, "base"} - {"bow"}, set(seen["poses"]))
         self.assertEqual("2d", seen["kind"])  # 3D 파일이 없으면 2D다
+        # 더 있으면 좋은 자세는 부탁할 때만 만든다
+        now = self.ask("GET", "avatars")
+        self.assertEqual((set(avatar.POSES), set(avatar.MORE)), (set(now["names"]), set(now["more"])))
+        self.assertIn("open", self.poses(key, ["open"])["poses"])
+        self.assertEqual(10, self.astra.used)
         # 하나만 다시 만든다
         again = self.poses(key, ["bow"])
         self.assertTrue(again["poses"]["bow"]["on"])
-        self.assertEqual(10, self.astra.used)
+        self.assertEqual(11, self.astra.used)
         self.ask("DELETE", f"avatars/{key}")
         self.assertEqual([], self.ask("GET", "avatars")["saved"])
-        self.assertEqual("/art/salgu.webp", self.ask("GET", "show")["setup"]["character"]["image"])
+        self.assertIsNone(self.ask("GET", "show")["setup"]["character"]["image"])  # 기본 캐릭터가 없다
 
     def test_show_goes_on_when_logged_out(self):
         key, image = self.saved()
@@ -243,6 +306,17 @@ class Studio(unittest.TestCase):
         self.assertEqual({"name": "M5", "why": "차분한 인상이다.", "by": "astra"}, self.poses(key, ["voice"])["voice"])
         self.assertEqual(["face.png", "schema.json"], self.codex.asked[-1])
         self.assertEqual("M5", show.voice_name)
+        self.assertIsNone(show.look(show.setup["character"])["style"])  # 성격이 없거나 틀려도 목소리는 쓴다
+        ids = [m["id"] for m in motion.builtin()]
+        style = {"speed": 1.3, "size": 1.2, "rest": 0.7, "often": ids[:3]}
+        self.codex.voice["style"] = {**style, "speed": 9}
+        self.assertIsNone(self.poses(key, ["voice"])["style"])
+        self.codex.voice["style"] = style
+        self.assertEqual({**style, "by": "astra"}, self.poses(key, ["voice"])["style"])
+        for wrong in ({}, {**style, "size": 0}, {**style, "often": ["none"]}, {**style, "often": ids[:motion.OFTEN + 1]}, {**style, "rest": True}):
+            self.ask("PUT", f"avatars/{key}/style", 422, json=wrong)
+        self.ask("PUT", f"avatars/{key}/style", json={**style, "size": 0.8, "often": [ids[5]]})
+        self.assertEqual((0.8, [ids[5]], "host"), tuple(show.look(show.setup["character"])["style"][k] for k in ("size", "often", "by")))
         self.codex.voice = {"voice": "모름", "why": "복숭아 모양이다."}
         self.poses(key, ["voice"])
         self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
@@ -259,6 +333,7 @@ class Studio(unittest.TestCase):
             with self.web.websocket_connect("/ws") as ws:
                 while (m := ws.receive_json())["t"] != "say":
                     pass
+        self.assertEqual({ids[5]}, show.moves.often)
         self.assertEqual(({"F3"}, "F"), (set(heard), m["sex"]))
         self.assertEqual(0, self.astra.used)  # 그림은 만들지 않았다
 
@@ -281,14 +356,14 @@ class Studio(unittest.TestCase):
         for p in one["poses"].values():
             self.assertAlmostEqual(0.9844, p["foot"][1], delta=0.02)
             self.assertGreater(p["same"], 0.9)
-        self.codex.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.WHEN]
-        self.assertEqual(set(motion.WHEN), {m["when"] for m in self.poses(key, ["motions"])["motions"]})
+        self.codex.many = [{**MOTION, "id": f"own-{w}", "when": w} for w in motion.OWN]
+        self.assertEqual(set(motion.OWN), {m["when"] for m in self.poses(key, ["motions"])["motions"]})
         self.assertEqual(9, self.astra.used)  # 모션은 그림의 수에 세지 않는다
         show = self.web.app.state.show
         self.ask("PUT", "setup", json={**THREE, "character": {"image": image, "mouth": None}})
         self.ask("POST", "approve", json={"digest": self.ask("POST", "script")["digest"]})
         self.ask("POST", "start")
-        self.assertIn("own-greet", show.system)
+        self.assertNotIn("own-greet", show.system)  # AI는 상황만 고르고, 기본 모션과 섞어 고르는 것은 코드다
         self.assertIn("own-greet", show.moves.all)
 
     def test_wrongly_cut_character_goes_back_to_the_original(self):
@@ -306,9 +381,11 @@ class Studio(unittest.TestCase):
         other = saved()[clear["key"]]["pair"]["key"]
         self.assertEqual([(True, False), (False, True)], [(saved()[k]["pair"]["clear"], saved()[k]["off"]) for k in (clear["key"], other)])
         self.ask("PUT", f"avatars/{clear['key']}/voice", json={"name": "F3"})
+        self.ask("PUT", f"avatars/{clear['key']}/style", json={"speed": 1.2, "size": 0.7, "rest": 1.4, "often": []})
         self.ask("PUT", f"avatars/{other}/pick")
         self.assertEqual([True, False], [saved()[k]["off"] for k in (clear["key"], other)])
-        self.assertEqual("F3", saved()[other]["voice"]["name"])  # 고른 목소리는 따라온다
+        self.assertEqual(("F3", 1.2), (saved()[other]["voice"]["name"], saved()[other]["style"]["speed"]))  # 고른 목소리와 움직임의 성격은 따라온다
+        self.assertEqual(f"/avatar/{other}/base.webp", self.ask("GET", "show")["first"])  # 기본 캐릭터도 고른 쪽이다
         image = f"/avatar/{other}/base.webp"
         self.assertEqual(png(flat), self.web.get(image).content)  # 원본 그대로다
         self.assertEqual([image, image], [self.ask("POST", "files/character", content=png(flat))["url"], self.ask("POST", "avatars", json={"image": cut})["image"]])  # 다시 넣어도 고른 쪽이다
@@ -327,7 +404,7 @@ class Studio(unittest.TestCase):
         self.assertEqual(403, self.web.put(f"/api/host/avatars/{other}/pick").status_code)
         self.ask("DELETE", f"avatars/{clear['key']}")
         self.assertEqual({}, saved())  # 짝도 함께 지운다
-        self.assertEqual("/art/salgu.webp", self.ask("GET", "show")["setup"]["character"]["image"])
+        self.assertEqual(None, self.ask("GET", "show")["setup"]["character"]["image"])
 
     def test_another_3d_is_not_the_file_brought_before(self):
         """가 파일로 만든 캐릭터에 나 파일을 더하면, 가 파일을 다시 넣었을 때 나의 3D를 '만들어 둔 것'으로 내놓지 않는다."""

@@ -47,7 +47,7 @@ def cfg(**change):
     return {**out, **change}
 
 
-async def make(brain=fake_brain, voice=None, minutes=5, products=None, card="salgu", conf=None, **money):
+async def make(brain=fake_brain, voice=None, minutes=5, products=None, card="host", conf=None, **money):
     """승인까지 마친 방송과 보낸 소식의 목록."""
     conf, out = conf or cfg(), []
 

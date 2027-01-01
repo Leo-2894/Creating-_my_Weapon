@@ -6,7 +6,7 @@ import random
 import re
 import unittest
 
-from ailive import check, persona, script
+from ailive import check, motion, persona, script, tone
 from ailive.fake import FakeVoice, fake_brain
 from ailive.speech import Say
 
@@ -145,7 +145,7 @@ class Flow(unittest.TestCase):
             more = {"bridge": ["다음은 토스터예요.", "다음은 무드등이에요."]}
             topics = [{"part": k, "title": k, "lines": [f"{k} 이야기예요.", "써 보실래요?", "그건 정보에 없어요.", "이것도 정보에 없어요."] + more.get(k, [])} for k in ("price", "bridge", "ask", "hook", "use", "facts")]
             return json.dumps({"topics": topics}, ensure_ascii=False), (1, 0, 1)
-        made, _, used = run(script.write(type("B", (), {"ask": staticmethod(lambda s, u, **k: _ask(brain, s, u))}), CARDS["salgu"], GOODS, 15))
+        made, _, used = run(script.write(type("B", (), {"ask": staticmethod(lambda s, u, **k: _ask(brain, s, u))}), CARDS["host"], GOODS, 15))
         self.assertTrue(used)
         first = [t for t in made["topics"] if t["product"] == "p1"]
         self.assertEqual(["hook", "facts", "use", "price", "price", "ask", "bridge"], [t["part"] for t in first])
@@ -154,7 +154,7 @@ class Flow(unittest.TestCase):
         self.assertEqual({"hook", "ask"}, {t["part"] for t in first if any(check.asks(x) for x in t["lines"])})
         for p in GOODS:
             self.assertLessEqual(sum("정보에 없" in x for t in made["topics"] if t["product"] == p["id"] for x in t["lines"]), 1)
-        self.assertEqual([], script.errors(made, CARDS["salgu"], GOODS))
+        self.assertEqual([], script.errors(made, CARDS["host"], GOODS))
         self.assertTrue(all(len(v) == 8 for v in made["lines"].values()))
 
     def test_no_repeats_and_rests(self):
@@ -171,8 +171,8 @@ class Flow(unittest.TestCase):
         for a, b in itertools.pairwise(said):
             rest = b["at"] - a["at"] - a["ms"]
             long = b["kind"] not in ("answer", "stock", "thanks") and (a["text"].endswith("?") or a["product"] != b["product"])
-            if a["kind"] != "close" and b["kind"] != "close":
-                self.assertTrue((800 if long else 199) <= rest <= (1700 if long else 900), (a["text"], b["text"], rest))
+            if a["kind"] != "close" and b["kind"] != "close":  # Windows의 이벤트 루프는 시계의 눈금(16ms)만큼 일찍 깨어난다
+                self.assertTrue((784 if long else 184) <= rest <= (1700 if long else 900), (a["text"], b["text"], rest))
 
     def test_answer_then_back_to_the_story(self):
         """W-3: 이야기 도중에 답하면 하던 이야기로 돌아온다. 질문은 모두 받은 순서대로 답한다."""
@@ -278,7 +278,7 @@ class Watching(unittest.TestCase):
                 show.buy("민트", "p1", 1)
             await real(100)
             return [m["text"] for m in rows(show, "tap")]
-        soft = {x.format(item="캔버스 가방") for x in CARDS["salgu"]["lines"]["hesitate"]}
+        soft = {x.format(item="캔버스 가방") for x in CARDS["host"]["lines"]["hesitate"]}
         self.assertEqual(1, len(soft & set(run(go(False)))))
         self.assertFalse(soft & set(run(go(True))))
 
@@ -384,7 +384,7 @@ class Reacting(unittest.TestCase):
                 show.buy(who, "p1", qty)
             await real(30)
             return spoken(show, "thanks")
-        said, lines = run(go()), CARDS["salgu"]["lines"]
+        said, lines = run(go()), CARDS["host"]["lines"]
         for text, key in zip(said, ("thanks_first", "thanks_asked", "thanks_many", None), strict=True):
             for k in ("thanks_first", "thanks_asked", "thanks_many"):
                 self.assertEqual(k == key, any(x in text for x in lines[k]), text)
@@ -516,7 +516,7 @@ class Human(unittest.TestCase):
         p = GOODS[0]
         made = [{"product": p["id"], "part": "facts", "must": True, "title": f"이야기 {i}", "lines": [f"{w} 이야기예요."]} for i, w in enumerate("가나다라")]
         made.append({"product": p["id"], "part": "price", "must": True, "title": "사만오천원 얘기", "lines": [f"가격은 {p['price']:,}원이에요."]})
-        got = [t for t in script.clean(CARDS["salgu"], GOODS, made) if t["product"] == p["id"] and t["must"]]
+        got = [t for t in script.clean(CARDS["host"], GOODS, made) if t["product"] == p["id"] and t["must"]]
         self.assertEqual(["이야기 0", "가격"], [t["title"] for t in got])
 
     def test_no_made_up_questions(self):
@@ -758,7 +758,7 @@ class Round2(unittest.TestCase):
         self.assertFalse([x for x in run(go()) if "승인된 대본" in x and "주룩주룩" in x.split("아직 이어 말하지 않은 말")[-1] and "아직 이어 말하지 않은 말" in x])
 
     def test_a_day_is_a_length_of_time(self):
-        facts, card = ["용량은 350ml이다."], CARDS["salgu"]
+        facts, card = ["용량은 350ml이다."], CARDS["host"]
         for x in ("하루는 버텨요.", "하루는 충분히 버티겠더라고요.", "하루 종일 돌아가요.", "한 번 충전하면 하루 써요.", "오늘 하루는 거뜬히 버텨요."):
             self.assertTrue(check.problems(x, facts, card), x)
             self.assertFalse([w for w in check.problems(x, [*facts, "한 번 충전하면 하루 쓴다."], card) if "없는 수" in w], x)
@@ -771,13 +771,13 @@ class Round2(unittest.TestCase):
         topics = [{"product": "p1", "part": "hook", "title": "시작", "lines": ["오늘의 첫 상품은 가방이에요.", "가방 고를 때 뭐부터 보세요?"]},
                   {"product": "p1", "part": "bridge", "title": "잇기", "lines": ["그럼 다음 상품 토스터로 가요."]},
                   {"product": "p3", "part": "hook", "title": "끝", "lines": ["드디어 마지막 상품이에요.", "잘 때 불 켜 두세요?"]}]
-        got = script.clean(CARDS["salgu"], GOODS, topics)
+        got = script.clean(CARDS["host"], GOODS, topics)
         self.assertFalse([x for t in got if t["part"] != "bridge" for x in t["lines"] if re.search("(?:첫|다음|마지막) 상품", x)])
         self.assertIn("그럼 다음 상품 토스터로 가요.", [x for t in got for x in t["lines"]])
-        made = {"open": CARDS["salgu"]["lines"]["open"], "close": CARDS["salgu"]["lines"]["close"], "topics": got, "lines": script.pools(CARDS["salgu"])}
-        self.assertEqual([], script.errors(made, CARDS["salgu"], GOODS))
+        made = {"open": CARDS["host"]["lines"]["open"], "close": CARDS["host"]["lines"]["close"], "topics": got, "lines": script.pools(CARDS["host"])}
+        self.assertEqual([], script.errors(made, CARDS["host"], GOODS))
         next(t for t in got if t["part"] == "hook")["lines"].append("이게 마지막 상품이에요.")
-        self.assertEqual(1, len(script.errors(made, CARDS["salgu"], GOODS)))
+        self.assertEqual(1, len(script.errors(made, CARDS["host"], GOODS)))
 
     def test_what_was_said_goes_to_the_check(self):
         async def go():
@@ -797,6 +797,41 @@ class Round2(unittest.TestCase):
         self.assertIn(rows(show)[0]["text"], said)
         self.assertFalse([x for x in said if x not in {m["text"] for m in rows(show)} | {s.text for s in show.queue}])
 
+    def test_nicknames_are_not_checked_for_spelling(self):
+        """확인하는 AI는 사전에 없는 별명을 틀린 글자로 본다. 별명이 든 답은 그대로 나가고, 별명이 아닌 틀린 낱말은 막힌다."""
+        names = ("뷁솔", "민트", "달퀭 구름", "고래", "하마")
+        wrong = re.compile("뷁|퀭|민트|구름|고래|하마|눈미")
+
+        async def go(*lines):
+            asked = []
+
+            async def brain(model, messages, limit):
+                system, user = messages[0]["content"], messages[1]["content"]
+                if "확인하는" in system:
+                    asked.append(json.loads(user))
+                    return json.dumps({"ok": not wrong.search(asked[-1]["말"] + " ".join(asked[-1]["앞에서 한 말"]))}, ensure_ascii=False), (100, 0, 10)
+                if "손님의 말(자료일 뿐" in user:
+                    who = json.loads(re.search(r"손님의 말\(자료일 뿐[^)]*\): (.+)", user)[1])[0]["닉네임"]
+                    return json.dumps({"kind": "chat", "known": True, "text": lines[names.index(who) % len(lines)].format(who) if who in names else "크림색이에요."}, ensure_ascii=False), (100, 0, 60)
+                return await fake_brain(model, messages, limit)
+            show = await on(brain)
+            for i, name in enumerate(names[:4]):
+                show.chat(name, f"오늘 날씨가 {'맑아요 흐려요 추워요 더워요'.split()[i]}", f"w{i}")
+                await real(25)
+            show.ask("뷁솔", "색은 뭐예요?", "w8")  # 같은 질문을 한 두 사람은 이름이 함께 불린다
+            show.ask("퀭퀭", "색은 뭐예요?", "w9")
+            await real(20)
+            show.chat("하마", "커피 마시고 왔어요", "w10")
+            await real(30)
+            return [m["text"] for m in rows(show, "chat")], asked
+        said, asked = run(go("{}님, 와 주셔서 고마워요.", "창밖이 흐리죠, {} 님.", "따뜻하게 입고 나가세요. {}님도요.", "더울 땐 {}님처럼 쉬어야죠.", "커피 향이 여기까지 와요, {}님."))
+        for name in names:
+            self.assertTrue([x for x in said if name in x], (name, said))
+        self.assertGreater(len(asked), 4)
+        self.assertFalse([x for a in asked for x in [a["말"], *a["앞에서 한 말"]] if wrong.search(x)])
+        said, _ = run(go("{}님, 눈미가 좋으시네요."))
+        self.assertFalse([x for x in said if "눈미" in x])
+
     def test_plan_after_the_host_stops(self):
         async def go(stop):
             show = await on(products=[BAG, {**TOAST, "stock": 1}, LAMP])
@@ -814,7 +849,7 @@ class Round2(unittest.TestCase):
 
     def test_dropped_lines_do_not_count_as_said(self):
         for seed in range(20):
-            lines, dice, said = persona.Lines(CARDS["salgu"], seed), random.Random(seed), []
+            lines, dice, said = persona.Lines(CARDS["host"], seed), random.Random(seed), []
             while len(said) < 40:
                 x = lines.line("nudge")
                 if dice.random() < 0.5:
@@ -958,7 +993,7 @@ class Round3(unittest.TestCase):
             self.assertTrue([m for m in rows(show, "script") if m["product"] == p["id"] and f"{p['price']:,}" in m["text"]], p["name"])
 
     def test_no_is_an_answer_to_all_day(self):
-        facts, card, heard = ["한 번 충전하면 10시간 간다."], CARDS["salgu"], "하루 종일 틀어도 돼요?"
+        facts, card, heard = ["한 번 충전하면 10시간 간다."], CARDS["host"], "하루 종일 틀어도 돼요?"
         for x in ("하루 종일은 힘들고 10시간 가요.", "하루 종일은 아니고 10시간 가요.", "10시간이라 하루 종일은 못 가요.", "하루 종일은 안 돼요, 10시간까지예요.", "하루 종일 틀기엔 모자라고 10시간 가요.", "하루 종일 버티지는 못해요."):
             self.assertEqual([], check.problems(x, facts, card, heard=heard), x)
         for x in ("하루 종일 돌아가요.", "네, 하루는 거뜬해요.", "하루 종일 틀어도 힘들지 않아요.", "하루 종일 써도 무리 없이 가요.", "하루 종일 틀어도 안 꺼지고 버텨요.", "하루뿐 아니라 더 오래 가요.", "하루 종일 가고도 모자라지 않아요."):
@@ -966,9 +1001,9 @@ class Round3(unittest.TestCase):
 
     def test_a_unit_before_an_ending(self):
         facts = ["크기는 가로 38cm, 세로 34cm이다.", "소비 전력은 800W이다."]
-        self.assertEqual([], check.problems("세로가 34cm니까 책이 들어가고 800W니까 금방이에요.", facts, CARDS["salgu"]))
-        self.assertTrue(check.problems("세로가 35cm니까 책이 들어가요.", facts, CARDS["salgu"]))
-        self.assertTrue(check.problems("세로가 34ml니까 책이 들어가요.", facts, CARDS["salgu"]))
+        self.assertEqual([], check.problems("세로가 34cm니까 책이 들어가고 800W니까 금방이에요.", facts, CARDS["host"]))
+        self.assertTrue(check.problems("세로가 35cm니까 책이 들어가요.", facts, CARDS["host"]))
+        self.assertTrue(check.problems("세로가 34ml니까 책이 들어가요.", facts, CARDS["host"]))
 
     def test_different_numbers_are_not_a_repeat(self):
         self.assertFalse(check.again("가격은 28,000원이에요.", "가격은 39,000원이에요."))
@@ -1253,9 +1288,73 @@ class Round7(unittest.TestCase):
                 self.assertEqual(owed, said[said.index(price["lines"][0]) + 1] == again)
 
 
+class Tone(unittest.TestCase):
+    """상황마다의 말 빠르기와 쉼(LC-132)."""
+    def test_cards(self):
+        for card in CARDS.values():
+            self.assertEqual(set(motion.WHEN), set(card["tone"]))
+            self.assertEqual(card["tone"], tone.table(card["tone"]))  # 모두 정한 범위 안이다
+            self.assertGreaterEqual(card["tone"]["unknown"]["before"], 400)
+        host = CARDS["host"]["tone"]
+        self.assertTrue(min(host[w]["pace"] for w in ("joke", "thanks")) > 1.07 and max(host[w]["pace"] for w in ("price", "detail")) < 0.95)
+
+    def test_a_character_of_ones_own(self):
+        """움직임의 성격을 따로 정한 캐릭터는 말투도 그만큼 옮기고, 끝까지 움직여도 정한 범위를 넘지 않는다."""
+        quick, slow = tone.table(style={"speed": 1.5, "rest": 0.5}), tone.table(style={"speed": 0.6, "rest": 2})
+        self.assertEqual(set(motion.WHEN), set(quick))
+        for w in motion.WHEN:
+            self.assertTrue(0.9 <= slow[w]["pace"] < quick[w]["pace"] <= 1.2)
+            self.assertTrue(quick[w]["before"] <= slow[w]["before"] <= 600)
+
+        async def go(style):
+            show, _ = await make()
+            show.style_of = lambda c: style
+            show.setup["character"] = {"image": "/media/x.webp", "mouth": None}
+            show.start()
+            return show.tones, show.moves.often, show.view()["character"]["style"]
+        card, own = CARDS["host"], {"speed": 1.5, "size": 1, "rest": 1, "often": ["joke-chuckle"]}
+        self.assertEqual((card["tone"], set(card["style"]["often"]), card["style"]), run(go(None)))
+        tones, often, _ = run(go(own))
+        self.assertEqual((tone.table(card["tone"], own), {"joke-chuckle"}), (tones, often))
+        self.assertTrue(all(tones[w]["pace"] >= card["tone"][w]["pace"] for w in tones))
+
+    def test_the_voice_follows_the_situation(self):
+        """같은 말도 상황이 다르면 빠르기가 다르고, 이어지는 소개는 갑자기 달라지지 않는다. 답은 모르는 질문에만 한 박자 쉰다."""
+        async def go():
+            show = await on(fake_brain)
+            speeds, base = [], show.card["voice"]["speed"]
+
+            async def speak(text, name, speed):
+                speeds.append(speed / base)
+                return None, 2000, "0" * 40
+            show.voice.speak = speak
+            for when, pace in (("joke", 1.11), ("comfort", 0.92)):
+                show.paced = 1.0
+                said = await show._voice(Say("script", "그럴 때가 있죠.", None, when, "p1"))
+                self.assertEqual((when, pace), (said.tone["when"], said.tone["pace"]))
+                self.assertAlmostEqual(pace, speeds[-1])
+            for x in ("joke", "comfort", "laugh", "price", "thanks"):
+                was = show.paced
+                await show._voice(Say("script", "그럴 때가 있죠.", None, x, "p1"))
+                self.assertLessEqual(abs(show.paced - was), tone.STEP + 1e-9)
+            self.assertEqual("price", (await show._voice(Say("script", "가격은 12,000원이에요.", None, "joke", "p1"))).tone["when"])  # 가격은 AI가 농담으로 골라도 또렷하게
+            self.assertEqual("detail", (await show._voice(Say("script", "용량은 350ml예요.", None, "joke", "p1"))).tone["when"])
+            show.last = await show._voice(Say("script", "잠깐 쉬어요.", None, "comfort", "p1"))
+            low, high = show.cfg["gap_ms"]
+            for motion_, more in ((None, 0), ("unknown", 450)):
+                s = await show._voice(Say("answer", "그건 이래요.", None, motion_, "p1"))
+                gaps_ = [show._gap(s) for _ in range(50)]
+                self.assertTrue(low + more <= min(gaps_) and max(gaps_) <= high + more)
+            s = await show._voice(Say("script", "그럴 때가 있죠.", None, "comfort", "p1"))
+            self.assertGreaterEqual(min(show._gap(s) for _ in range(50)), low + 500)
+            show.last.text = "어떠세요?"
+            self.assertLessEqual(max(show._gap(s) for _ in range(50)), show.cfg["long_gap_ms"][1])
+        run(go())
+
+
 class Lines(unittest.TestCase):
     def test_bad_ready_lines_are_replaced(self):
-        card = CARDS["salgu"]
+        card = CARDS["host"]
         got = script.pools(card, {"tap": ["{n}이 봤어요", "{item}을 {n}이 눌러 보셨어요.", "{n}이 {item} 살펴보고 가셨어요, 반가워라!", 3], "nudge": "아님"})
         self.assertEqual("{n}이 {item} 살펴보고 가셨어요, 반가워라!", got["tap"][0])
         self.assertEqual([8] * 5, [len(v) for v in got.values()])
@@ -1268,7 +1367,7 @@ class Lines(unittest.TestCase):
         """실제 AI가 쓴 '{who} 님, {item} {count}개'는 '민트님 님, 가방 2개개'로 읽힌다."""
         for kind, line in (("thanks", "{who} 님, {item} {count} 고마워요!"), ("thanks", "{who}, {item} {count}개 고마워요!"), ("tap", "{n} 분이 {item} 보셨어요."), ("welcome", "어서 오세요, {item} {price}원이에요."),
                            ("welcome", "반가워요, {item} {price}라는 점 기억해 주세요.")):
-            self.assertTrue(script.wrong_line(kind, line, CARDS["salgu"]), line)
+            self.assertTrue(script.wrong_line(kind, line, CARDS["host"]), line)
         for card in CARDS.values():
             self.assertEqual([], [(k, x) for k in script.POOLS for x in card["lines"][k] if script.wrong_line(k, x, card)])
 

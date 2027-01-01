@@ -27,7 +27,7 @@ from PIL import Image
 
 from . import cutout, files, motion, persona, script
 from .astra import Astra, AstraDown
-from .avatar import EXTRAS, POSES, Avatars
+from .avatar import EXTRAS, MORE, POSES, Avatars
 from .brain import USAGE, Brain, Money
 from .goods import Goods
 from .show import Show, dump
@@ -156,8 +156,8 @@ def length_of(count):
 
 
 @shaped
-def read_setup(d, cards, before=()):
-    """준비 화면이 보낸 것을 확인해 방송 설정으로 만든다. before는 지금의 상품들: 같은 상품은 번호를 지키고, 뺀 상품의 번호를 새 상품에 주지 않는다."""
+def read_setup(d, cards, before=(), first=None):
+    """준비 화면이 보낸 것을 확인해 방송 설정으로 만든다. first: 기본 캐릭터의 그림. before는 지금의 상품들: 같은 상품은 번호를 지키고, 뺀 상품의 번호를 새 상품에 주지 않는다."""
     if not isinstance(d, dict) or d.get("card") not in cards:
         raise HTTPException(422, "진행자 카드를 고르세요.")
     goods = d.get("products")
@@ -179,7 +179,7 @@ def read_setup(d, cards, before=()):
             raise HTTPException(422, "입 위치가 올바르지 않습니다.") from e
     low, high = length_of(len(goods))
     return {"card": cards[d["card"]], "minutes": min(high, max(low, whole(d.get("minutes"), 1, 100, "방송 길이"))), "spin_people": whole(d.get("spin_people", CONFIG["tap"]["people"]), 1, 100, "눌러 본 인원"), "products": products,
-            "character": {"image": own_file(c.get("image"), "캐릭터 그림") or cards[d["card"]]["image"], "mouth": mouth, "kind": "3d" if c.get("kind") == "3d" else "2d", "voice": c.get("voice") if c.get("voice") in list(VOICES) else None}}
+            "character": {"image": own_file(c.get("image"), "캐릭터 그림") or first, "mouth": mouth, "kind": "3d" if c.get("kind") == "3d" else "2d", "voice": c.get("voice") if c.get("voice") in list(VOICES) else None}}
 
 
 @shaped
@@ -221,14 +221,22 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         app.state.cards = persona.cards()
         app.state.avatars = Avatars(astra or Astra(cfg))
         app.state.making, app.state.cutting = False, 0
-        app.state.goods = Goods()
+        app.state.goods, app.state.note = Goods(), ""
         show.watching = lambda: [who for _, role, who in hub.lines.values() if role == "guest"]
-        show.look, show.voice_of, show.motions_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of
+        show.look, show.voice_of, show.motions_of, show.style_of = app.state.avatars.look, app.state.avatars.voice_of, app.state.avatars.motions_of, app.state.avatars.style_of
         show.motions = motion.builtin() + motion.own(files.DATA)
         app.state.busy = False
         if keep and saved.exists():  # 준비하던 방송을 이어서 연다
             old = json.loads(saved.read_text("utf-8"))
             show.setup, show.script, show.approved = {"stage": "plain", **old["setup"]}, old["script"], old["approved"]
+            c = show.setup["character"]
+            if show.card and show.card["id"] not in app.state.cards:  # 없어진 진행자의 대본에는 그 진행자의 이름과 말투가 있다(LC-134)
+                show.setup["card"], show.script, show.approved = next(iter(app.state.cards.values())), None, None
+                app.state.note = "전에 쓰던 진행자가 없어져 지금의 진행자로 바꿨습니다. 상품은 그대로이고, 대본은 다시 만들어 주세요."
+            if c and not file_of(c.get("image")):
+                show.setup["character"] = {"image": app.state.avatars.first(), "mouth": None, "kind": "2d"}
+            if show.card and "tone" in (now := app.state.cards.get(show.card["id"], {})):  # 저장한 뒤에 생긴 말투를 붙인다. 카드가 달라 보이면 대본이 지워진다
+                show.setup["card"] = {**show.card, "tone": now["tone"]}
         warm = asyncio.create_task(show.voice.warm()) if hasattr(show.voice, "warm") else None
 
         async def costs():
@@ -267,8 +275,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     def as_host(show):
         return {"state": show.state, "setup": {**show.setup, "card": show.card and show.card["id"]}, "script": show.script, "digest": show.script and script.digest(show.script),
                 "approved": show.ready, "voices": VOICES, "fields": script.FIELDS, "parts": {k: v[0] for k, v in script.PARTS.items()}, "pools": {k: v[0].split(".")[0] for k, v in script.POOLS.items()}, "segment": cfg["segment"], "stages": STAGES,
-                "cards": [{**{k: c[k] for k in ("id", "name", "field", "image", "mouth")}, "voice": c["voice"]["name"]} for c in app.state.cards.values()], "cost": dump(show),
-                "busy": app.state.busy, "trouble": show.trouble, **({"summary": show.summary()} if show.state == "ended" else {})}
+                "cards": [{**{k: c[k] for k in ("id", "name", "field")}, "voice": c["voice"]["name"], "style": c.get("style")} for c in app.state.cards.values()], "cost": dump(show),
+                "first": app.state.avatars.first(), "note": "" if show.script else app.state.note, "busy": app.state.busy, "trouble": show.trouble, **({"summary": show.summary()} if show.state == "ended" else {})}
 
     @app.get("/api/host/show")
     async def get_show(show=Depends(host)):
@@ -365,8 +373,8 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
 
     async def avatars_now(show):
         a = app.state.avatars
-        return {"login": await a.astra.ready(), "used": a.astra.used, "most": a.astra.most, "names": {k: v[0] for k, v in POSES.items()}, "saved": a.all(), "making": app.state.making,
-                "motions": [{**m, "own": i >= len(motion.builtin())} for i, m in enumerate(show.motions)], "whens": motion.WHEN}
+        return {"login": await a.astra.ready(), "used": a.astra.used, "most": a.astra.most, "names": {k: v[0] for k, v in POSES.items()}, "more": {k: v[0] for k, v in MORE.items()}, "saved": a.all(), "making": app.state.making,
+                "motions": [{**m, "own": i >= len(motion.builtin())} for i, m in enumerate(show.motions)], "whens": motion.WHEN, "style": motion.STYLE}
 
     @app.get("/api/host/avatars")
     async def get_avatars(show=Depends(host)):
@@ -398,7 +406,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     async def make_poses(key: str, request: Request, show=Depends(host)):
         draft_only(show)
         a, names = saved_avatar(key), (await request.json()).get("names")
-        if not isinstance(names, list) or not names or any(n not in (*POSES, *EXTRAS) for n in names):
+        if not isinstance(names, list) or not names or any(n not in (*POSES, *MORE, *EXTRAS) for n in names):
             raise HTTPException(422, "모르는 자세입니다.")
         if not await a.astra.ready():
             raise HTTPException(409, "로그인 필요")
@@ -440,6 +448,18 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
         a.set_voice(key, name)
         return await avatars_now(show)
 
+    @app.put("/api/host/avatars/{key}/style")
+    async def set_style(key: str, request: Request, show=Depends(host)):
+        """움직임의 성격: 빠르기, 크기, 쉬는 길이, 자주 쓰는 모션."""
+        draft_only(show)
+        a, d = saved_avatar(key), await request.json()
+        try:
+            a.set_style(key, motion.style(d, {m["id"] for m in [*show.motions, *a.info(key).get("motions", [])]}))
+        except motion.Wrong as e:
+            raise HTTPException(422, str(e)) from e
+        show.tell_state()
+        return await avatars_now(show)
+
     @app.put("/api/host/avatars/{key}/pick")
     async def pick_avatar(key: str, show=Depends(host)):
         """배경을 지운 그림과 원본 가운데 이것을 쓴다."""
@@ -470,7 +490,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
             a.delete(k)
         c = show.setup["character"]
         if c and c["image"] in [f"/avatar/{k}/base.webp" for k in both]:
-            show.setup["character"] = {"image": show.card["image"], "mouth": show.card["mouth"], "kind": "2d"}
+            show.setup["character"] = {"image": app.state.avatars.first(), "mouth": None, "kind": "2d"}
             keep_draft(show)
             show.tell_state()
         return as_host(show)
@@ -556,7 +576,7 @@ def create(brain_call=None, voice=None, key=None, cfg=None, stop_usd=None, usage
     @app.put("/api/host/setup")
     async def put_setup(request: Request, show=Depends(host)):
         draft_only(show)
-        new = {**read_setup(await request.json(), app.state.cards, show.products), "stage": show.setup["stage"]}
+        new = {**read_setup(await request.json(), app.state.cards, show.products, app.state.avatars.first()), "stage": show.setup["stage"]}
         goods = lambda s: [{k: p[k] for k in ("id", "name", "price", "info", "blanks")} for p in s["products"]]  # noqa: E731
         if show.script and (goods(new) != goods(show.setup) or new["card"] != show.card):
             show.approved = None  # 근거가 바뀌었으니 대본을 다시 보고 승인한다

@@ -2,8 +2,9 @@
 import asyncio
 import json
 import unittest
+from unittest import mock
 
-from ailive import check, script
+from ailive import check, motion, script
 from ailive.fake import FakeVoice, fake_brain
 from ailive.speech import speakable
 from ailive.voice import Voice
@@ -501,7 +502,7 @@ class Reviewed(unittest.TestCase):
             return show
         price, height = spoken(run(go()), "answer")
         self.assertIn("12,000원", price)
-        self.assertIn("기 어려워요" if "어려워요" in height else "찾지 못했어요", height)
+        self.assertTrue(any(x in height for x in CARDS["host"]["lines"]["cannot"]), height)
 
     def test_how_many_are_left(self):
         async def sell(show):
@@ -758,7 +759,7 @@ class Asked(unittest.TestCase):
             return spoken(show, "answer")
         said = run(go(no_check, "하늘색 머그컵 있어요?"))
         self.assertEqual(1, len(said))
-        self.assertFalse(any(x.split("{")[0] in said[0] for x in CARDS["salgu"]["lines"]["unknown"]), said)
+        self.assertFalse(any(x.split("{")[0] in said[0] for x in CARDS["host"]["lines"]["unknown"]), said)
         for text in run(go(fake_brain, "품절되면 재입고 돼요?", "한 사람이 살 수 있는 수량 제한 있어요?")):
             self.assertNotRegex(text, r"30개")
 
@@ -838,12 +839,14 @@ class Asked(unittest.TestCase):
 class Cards(unittest.TestCase):
     def test_every_card_is_complete(self):
         whens = {"인사", "질문 답", "모르는 질문", "장난", "위로", "구매 감사", "조용할 때", "마무리"}
-        self.assertLessEqual({"salgu", "gajeon"}, set(CARDS))
+        self.assertEqual(["host"], list(CARDS))  # 저장소에는 이름과 그림이 없는 카드 하나만 있다(LC-134)
+        self.assertNotIn("image", CARDS["host"])
         for name, card in CARDS.items():
             with self.subTest(name):
                 self.assertTrue(20 <= len(card["examples"]) <= 30)
                 self.assertEqual(whens, {e[0] for e in card["examples"]})
                 self.assertIn("AI", " ".join(card["lines"]["open"][:2]))
+                self.assertEqual(card["style"], motion.style(card["style"], {m["id"] for m in motion.builtin()}))
                 self.assertTrue(all(check.UNKNOWN in x for x in card["lines"]["unknown"]))
                 for key, lines in card["lines"].items():
                     for line in lines:
@@ -856,12 +859,16 @@ class Cards(unittest.TestCase):
             show.start()
             await until(show)
             return show
-        a, b = run(go("salgu")), run(go("gajeon"))
-        self.assertIn("또박이", b.timeline[0]["text"])
-        self.assertNotIn("또박이", a.system)
-        self.assertEqual([], check.problems("이거 대박이에요!", ["머그컵"], CARDS["salgu"]))
-        self.assertTrue(check.problems("이거 대박이에요!", ["머그컵"], CARDS["gajeon"]))
-        self.assertTrue(check.problems("국내 1위예요.", ["머그컵"], CARDS["gajeon"]))
+        host = CARDS["host"]
+        other = {**host, "name": "시험이", "never": [*host["never"], "짜잔"], "lines": {**host["lines"], "open": ["안녕하세요, AI 진행자 시험이예요."]}}
+        with mock.patch.dict(CARDS, other=other):
+            a, b = run(go("host")), run(go("other"))
+        self.assertIn("시험이", b.timeline[0]["text"])
+        self.assertIn("시험이", b.system)
+        self.assertNotIn("시험이", a.system)
+        self.assertEqual([], check.problems("짜잔, 머그컵이에요!", ["머그컵"], host))
+        self.assertTrue(check.problems("짜잔, 머그컵이에요!", ["머그컵"], other))
+        self.assertTrue(check.problems("국내 1위예요.", ["머그컵"], host))
 
 
 class Check(unittest.TestCase):
