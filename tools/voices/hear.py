@@ -1,4 +1,4 @@
-"""이름을 가리고 듣는 페이지(LC-127). make.py로 만든 첫 번째 소리를 대사마다 섞어 들려주고, 다 고른 뒤에만 이름을 알려 준다.
+"""이름을 가리고 듣는 페이지(LC-127). make.py로 만든 소리를 대사마다 섞어 들려주고, 다 고른 뒤에만 이름을 알려 준다.
 
 python tools/voices/hear.py          # http://127.0.0.1:8786
 섞은 순서와 고른 것은 private/voice84/hear/에 남는다. 다시 켜도 이어서 고른다.
@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 LETTERS, KEEP = "가나다", "지금 것 그대로 (Supertonic 3)"
-NAMES = {"supertonic": "Supertonic 3 (지금 목소리)", "qwen17": "Qwen3-TTS 1.7B, Sohee", "qwen06": "Qwen3-TTS 0.6B, Sohee", "zunda": "Voiceger:Zundamon"}
+NAMES = {"supertonic": "Supertonic 3 (지금 목소리)", "qwen17": "Qwen3-TTS 1.7B, Sohee", "zunda": "Voiceger:Zundamon"}
 
 
 def level(wave, rate):
@@ -25,6 +25,11 @@ def level(wave, rate):
     power = np.array([np.mean(wave[i:i + step] ** 2) for i in range(0, len(wave), step)])
     wave = wave * 0.1 / np.sqrt(power[power > power.max() / 1000].mean())
     return np.clip(wave, -0.98, 0.98)
+
+
+def usual(seconds):
+    """들려줄 번호: 가장 짧은 것보다 1.5배 넘게 길면 말이 끝나지 않고 늘어진 것이므로 건너뛴다."""
+    return next(i for i, s in enumerate(seconds) if s <= 1.5 * min(seconds))
 
 
 def mix(lines, voices, old=None):
@@ -83,7 +88,8 @@ def serve(port):
     keep("picks.json", test.picks)
     for x in lines:
         for c in order[x["id"]].values():
-            wave, rate = sf.read(base / f"out/{c['voice']}/{x['id']}-0.wav", dtype="float32")
+            takes = sorted((base / f"out/{c['voice']}").glob(f"{x['id']}-?.wav"))
+            wave, rate = sf.read(takes[usual([sf.info(t).duration for t in takes])], dtype="float32")
             sf.write(hear / f"{c['file']}.wav", level(wave, rate), rate)
     files = {c["file"] for row in order.values() for c in row.values()}
 

@@ -34,13 +34,14 @@ def apart(want, got):
 
 
 def main(model):
+    import librosa
     from faster_whisper import WhisperModel
     ear = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=8)
     for folder in sorted(p for p in OUT.iterdir() if (p / "times.json").exists()):
         made, heard = json.loads((folder / "times.json").read_text("utf-8")), {}
         for row in made["rows"]:
             clip = f"{row['line']}-{row['take']}"
-            parts, _ = ear.transcribe(str(folder / f"{clip}.wav"), language="ko", beam_size=5, condition_on_previous_text=False)
+            parts, _ = ear.transcribe(librosa.load(folder / f"{clip}.wav", sr=16000)[0], language="ko", beam_size=5, condition_on_previous_text=False)
             heard[clip] = "".join(p.text for p in parts).strip()
             for a, b in apart(LINES[row["line"]], heard[clip]):
                 print(f"{made['name']:11}{clip:11} 준 글 {a} / 들린 글 {b}", flush=True)
