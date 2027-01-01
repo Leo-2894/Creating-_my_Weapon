@@ -1,7 +1,7 @@
 """목소리 비교 시험(LC-127): 대사 10개를 한 후보의 목소리로 세 번씩 만들고 시간과 그래픽 카드 메모리를 잰다.
 
 python tools/voices/make.py supertonic   # 방송용 환경(.venv)
-python tools/voices/make.py qwen17       # 따로 만든 환경. qwen06, zunda, eleven도 같다
+python tools/voices/make.py qwen17       # 따로 만든 환경. qwen06, zunda도 같다
 소리와 잰 값은 private/voice84/out/<후보>/에 둔다(저장소에 올리지 않는다).
 """
 import json
@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT))
 MODELS, OUT = ROOT / "models/voice84", ROOT / "private/voice84/out"
 LINES = json.loads((Path(__file__).parent / "lines.json").read_text("utf-8"))
 TIMES = 3
-LIMIT = 8000  # ElevenLabs에 보낼 수 있는 글자. 무료 한도(한 달 10,000)보다 적게 둔다
 
 
 def gpu_mb():
@@ -108,13 +107,20 @@ def zunda():
     from module.mel_processing import spectrogram_torch
     from module.models import SynthesizerTrn
     from text import cleaned_text_to_sequence, korean
+    from text.symbols2 import symbols
     from transformers import HubertModel
     device, kind = ("cuda", torch.float16) if torch.cuda.is_available() else ("cpu", torch.float32)
     one = torch.load(MODELS / "zunda/GPT_weights_v2/zudamon_style_1-e15.ckpt", map_location="cpu", weights_only=True)
     read = Text2SemanticDecoder(one["config"])
     print("말 모델:", read.load_state_dict({k.removeprefix("model."): v for k, v in one["weight"].items()}, strict=False))
     read = read.to(device, kind).eval()
-    two = torch.load(MODELS / "zunda/SoVITS_weights_v2/zudamon_style_1_e8_s96.pth", map_location="cpu", weights_only=True)
+    box = type("HParams", (), {})  # 설정값을 담은 틀. 저장소의 코드 대신 아무 일도 하지 않는 빈 틀로 받는다
+
+    def opened(x):
+        return {k: opened(v) for k, v in vars(x).items()} if isinstance(x, box) else x
+    with torch.serialization.safe_globals([(box, "utils.HParams")]):
+        two = torch.load(MODELS / "zunda/SoVITS_weights_v2/zudamon_style_1_e8_s96.pth", map_location="cpu", weights_only=True)
+    two["config"] = opened(two["config"])
     data, model = two["config"]["data"], {**two["config"]["model"], "semantic_frame_rate": "25hz", "version": "v2"}
     voice = SynthesizerTrn(data["filter_length"] // 2 + 1, two["config"]["train"]["segment_size"] // data["hop_length"], n_speakers=data["n_speakers"], **model)
     del voice.enc_q
@@ -136,6 +142,9 @@ def zunda():
             known[name] = codes[0, 0][None], spec.to(device, kind)
         return known[name]
 
+    def signs(phones):
+        return cleaned_text_to_sequence([p if p in symbols else "UNK" for p in phones], "v2")
+
     @torch.no_grad()
     def say(line, text):
         start = time.perf_counter()
@@ -143,8 +152,8 @@ def zunda():
         prompt, spec = feel(line["emo"])
         out = []
         for part in text.replace("? ", "?\n").replace(". ", ".\n").split("\n"):  # 문장마다 만든다
-            mine = cleaned_text_to_sequence([p if p in korean.symbols else "UNK" for p in korean.g2p(part)], "v2")
-            ids = torch.LongTensor(cleaned_text_to_sequence(REF, "v2") + mine).to(device)[None]
+            mine = signs(korean.g2p(part))
+            ids = torch.LongTensor(signs(REF) + mine).to(device)[None]
             got, n = read.infer_panel(ids, torch.tensor([ids.shape[-1]]).to(device), prompt, torch.zeros(1, 1024, ids.shape[-1], dtype=kind, device=device),
                                       top_k=20, top_p=0.6, temperature=0.6, early_stop_num=50 * one["config"]["data"]["max_sec"])
             wave = voice.decode(got[:, -n:][None], torch.LongTensor(mine).to(device)[None], [spec]).float().cpu().numpy()[0, 0]
@@ -155,38 +164,7 @@ def zunda():
     return say
 
 
-def eleven():
-    """외부 서비스. 무료 글자 수를 지키려고 보낸 글자를 적어 두고 LIMIT을 넘기 전에 멈춘다. 키와 답의 본문은 찍지 않는다."""
-    import urllib.error
-    import urllib.request
-
-    import numpy as np
-    base = ROOT / "private/voice84"
-    key = (base / "elevenlabs.env").read_text("utf-8").strip().removeprefix("ELEVENLABS_API_KEY=")
-    voice, spent = (base / "eleven-voice.txt").read_text("utf-8").strip(), base / "eleven-chars.txt"
-
-    def say(line, text):
-        text = f"[{line['tag']}] {text}"
-        used = (int(spent.read_text()) if spent.exists() else 0) + len(text)
-        if used > LIMIT:
-            raise SystemExit(f"무료 글자 수를 지키려고 멈춤: {used}자")
-        spent.write_text(str(used))
-        body = {"text": text, "model_id": "eleven_v4_turbo", "language_code": "ko", "seed": 84 + line["take"]}
-        ask = urllib.request.Request(f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/stream?output_format=pcm_24000", json.dumps(body).encode(),
-                                     {"xi-api-key": key, "Content-Type": "application/json"})
-        start = time.perf_counter()
-        try:
-            with urllib.request.urlopen(ask, timeout=60) as r:
-                sound = r.read(4800)  # 0.1초 분량
-                first = time.perf_counter() - start
-                sound += r.read()
-        except urllib.error.HTTPError as e:
-            raise SystemExit(f"ElevenLabs가 {e.code}로 거절함") from None
-        return np.frombuffer(sound, "<i2").astype("float32") / 32768, 24000, first
-    return say
-
-
-MAKERS = {"supertonic": supertonic, "eleven": eleven, "qwen17": lambda: qwen("qwen17"), "qwen06": lambda: qwen("qwen06"), "zunda": zunda}
+MAKERS = {"supertonic": supertonic, "qwen17": lambda: qwen("qwen17"), "qwen06": lambda: qwen("qwen06"), "zunda": zunda}
 
 
 def main(name):

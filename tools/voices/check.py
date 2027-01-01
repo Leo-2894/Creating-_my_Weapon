@@ -17,7 +17,6 @@ from ailive.speech import speakable  # noqa: E402
 OUT = ROOT / "private/voice84/out"
 LINES = {x["id"]: speakable(x["text"]) for x in json.loads((Path(__file__).parent / "lines.json").read_text("utf-8"))}
 SAME = {"소프트미스트": "softmist", "에이아이": "ai", "유에스비씨": "usbc", "유에스비시": "usbc", "유에스비": "usb", "노트북": "노트북"}
-USD_PER_1000 = {"eleven": 0.04}  # https://elevenlabs.io/pricing/api, 2027-01-01
 
 
 def plain(text):
@@ -50,7 +49,7 @@ def main(model):
         pace = sum(len(t) for t in LINES.values()) / sum(mid["sound_s"])  # 1초에 읽는 글자
         table = {"첫 소리": [round(f(mid["first_s"]), 2) for f in (min, statistics.median, max)], "다 만들기": [round(f(mid["all_s"]), 2) for f in (min, statistics.median, max)],
                  "만든 시간/소리 길이": round(sum(mid["all_s"]) / sum(mid["sound_s"]), 3), "그래픽 카드 MB": made["gpu_added_mb"], "준비": made["load_s"],
-                 "1초에 읽는 글자": round(pace, 2), "15분 쉬지 않고 말할 때 달러": round(pace * 900 / 1000 * USD_PER_1000.get(made["name"], 0), 3)}
+                 "1초에 읽는 글자": round(pace, 2)}
         print("표", made["name"], json.dumps(table, ensure_ascii=False), flush=True)
 
 

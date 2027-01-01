@@ -6,7 +6,7 @@ from tools.voices.check import apart
 from tools.voices.hear import KEEP, LETTERS, NAMES, Test, mix
 
 LINES = [{"id": f"l{i}", "name": "인사", "text": "안녕하세요."} for i in range(10)]
-VOICES = ["supertonic", "qwen17", "eleven", "zunda"]
+VOICES = ["supertonic", "qwen17", "zunda"]
 
 
 class Blind(unittest.TestCase):
@@ -45,7 +45,7 @@ class Blind(unittest.TestCase):
 
     def test_the_order_is_kept_but_mixed_again_when_a_voice_is_added(self):
         self.assertIs(mix(LINES, VOICES, self.order), self.order)
-        self.assertIsNot(mix(LINES, VOICES[:3], self.order), self.order)
+        self.assertIsNot(mix(LINES, VOICES[:2], self.order), self.order)
 
 
 class Heard(unittest.TestCase):
