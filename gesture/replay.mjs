@@ -1,5 +1,5 @@
 // 손 기록(private/gesture/)을 규칙에 다시 넣어 등록과 실행을 센다. 횟수와 비율만 내고 좌표는 내지 않는다.
-// 실행: node gesture/replay.mjs [견줄 옛 규칙이 든 폴더]
+// 실행: node gesture/replay.mjs [견줄 옛 규칙이 든 폴더] [--held]
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +31,19 @@ export const SPLIT = Object.freeze({
 //   등록과 비율은 위와 같은 방법으로 재고, 위의 새 기록으로 등록한 두 모션과 비슷하면 등록 실패다. 잘못 알아본 수는 세 모션을 넣고 위의 새 기록의 설명 2분으로 센다.
 export const CHECK = Object.freeze({ registerTries: [1, 2, 3, 4, 5], lastTry: 10, okMin: 0.8 });
 
+// 설명하는 손짓을 모션으로 잘못 알아보는 수를 줄일 때의 나눔(LC-140, 2027-01-01). 규칙을 고치기 전에, 이 기록의 남겨 둔 부분을 보지 않고 정했다.
+// - 고칠 때 쓰는 것(dev): 모션마다 1~5번째, 설명의 앞 3분. 전에 남긴 기록은 모두 여기에 든다.
+// - 남겨 둔 것(held): 모션마다 6~10번째, 설명의 뒤 2분. 규칙을 굳혀 커밋한 뒤 --held를 붙여 확인에만 쓰고, 그 결과를 보고 규칙을 고치지 않는다.
+// - 기록할 때 등록되어 있던 모션을 넣고 처음부터 끝까지 이어서 돌린다. 고치기 전의 결과는 기록할 때 알아본 것(fired)이다.
+// - "지금!"부터 다음 안내가 끝날 때까지(5.5초) 그 기능을 한 번이라도 알아보면 성공이다. 설명에서는 알아본 것이 모두 잘못이다.
+export const TALK = Object.freeze({
+  file: 'hand-20270101101542293.jsonl',
+  devTries: [1, 2, 3, 4, 5],
+  heldTries: [6, 7, 8, 9, 10],
+  devTalkMs: [0, 180000],
+  heldTalkMs: [180000, 300001],
+});
+
 const REST_MS = 2000; // 기록할 때 안내 사이의 시간
 const NEXT_MS = 5490; // "지금!"부터 다음 "지금!" 바로 전까지
 const TAKE_MS = 5350; // 기록에서 녹화 한 번으로 볼 수 있는 가장 긴 시간
@@ -42,7 +55,7 @@ function open(file) {
   const { motions, rows } = readRecording(readFileSync(new URL(file, FOLDER), 'utf8'));
   const goes = Object.fromEntries(IDS.map((id) => [id, []])); // 기능마다 "지금!"이 나온 시각
   rows.forEach(({ t, guide }, i) => { if (guide.phase === 'go' && rows[i - 1].guide.phase !== 'go') goes[guide.motion].push(t); });
-  return { file, motions, rows, goes, talk: rows.filter(({ guide }) => guide.phase === 'talk'), finished: rows.at(-1)?.guide.phase === 'done' };
+  return { motions, rows, goes, talk: rows.filter(({ guide }) => guide.phase === 'talk'), finished: rows.at(-1)?.guide.phase === 'done' };
 }
 
 // 이어진 번호 tries의 화면들: 첫 "지금!"의 2초 전부터 마지막 것의 다음 안내 전까지. at: "지금!"이 나온 시각들
@@ -189,8 +202,9 @@ function check(title, rules, data, talk, ids = IDS, saved = {}) {
 }
 
 const now = { ...motionNow, ...registerNow };
-const from = (file) => import(pathToFileURL(resolve(process.argv[2], file)).href);
-const old = process.argv[2] && { ...(await from('motion.mjs')), ...(await from('register.mjs')) };
+const [oldFolder] = process.argv.slice(2).filter((x) => x !== '--held');
+const from = (file) => import(pathToFileURL(resolve(oldFolder, file)).href);
+const old = oldFolder && { ...(await from('motion.mjs')), ...(await from('register.mjs')) };
 
 const first = open(SPLIT.file);
 const motions = report('지금 규칙', now, first);
@@ -208,9 +222,24 @@ else {
   if (!again) console.log('"다음 상품"을 다시 확인할 기록이 아직 없다.');
 }
 
-// 등록된 모션이 함께 든 기록(LC-140)을 그 모션으로 다시 돌려, 알아본 기능이 기록할 때와 화면마다 같은지 본다. 규칙을 고치면 달라진다.
-for (const { file, motions: saved, rows, finished } of later.filter((data) => data.motions)) {
-  const step = motionNow.createRecognizer(saved);
-  const wrong = rows.filter(({ t, hands, fired }) => step(t, hands).fired !== fired).length;
-  console.log(`${file}(${finished ? '끝까지 함' : '끝까지 하지 않음'}): 화면 ${rows.length}개 가운데 기록할 때와 다르게 알아본 것 ${wrong}개`);
+// 설명하는 손짓(LC-140). part: 'dev' 또는 'held'
+function talkReport(part, name, { motions, rows, goes, talk }) {
+  const step = motionNow.createRecognizer(motions);
+  const hits = { '고치기 전': [], '지금 규칙': [] };
+  for (const { t, hands, fired } of rows) {
+    const hit = step(t, hands).fired;
+    if (fired) hits['고치기 전'].push({ t, id: fired });
+    if (hit) hits['지금 규칙'].push({ t, id: hit });
+  }
+  const [from, to] = TALK[`${part}TalkMs`].map((ms) => talk[0].t + ms);
+  const tries = TALK[`${part}Tries`];
+  table(name, ['모션', ...Object.keys(hits).flatMap((when) => [`${when}: 알아본 수`, `${when}: 다른 기능으로`, `${when}: 설명에서 잘못`])], IDS.map((id) => [motionNow.labelOf(id),
+    ...Object.values(hits).flatMap((list) => {
+      const during = tries.map((n) => list.filter(({ t }) => t >= goes[id][n - 1] && t < goes[id][n - 1] + NEXT_MS).map((h) => h.id));
+      return [`${during.filter((ids) => ids.includes(id)).length}/${tries.length}`, during.flat().filter((x) => x !== id).length,
+        list.filter((h) => h.id === id && h.t >= from && h.t < to).length];
+    })]));
 }
+const talking = open(TALK.file);
+talkReport('dev', 'LC-140: 고칠 때 쓰는 1~5번째와 설명 앞 3분', talking);
+if (process.argv.includes('--held')) talkReport('held', 'LC-140: 남겨 둔 6~10번째와 설명 뒤 2분', talking);
