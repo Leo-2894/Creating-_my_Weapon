@@ -1,5 +1,5 @@
 // "모션 등록"의 순서와 검사. 카메라와 화면을 모른다: 시각과 보인 손의 관절 좌표만 받는다.
-import { CONFIG, TAKES, createRecognizer, createTracker, difference, labelOf, movesIn, piecesOf, sameMotion } from './motion.mjs';
+import { CONFIG, TAKES, createRecognizer, createTracker, difference, labelOf, movesIn, otherHand, piecesOf, sameMotion } from './motion.mjs';
 
 export const STEPS = Object.freeze({
   countMs: 3000, // 녹화 전 카운트다운
@@ -14,6 +14,7 @@ const REASONS = {
   none: '손이 화면에 보이지 않았습니다. 손 전체가 화면 안에 들어오게 하고 다시 하세요.',
   still: '손이 거의 움직이지 않았습니다. "지금!"이 나오면 모션을 더 크게 하세요.',
   short: `모션이 너무 짧습니다. ${CONFIG.minMs / 1000}초보다 길게 하세요.`,
+  both: '두 손이 함께 크게 움직였습니다. 모션은 한 손으로 하고, 다른 손은 되도록 움직이지 말고 다시 하세요.',
   different: '앞에서 한 것과 서로 너무 다릅니다. 앞에서 한 것은 남아 있으니 같은 크기와 빠르기로 한 번 더 하세요.',
 };
 
@@ -26,11 +27,15 @@ function settled(frames) {
 // 녹화 한 번에서 모션일 수 있는 부분들. 가장 많이 움직인 것의 절반도 안 움직인 것(상품을 든 손, 자세를 고친 것)은 뺀다. 없으면 까닭을 돌려준다.
 // from: 볼 구간의 처음, now: 이때부터 손이 한 번도 안 보였으면 손이 없던 것이다
 function read(tracks, from, now) {
-  const moves = tracks.map((frames) => frames.filter((f) => f.t >= from)).filter((frames) => frames.length > 1)
-    .flatMap((frames) => settled(frames).map((move, nth) => ({ frames, move, nth })));
+  const moves = tracks.map((track) => ({ track, frames: track.filter((f) => f.t >= from) })).filter(({ frames }) => frames.length > 1)
+    .flatMap(({ track, frames }) => settled(frames).map((move, nth) => ({ track, frames, move, nth })));
   const least = Math.max(...moves.map((m) => m.move.way)) / 2;
-  const pieces = moves.flatMap(({ frames, move, nth }) => piecesOf(frames, move).map((piece) => ({ ...piece, nth }))).filter((p) => p.way >= least);
-  if (pieces.length) return { pieces };
+  const pieces = moves.flatMap(({ track, frames, move, nth }) => piecesOf(frames, move)
+    .map((piece) => ({ ...piece, nth, other: otherHand(tracks, track, piece.from, piece.from + piece.sample.ms) }))).filter((p) => p.way >= least);
+  // 다른 손이 함께 움직인 것은 쓸 때 알아보지 않으므로 등록하지 않는다.
+  const alone = pieces.filter((p) => p.other <= CONFIG.otherMax);
+  if (alone.length) return { pieces: alone };
+  if (pieces.length) return { why: REASONS.both };
   if (!tracks.some((frames) => frames.at(-1).t >= now)) return { why: REASONS.none };
   return { why: moves.some(({ move }) => move.to - move.from < CONFIG.minMs && move.way > 2 * CONFIG.minExtent) ? REASONS.short : REASONS.still };
 }

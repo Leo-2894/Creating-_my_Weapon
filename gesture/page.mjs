@@ -2,7 +2,7 @@
 import { ACTIONS, CONFIG, TAKES, createRecognizer, createTracker, labelOf, pack, unpack } from './motion.mjs';
 import { createRegistration } from './register.mjs';
 import { createExam, reportTables, reportText } from './exam.mjs';
-import { RECORD_PLAN, createRecording } from './record.mjs';
+import { CANDIDATE_PLAN, RECORD_PLAN, createRecording } from './record.mjs';
 import { createHologram, whoMoved } from './hologram.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -158,6 +158,7 @@ function refresh() {
   $('camera').disabled = busy;
   $('record').textContent = recording ? '기록 그만두기' : '손 기록';
   $('record').disabled = closing || (!recording && (!stream || busy));
+  $('candidates').disabled = !stream || busy || closing;
   $('exam').textContent = exam ? '시험 그만두기' : '시험 시작';
   $('exam').disabled = !exam && (!stream || busy || ACTIONS.some(({ id }) => !motions[id]));
 }
@@ -462,15 +463,15 @@ function openFile() {
   };
 }
 
-function startRecording() {
+function startRecording(plan) {
   const missing = ACTIONS.filter(({ id }) => !motions[id]).map(({ label }) => `"${label}"`);
   if (missing.length) {
-    showError(new Problem(`아직 모션을 등록하지 않은 기능이 있어 손 기록을 시작하지 않았습니다: ${missing.join(', ')}\n할 일: 기능 옆의 "모션 등록"으로 먼저 등록한 뒤 "손 기록"을 다시 누르세요.`));
+    showError(new Problem(`아직 모션을 등록하지 않은 기능이 있어 손 기록을 시작하지 않았습니다: ${missing.join(', ')}\n할 일: 기능 옆의 "모션 등록"으로 먼저 등록한 뒤 다시 누르세요.`));
     $('error').scrollIntoView();
     return;
   }
   $('error').hidden = true;
-  recording = createRecording(openFile(), motions);
+  recording = createRecording(openFile(), motions, plan);
   hologram.stop();
   $('did').textContent = '';
   openGuide();
@@ -483,16 +484,18 @@ function showRecording() {
   const v = recording.view();
   if (v.phase === 'done' || v.error) return finishRecording();
   const isTalk = v.target === null;
-  const name = isTalk ? '' : `"${labelOf(v.target)}" 모션`;
-  const count = isTalk ? '' : `${name} ${v.try}/${RECORD_PLAN.tries}번째`;
+  const isNew = CANDIDATE_PLAN.targets.includes(v.target);
+  const name = isTalk ? '' : isNew ? v.target : `"${labelOf(v.target)}" 모션`;
+  const count = isTalk ? '' : `${name} ${v.try}/${v.plan.tries}번째`;
   const left = Math.ceil(v.leftMs / 1000);
   setText($('proceed'), '준비됐어요');
   $('proceed').hidden = v.phase !== 'ready';
   const [big, small] = {
     ready: isTalk
-      ? ['상품을 들고 평소처럼 설명할 준비를 하세요', `${RECORD_PLAN.talkMs / 60000}분 동안 설명합니다. 등록한 세 모션은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.`]
-      : [`상품을 들고 ${name}을 할 준비를 하세요`, `"지금!"이 나올 때마다 이 기능에 등록한 모션을 한 번씩, 모두 ${RECORD_PLAN.tries}번 합니다. 앞뒤로 멈추지 않아도 됩니다. 준비되면 "준비됐어요"를 누르세요.`],
-    rest: isTalk ? ['곧 시작합니다', '상품을 들고 평소처럼 설명하세요.'] : ['다음 신호를 기다리세요', count],
+      ? ['상품을 들고 평소처럼 설명할 준비를 하세요', `${v.plan.talkMs / 60000}분 동안 설명합니다. 등록한 세 모션은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.`]
+      : isNew ? [`"다음 상품"의 새 모션을 정하세요: ${name}`, `한 손으로 하고 다른 손에는 상품을 듭니다. 다른 모션들과 다르고 평소 설명에서 하지 않는 움직임이면 됩니다(예: 손목 두 번 뒤집기, 손가락으로 동그라미 그리기, 좌우로 갔다 오기). 한 번이 3초 안에 끝나게 두세 번 연습하세요. "지금!"이 나올 때마다 한 번씩, ${v.plan.tries}번 모두 같은 크기와 빠르기로 합니다. 준비되면 "준비됐어요"를 누르세요.`]
+      : [`상품을 들고 ${name}을 할 준비를 하세요`, `"지금!"이 나올 때마다 이 기능에 등록한 모션을 한 번씩, 모두 ${v.plan.tries}번 합니다. 앞뒤로 멈추지 않아도 됩니다. 준비되면 "준비됐어요"를 누르세요.`],
+    rest: isTalk && !v.plan.talkMs ? ['곧 끝납니다', ''] : isTalk ? ['곧 시작합니다', '상품을 들고 평소처럼 설명하세요.'] : ['다음 신호를 기다리세요', count],
     go: ['지금!', count],
     talk: ['상품을 들고 평소처럼 설명하세요', `남은 시간 ${Math.floor(left / 60)}분 ${left % 60}초`],
   }[v.phase];
@@ -534,7 +537,8 @@ refresh();
 $('camera').onclick = () => (stream ? stopCamera() : startCamera());
 $('effectsOn').onchange = setEffects;
 $('exam').onclick = () => (exam ? finishExam() : startExam());
-$('record').onclick = () => (recording ? finishRecording() : startRecording());
+$('record').onclick = () => (recording ? finishRecording() : startRecording(RECORD_PLAN));
+$('candidates').onclick = () => startRecording(CANDIDATE_PLAN);
 $('proceed').onclick = () => (registration ? registration.next() : (recording ?? exam).ready());
 $('save').onclick = saveRegistration;
 $('again').onclick = () => startRegistration(registering);

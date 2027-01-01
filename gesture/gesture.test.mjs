@@ -12,7 +12,7 @@ import { PLAN, createExam, reportText } from './exam.mjs';
 import { TRAIL_MS, createTrails } from './overlay.mjs';
 import { FLICK, createFlicks } from './flick.mjs';
 import { toScreen, whoMoved } from './hologram.mjs';
-import { RECORD_PLAN, createRecording, readRecording } from './record.mjs';
+import { CANDIDATE_PLAN, RECORD_PLAN, createRecording, readRecording } from './record.mjs';
 import { createPage } from './serve.mjs';
 
 // ---- 지어낸 손 ----
@@ -24,6 +24,7 @@ const OPEN = [[0, 0], [-0.35, -0.2], [-0.6, -0.45], [-0.8, -0.7], [-0.95, -0.9],
   [0.48, -0.8], [0.55, -1.15], [0.6, -1.4], [0.63, -1.6]];
 const FIST = OPEN.map(([x, y], j) => (j > 4 && j % 4 !== 1 ? [x * 0.8, -0.6] : [x, y]));
 
+const TILTED = OPEN.map(([x, y]) => [x * Math.cos(0.5) - y * Math.sin(0.5), x * Math.sin(0.5) + y * Math.cos(0.5)]); // 기울인 편 손
 const ease = (u) => (1 - Math.cos(Math.PI * u)) / 2;
 // 0~1의 진행 정도에 따른 손의 자리(손바닥 크기 단위). 모두 (0, 0)에서 시작한다.
 const PATH = {
@@ -152,7 +153,7 @@ test('등록한 것보다 훨씬 느린 움직임은 실행하지 않는다', ()
   assert.deepEqual(feed(createRecognizer({ next: quick('right') }), alone(motion('right', 1000))), []);
 });
 
-test('상품을 든 다른 손이 멈춰 있든 움직이든, 모델이 손의 순서를 바꾸든 알아본다', () => {
+test('상품을 든 다른 손이 멈춰 있든 조금 움직이든, 모델이 손의 순서를 바꾸든 알아본다', () => {
   const other = { at: [2, 0.7], shape: FIST };
   const moving = motion('right');
   const scenes = (held) => moving.map((p, i) => {
@@ -160,13 +161,29 @@ test('상품을 든 다른 손이 멈춰 있든 움직이든, 모델이 손의 �
     return i % 2 ? two : two.reverse();
   });
   assert.deepEqual(feed(createRecognizer(MOTIONS), scenes(() => [0, 0])), ['next']);
-  assert.deepEqual(feed(createRecognizer(MOTIONS), scenes((i) => [0.5 * Math.sin(i / 3), 0.4 * Math.cos(i / 4)])), ['next']);
+  assert.deepEqual(feed(createRecognizer(MOTIONS), scenes((i) => [0.1 * Math.sin(i / 3), 0.08 * Math.cos(i / 4)])), ['next']);
 });
 
-test('두 손이 함께 모션을 하면 한 번만 실행한다', () => {
+// LC-140: 평소 설명을 잘못 알아본 까닭 두 가지
+test('설명하느라 두 손을 함께 크게 움직이면, 한 손의 움직임이 등록한 모션과 같아도 실행하지 않는다', () => {
+  for (const [name, id] of [['right', 'next'], ['circle', 'chat'], ['up', 'end']]) {
+    const scenes = (share) => motion(name).map((p, i) => [hand(p, { at: [0.3, 0.6] }), hand(motion('left')[i].map((x) => x * share), { at: [2, 0.6] })]);
+    assert.deepEqual(feed(createRecognizer(MOTIONS), scenes(1.5)), [], name);
+    assert.deepEqual(feed(createRecognizer(MOTIONS), scenes(0.1)), [id], name);
+  }
+});
+
+test('지나간 길이 같아도 손 모양이 다르면 실행하지 않는다', () => {
+  for (const [name, id] of [['right', 'next'], ['up', 'end']]) {
+    assert.deepEqual(run(motion(name)), [id], name);
+    assert.deepEqual(run(motion(name), { shape: TILTED }), [], `${name}, 기울인 손`);
+  }
+});
+
+test('두 손이 함께 모션을 하면 실행하지 않는다', () => {
   const both = (a, b) => motion(a).map((p, i) => [hand(p, { at: [0.3, 0.6] }), hand(motion(b)[i], { at: [2, 0.6] })]);
-  assert.deepEqual(feed(createRecognizer(MOTIONS), both('right', 'right')), ['next']);
-  assert.equal(feed(createRecognizer(MOTIONS), both('right', 'up')).length, 1);
+  assert.deepEqual(feed(createRecognizer(MOTIONS), both('right', 'right')), []);
+  assert.deepEqual(feed(createRecognizer(MOTIONS), both('right', 'up')), []);
 });
 
 test('실행한 뒤 손을 바로 되돌리는 움직임은 넘기고, 다시 하면 다시 실행한다', () => {
@@ -424,14 +441,22 @@ test('상품을 든 손이 흔들리거나 잠깐 사라져도 1.5초 모션을 
       '없음': undefined,
       '멈춰 있음': STILL,
       '작게 흔들림': SWAY(0.2),
-      '흔들림': SWAY(0.5),
       '모션 중에 먼저 조금 움직임': NUDGE(700),
       '"지금!" 전부터 크게 움직이다 멈춤': (s) => [5 * ease(Math.min(1, Math.max(0, (s + 900) / 1500))), 0],
       '멈춰 있다 0.3초 사라짐': gone(STILL, 900, 300),
-      '흔들리다 0.3초 사라짐': (s, t) => (s >= 900 && s < 1200 ? null : SWAY(0.5)(s, t)),
+      '흔들리다 0.3초 사라짐': (s, t) => (s >= 900 && s < 1200 ? null : SWAY(0.2)(s, t)),
     };
     for (const [name, other] of Object.entries(others)) assert.equal(record(move, other), '등록', `${name}, 되돌림 ${back}`);
     assert.equal(record(gone(move, -200, 300), STILL), '등록', '모션을 하기 전에 멈춘 손이 0.3초 사라짐');
+  }
+});
+
+test('두 손을 함께 크게 움직이는 모션은 한 손으로 하라고 알려 주고 등록하지 않는다', () => {
+  for (const back of [false, true]) {
+    const move = (path) => goAndReturn(1500, { back, path });
+    for (const [one, other] of [[move(LOOPS), move(LOOPS)], [move(PATH.right), move(PATH.up)], [move(LOOPS), SWAY(0.5)]]) {
+      assert.match(record(one, other), /두 손이 함께 크게 움직였습니다.*한 손으로/);
+    }
   }
 });
 
@@ -447,7 +472,7 @@ test('빠른 모션 도중에 손을 0.6초까지 놓쳐도 등록한다', () =>
 
 test('멈춰 있던 손이 사라졌다 제자리로 돌아오거나, "지금!" 전에 내렸던 손을 다시 들면 모션을 등록한다', () => {
   assert.equal(record(gone(goAndReturn(1500, { wait: 1600 }), 0, 400), gone(STILL, 0, 400)), '등록', '두 손이 함께 사라짐');
-  for (const other of [undefined, STILL, SWAY(0.5)]) {
+  for (const other of [undefined, STILL, SWAY(0.2)]) {
     for (const lose of [300, 600, 1200]) assert.equal(record(gone(goAndReturn(1500, { wait: 1600 }), 0, lose), other), '등록', `${lose}ms 사라짐`);
     const raised = (s) => (s < -2000 ? [0, 0] : s < 0 ? null : [0, 2 * (1 - ease(Math.min(1, s / 500)))]); // 다시 들어 올린다
     const move = goAndReturn(1500, { wait: 1200 });
@@ -523,6 +548,11 @@ test('저장한 모션을 다시 읽어도 그대로 알아본다', () => {
   assert.deepEqual(feed(createRecognizer(back), alone(motion('circle'))), ['chat']);
   assert.deepEqual(unpack(null), {});
   assert.deepEqual(unpack(pack({})), {});
+});
+
+test('LC-140 전에 저장한 모션은 다시 등록하지 않아도 읽히고 세 기능 모두 실행된다', () => {
+  const saved = JSON.stringify({ version: 1, motions: Object.fromEntries(Object.entries(MOTIONS).map(([id, samples]) => [id, samples.map(({ ms, poses }) => ({ ms, poses }))])) }); // 그때의 형식
+  for (const [name, id] of [['right', 'next'], ['circle', 'chat'], ['up', 'end']]) assert.deepEqual(feed(createRecognizer(unpack(saved)), alone(motion(name))), [id]);
 });
 
 test('화면 간격이 고르지 않아도 등록된 모션은 언제나 다시 읽힌다', () => {
@@ -803,8 +833,8 @@ test('효과는 모션을 한 손에서, 그 손이 움직인 쪽으로 시작�
   }
 });
 
-test('두 손이 보이면 더 크게 움직인 손이 아니라 등록한 모션을 한 손에서 시작한다', () => {
-  const scenes = motion('right').map((p, i) => [hand([3 * Math.sin(i / 5), 0], { at: [0.9, 0.3] }), hand(p, { at: [0.3, 0.75] })]);
+test('두 손이 보이면 상품을 든 손이 아니라 등록한 모션을 한 손에서 시작한다', () => {
+  const scenes = motion('right').map((p, i) => [hand([0.2 * Math.sin(i / 5), 0], { at: [0.9, 0.3] }), hand(p, { at: [0.3, 0.75] })]);
   for (const order of [(h) => h, (h) => h.toReversed()]) {
     const { fired, hands, points, dir } = moverOf(scenes.map(order));
     assert.equal(fired, 'next');
@@ -878,8 +908,8 @@ const RAISED = [hand([0, 0]), hand([1, 0], { shape: FIST })];
 
 // 안내대로 끝까지(또는 until까지) 하는 사람을 흉내 낸다. 화면마다 본 안내를 모은다.
 // look: 화면의 시각과 그때의 안내로 보이는 손을 정한다
-async function recordAll(file, until = () => false, look = (t) => (t % 400 ? RAISED : [])) {
-  const recording = createRecording(file, MOTIONS);
+async function recordAll(file, until = () => false, look = (t) => (t % 400 ? RAISED : []), plan = RECORD_PLAN) {
+  const recording = createRecording(file, MOTIONS, plan);
   const seen = [];
   for (let t = 1000; t < 1_000_000; t += FRAME) {
     const v = recording.view();
@@ -907,6 +937,19 @@ test('손 기록은 한 모션을 10번 다 한 뒤 다음 모션으로 가고, 
   assert.ok(Math.abs(talk - 300000) <= FRAME, `설명 ${talk}`);
   assert.deepEqual([result.path, result.finished, result.error], ['자리', true, null]);
   assert.ok(result.savedMs > 450000 && result.savedMs < 500000, `모두 ${result.savedMs}`);
+});
+
+test('새 모션 후보 기록은 후보 3개를 10번씩 안내하고 설명 없이 끝난다. 등록된 모션도 함께 남긴다', async () => {
+  const file = memory();
+  const { seen, result } = await recordAll(file, undefined, undefined, CANDIDATE_PLAN);
+  const asked = seen.filter((v, i) => v.phase === 'go' && seen[i - 1].phase !== 'go').map((v) => [v.motion, v.try]);
+  assert.deepEqual(asked, ['후보 1', '후보 2', '후보 3'].flatMap((name) => Array.from({ length: 10 }, (_, n) => [name, n + 1])));
+  assert.equal(result.finished, true);
+  assert.ok(result.savedMs > 150000 && result.savedMs < 180000, `모두 ${result.savedMs}`);
+  const { motions, rows } = readRecording(file.text);
+  assert.deepEqual(motions, MOTIONS);
+  assert.ok(rows.every((row) => row.guide.phase !== 'talk' && Object.keys(row).join() === 't,hands,findMs,guide,fired'));
+  assert.ok(rows.at(-1).t - rows.findLast((row) => row.guide.phase === 'go').t >= 1900); // 마지막 모션도 끝까지 남는다
 });
 
 test('손 기록에는 등록된 모션과, 화면마다 시각, 손 좌표, 손을 찾은 시간, 안내한 것, 알아본 기능만 들어 있다', async () => {

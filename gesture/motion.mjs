@@ -24,6 +24,8 @@ export const CONFIG = Object.freeze({
   sameMax: 0.38, // 움직인 폭에 견준 차이가 이 이하면 같은 모션이다
   sizeSlack: 0.2, // 견주기 전에 움직인 폭에 더한다(손). 주먹 쥐기처럼 작은 모션은 손의 기울기가 조금 다른 것도 비율로는 크다
   sizeMax: 1.5, // 같은 모션이면 움직인 폭이 이 배 안에서만 다르다
+  shapeMax: 0.26, // 쓸 때, 손바닥을 겹쳐 놓고 견준 손 모양의 차이(손)가 이 이하여야 한다. 크게 옮기는 모션은 지나간 길만 닮아도 sameMax 안에 든다
+  otherMax: 0.35, // 다른 손이 그동안 움직인 거리가 이 비율을 넘으면 모션이 아니다. 설명할 때는 두 손을 함께 움직이기 쉽다
   tempoMax: 1.7, // 같은 모션이면 걸린 시간이 이 배 안에서만 다르다
   tempoSlackMs: 80, // 견주기 전에 두 시간에 더한다. 짧은 모션은 화면 두세 개 차이도 비율로는 크다
   takeSameMax: 0.55, // 등록할 때 세 번을 서로 견주는 기준. 쓸 때(sameMax, sizeMax)보다 너그럽다
@@ -88,6 +90,15 @@ export function sameMotion(a, b, { sameMax, sizeMax } = CONFIG) {
     && difference(a, b) <= sameMax;
 }
 
+// 손바닥 가운데를 겹쳐 놓고 견준 두 모션의 손 모양(기울기도)의 차이(손). 지나간 길은 보지 않는다.
+function shapeGap(a, b) {
+  const [mine, other] = [a, b].map(({ poses }) => poses.map((pose) => {
+    const center = [0, 1].map((k) => mean(PALM.map((j) => pose[j][k])));
+    return pose.map((p) => [p[0] - center[0], p[1] - center[1]]);
+  }));
+  return mean(mine.map((pose, i) => Math.min(...other.slice(Math.max(0, i - WARP), i + WARP + 1).map((x) => gap(pose, x)))));
+}
+
 // ---- 손 잇기 ----
 
 function toFrame(t, points) {
@@ -117,6 +128,13 @@ export function createTracker() {
     for (const frames of tracks) while (t - frames[1]?.t > KEEP) frames.shift();
     return tracks;
   };
+}
+
+// from부터 to까지 다른 손이 움직인 거리를 이 손(frames)이 움직인 거리로 나눈 값
+export function otherHand(tracks, frames, from, to) {
+  const wayAt = (list, t) => list[Math.max(0, list.findLastIndex((f) => f.t <= t))].way;
+  const moved = (list) => wayAt(list, to) - wayAt(list, from);
+  return Math.max(0, ...tracks.filter((list) => list !== frames).map(moved)) / moved(frames);
 }
 
 // from부터 to까지의 움직임에서 화면에서의 위치와 손 크기를 없앤 것. 손가락 모양과 손의 기울기는 남는다.
@@ -176,7 +194,8 @@ export function piecesOf(frames, { from, to }) {
 
 // motions: { 기능 id: 등록한 모션 세 번 }. 돌려주는 함수를 화면마다 부른다. 멈추기를 기다리지 않는다.
 // state: 'none'(손 없음) | 'moving' | 'still'
-export function createRecognizer(motions) {
+// sameMax는 기록을 다시 재는 replay.mjs만 바꿔 넣는다.
+export function createRecognizer(motions, sameMax = CONFIG.sameMax) {
   const track = createTracker();
   const known = Object.entries(motions).map(([id, samples]) => ({
     id,
@@ -187,7 +206,7 @@ export function createRecognizer(motions) {
   let quietUntil = -Infinity;
 
   // 지금 끝난 움직임이 등록한 세 번 가운데 두 번 이상과 같으면 그 가운데 값의 차이와 시작한 시각
-  function compare(frames, { samples }) {
+  function compare(frames, { samples }, tracks) {
     const now = frames.at(-1);
     const near = [];
     for (const { sample, way } of samples) {
@@ -197,7 +216,8 @@ export function createRecognizer(motions) {
         if (from <= quietUntil || from < frames[0].t) continue;
         if (now.way - frames[frames.findLastIndex((f) => f.t <= from)].way < way / 2) continue; // 가만히 있는 손은 견줄 것도 없다
         const mine = toSample(frames, from, now.t);
-        if (!sameMotion(mine, sample)) continue;
+        if (!sameMotion(mine, sample, { sameMax, sizeMax: CONFIG.sizeMax }) || shapeGap(mine, sample) > CONFIG.shapeMax) continue;
+        if (otherHand(tracks, frames, from, now.t) > CONFIG.otherMax) continue;
         const d = difference(mine, sample);
         if (!best || d < best.d) best = { d, from };
       }
@@ -207,7 +227,8 @@ export function createRecognizer(motions) {
   }
 
   return function step(t, hands) {
-    const seen = track(t, hands).filter((frames) => frames.at(-1).t === t);
+    const tracks = track(t, hands);
+    const seen = tracks.filter((frames) => frames.at(-1).t === t);
     const speedOf = (frames) => {
       const from = frames.find((f) => t - f.t <= 300);
       return from.t === t ? Infinity : (frames.at(-1).way - from.way) / ((t - from.t) / 1000);
@@ -215,7 +236,7 @@ export function createRecognizer(motions) {
     const state = !seen.length ? 'none' : seen.every((frames) => speedOf(frames) < CONFIG.moveSpeed) ? 'still' : 'moving';
     if (state === 'moving' && t > quietUntil && t - firedAt <= CONFIG.returnMaxMs && quietUntil >= before) quietUntil = t;
     before = t;
-    const hits = seen.flatMap((frames) => known.map((m) => ({ id: m.id, hit: compare(frames, m) }))).filter((h) => h.hit);
+    const hits = seen.flatMap((frames) => known.map((m) => ({ id: m.id, hit: compare(frames, m, tracks) }))).filter((h) => h.hit);
     if (!hits.length) return { fired: null, startedAt: null, state };
     const { id, hit } = hits.sort((a, b) => a.hit.d - b.hit.d)[0];
     firedAt = t;

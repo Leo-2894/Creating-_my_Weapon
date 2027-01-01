@@ -1,11 +1,11 @@
 // 손 기록(private/gesture/)을 규칙에 다시 넣어 등록과 실행을 센다. 횟수와 비율만 내고 좌표는 내지 않는다.
-// 실행: node gesture/replay.mjs [견줄 옛 규칙이 든 폴더] [--held]
+// 실행: node gesture/replay.mjs [견줄 옛 규칙이 든 폴더] [--held=고른 후보의 번호]
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as motionNow from './motion.mjs';
 import * as registerNow from './register.mjs';
-import { readRecording } from './record.mjs';
+import { CANDIDATE_PLAN, readRecording } from './record.mjs';
 
 // 고치기 전에 정한 나눔(LC-133, 2026-12-31). 이 기록에 규칙을 돌려 보기 전에 커밋했고, 그 뒤로 바꾸지 않는다.
 // - 고칠 때 쓰는 것(dev): 모션마다 1~5번째, 설명의 앞 60초. 이유를 찾고 기준값을 고르는 데 쓴다.
@@ -33,7 +33,7 @@ export const CHECK = Object.freeze({ registerTries: [1, 2, 3, 4, 5], lastTry: 10
 
 // 설명하는 손짓을 모션으로 잘못 알아보는 수를 줄일 때의 나눔(LC-140, 2027-01-01). 규칙을 고치기 전에, 이 기록의 남겨 둔 부분을 보지 않고 정했다.
 // - 고칠 때 쓰는 것(dev): 모션마다 1~5번째, 설명의 앞 3분. 전에 남긴 기록은 모두 여기에 든다.
-// - 남겨 둔 것(held): 모션마다 6~10번째, 설명의 뒤 2분. 규칙을 굳혀 커밋한 뒤 --held를 붙여 확인에만 쓰고, 그 결과를 보고 규칙을 고치지 않는다.
+// - 남겨 둔 것(held): 모션마다 6~10번째, 설명의 뒤 2분. 규칙을 굳혀 커밋하고 사용자가 새 모션을 고른 뒤 --held를 붙여 한 번만 확인하고, 그 결과를 보고 규칙이나 모션을 다시 고르지 않는다.
 // - 기록할 때 등록되어 있던 모션을 넣고 처음부터 끝까지 이어서 돌린다. 고치기 전의 결과는 기록할 때 알아본 것(fired)이다.
 // - "지금!"부터 다음 안내가 끝날 때까지(5.5초) 그 기능을 한 번이라도 알아보면 성공이다. 설명에서는 알아본 것이 모두 잘못이다.
 export const TALK = Object.freeze({
@@ -54,7 +54,7 @@ const FOLDER = new URL('../private/gesture/', import.meta.url);
 function open(file) {
   const { motions, rows } = readRecording(readFileSync(new URL(file, FOLDER), 'utf8'));
   const goes = Object.fromEntries(IDS.map((id) => [id, []])); // 기능마다 "지금!"이 나온 시각
-  rows.forEach(({ t, guide }, i) => { if (guide.phase === 'go' && rows[i - 1].guide.phase !== 'go') goes[guide.motion].push(t); });
+  rows.forEach(({ t, guide }, i) => { if (guide.phase === 'go' && rows[i - 1].guide.phase !== 'go') (goes[guide.motion] ??= []).push(t); });
   return { motions, rows, goes, talk: rows.filter(({ guide }) => guide.phase === 'talk'), finished: rows.at(-1)?.guide.phase === 'done' };
 }
 
@@ -202,7 +202,8 @@ function check(title, rules, data, talk, ids = IDS, saved = {}) {
 }
 
 const now = { ...motionNow, ...registerNow };
-const [oldFolder] = process.argv.slice(2).filter((x) => x !== '--held');
+const held = Number(process.argv.find((x) => x.startsWith('--held='))?.slice(7) ?? 0);
+const [oldFolder] = process.argv.slice(2).filter((x) => !x.startsWith('--held'));
 const from = (file) => import(pathToFileURL(resolve(oldFolder, file)).href);
 const old = oldFolder && { ...(await from('motion.mjs')), ...(await from('register.mjs')) };
 
@@ -210,7 +211,8 @@ const first = open(SPLIT.file);
 const motions = report('지금 규칙', now, first);
 if (old) report('옛 규칙', old, first, motions);
 
-const later = readdirSync(FOLDER).filter((name) => /^hand-\d+\.jsonl$/.test(name) && name > SPLIT.file).sort().map(open);
+const recordings = () => readdirSync(FOLDER).filter((name) => /^hand-\d+\.jsonl$/.test(name)).sort();
+const later = recordings().filter((name) => name > SPLIT.file).map(open);
 const fresh = later.find(({ finished }) => finished);
 if (!fresh) console.log('R-3을 확인할 새 기록이 아직 없다.');
 else {
@@ -222,9 +224,10 @@ else {
   if (!again) console.log('"다음 상품"을 다시 확인할 기록이 아직 없다.');
 }
 
-// 설명하는 손짓(LC-140). part: 'dev' 또는 'held'
-function talkReport(part, name, { motions, rows, goes, talk }) {
-  const step = motionNow.createRecognizer(motions);
+// 설명하는 손짓(LC-140). part: 'dev' 또는 'held', chosen: "다음 상품"에 쓰기로 고른 후보. 있으면 지금 규칙의 "다음 상품"은 그 모션과 그 기록으로 센다.
+function talkReport(part, name, { motions, rows, goes, talk }, chosen) {
+  const used = chosen ? { ...motions, next: chosen.samples } : motions;
+  const step = motionNow.createRecognizer(used);
   const hits = { '고치기 전': [], '지금 규칙': [] };
   for (const { t, hands, fired } of rows) {
     const hit = step(t, hands).fired;
@@ -234,12 +237,73 @@ function talkReport(part, name, { motions, rows, goes, talk }) {
   const [from, to] = TALK[`${part}TalkMs`].map((ms) => talk[0].t + ms);
   const tries = TALK[`${part}Tries`];
   table(name, ['모션', ...Object.keys(hits).flatMap((when) => [`${when}: 알아본 수`, `${when}: 다른 기능으로`, `${when}: 설명에서 잘못`])], IDS.map((id) => [motionNow.labelOf(id),
-    ...Object.values(hits).flatMap((list) => {
-      const during = tries.map((n) => list.filter(({ t }) => t >= goes[id][n - 1] && t < goes[id][n - 1] + NEXT_MS).map((h) => h.id));
+    ...Object.entries(hits).flatMap(([when, list]) => {
+      const during = chosen && id === 'next' && when === '지금 규칙' ? use(now, chosen.data, used, chosen.name, tries)
+        : tries.map((n) => list.filter(({ t }) => t >= goes[id][n - 1] && t < goes[id][n - 1] + NEXT_MS).map((h) => h.id));
       return [`${during.filter((ids) => ids.includes(id)).length}/${tries.length}`, during.flat().filter((x) => x !== id).length,
         list.filter((h) => h.id === id && h.t >= from && h.t < to).length];
     })]));
 }
+
+// 평소 손짓과의 차이: 설명에서 처음으로 잘못 알아보게 되는 sameMax. 클수록 평소 손짓과 다르다.
+const FAR = { step: 0.01, count: 64 };
+function farFrom(talks, name, samples) {
+  const wrongAt = (i) => talks.some((rows) => {
+    const step = motionNow.createRecognizer({ [name]: samples }, motionNow.CONFIG.sameMax + i * FAR.step);
+    return rows.some(({ t, hands }) => step(t, hands).fired);
+  });
+  if (!wrongAt(FAR.count)) return FAR.count;
+  let [no, yes] = [0, FAR.count];
+  while (yes - no > 1) {
+    const i = (no + yes) >> 1;
+    if (wrongAt(i)) yes = i;
+    else no = i;
+  }
+  return yes;
+}
+
+// "다음 상품"의 새 모션 고르기(LC-140). 후보를 기록하기 전에 정해 커밋했고, 그 뒤로 바꾸지 않는다.
+// - 기록: TALK의 기록보다 뒤에 만든 것 가운데 후보 3개를 끝까지 한 첫 기록
+// - 등록: 1~5번째에서 차례로. 세 번이 모이지 않거나 채팅, 방송 종료의 모션과 비슷하면 뺀다.
+// - 알아본 수: 6~10번째. 잘못 알아본 수: 고칠 때 쓰는 설명 9분(전에 남긴 2분 세 개와 TALK의 앞 3분). 남겨 둔 설명은 넣지 않는다.
+// - 잘못 알아본 것이 0번이고 5번 중 4번 이상 알아본 것만 남긴다. 가장 많이 알아본 것, 같으면 평소 손짓과 차이가 큰 것, 그것도 같으면 먼저 기록한 것을 추천한다.
+function choose(data, talks) {
+  const { next: _, ...others } = data.motions;
+  const list = CANDIDATE_PLAN.targets.map((name) => {
+    const { takes, samples } = register(now, data, name, TALK.devTries, others);
+    if (!samples) return { name, takes };
+    const motions = { ...others, [name]: samples };
+    const during = use(now, data, motions, name, TALK.heldTries);
+    const wrong = talks.flatMap((rows) => {
+      const step = motionNow.createRecognizer(motions);
+      return rows.filter(({ t, hands }) => step(t, hands).fired === name);
+    }).length;
+    return { name, data, takes, samples, wrong, ok: during.filter((ids) => ids.includes(name)).length, mixed: during.flat().filter((x) => x !== name).length,
+      far: wrong ? 0 : farFrom(talks, name, samples) };
+  });
+  const [best] = list.filter((c) => c.samples && !c.wrong && c.ok >= 4).sort((a, b) => b.ok - a.ok || b.far - a.far);
+  table('LC-140: "다음 상품"의 새 모션 후보', ['후보', '등록', '녹화마다의 결과', '알아본 수(6~10번째)', '다른 기능으로', '설명 9분에서 잘못', '평소 손짓과 차이', '추천'],
+    list.map((c) => [c.name, c.samples ? '됨' : '안 됨', takesText(c.takes), ...(c.samples
+      ? [`${c.ok}/${TALK.heldTries.length}`, c.mixed, c.wrong, c.wrong ? '-' : `${(motionNow.CONFIG.sameMax + c.far * FAR.step).toFixed(2)}${c.far === FAR.count ? ' 이상' : ''}`]
+      : ['-', '-', '-', '-']), c === best ? '추천' : '']));
+  if (!best) console.log('남은 후보가 없다.');
+  return list;
+}
+
 const talking = open(TALK.file);
 talkReport('dev', 'LC-140: 고칠 때 쓰는 1~5번째와 설명 앞 3분', talking);
-if (process.argv.includes('--held')) talkReport('held', 'LC-140: 남겨 둔 6~10번째와 설명 뒤 2분', talking);
+const names = recordings();
+const made = names.filter((name) => name > TALK.file).map(open).find((data) => data.finished && data.goes[CANDIDATE_PLAN.targets[0]]);
+if (!made) console.log('새 모션 후보를 기록한 것이 아직 없다.');
+else {
+  for (const id of ['chat', 'end']) {
+    if (JSON.stringify(made.motions[id]) !== JSON.stringify(talking.motions[id])) console.log(`주의: 후보를 기록할 때의 "${motionNow.labelOf(id)}" 모션이 ${TALK.file}의 것과 다르다.`);
+  }
+  const before = names.filter((name) => name < TALK.file).map(open).map(({ talk }) => talk).filter((talk) => talk.length);
+  const list = choose(made, [...before, talking.talk.filter(({ t }) => t < talking.talk[0].t + TALK.devTalkMs[1])]);
+  if (held) {
+    const chosen = list[held - 1];
+    if (!chosen?.samples) throw new Error(`등록되지 않아 확인할 수 없다: 후보 ${held}`);
+    talkReport('held', `LC-140: 남겨 둔 6~10번째와 설명 뒤 2분. 지금 규칙의 "다음 상품"은 ${chosen.name}이고, 그 6~10번째는 고를 때 본 것이다`, talking, chosen);
+  }
+}
