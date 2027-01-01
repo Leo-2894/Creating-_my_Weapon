@@ -453,8 +453,8 @@ async function send(path, text) {
 function openFile() {
   let name;
   return {
-    async start() {
-      const made = await send('recording', '');
+    async start(text) {
+      const made = await send('recording', text);
       name = made.name;
       return made.path;
     },
@@ -463,8 +463,14 @@ function openFile() {
 }
 
 function startRecording() {
+  const missing = ACTIONS.filter(({ id }) => !motions[id]).map(({ label }) => `"${label}"`);
+  if (missing.length) {
+    showError(new Problem(`아직 모션을 등록하지 않은 기능이 있어 손 기록을 시작하지 않았습니다: ${missing.join(', ')}\n할 일: 기능 옆의 "모션 등록"으로 먼저 등록한 뒤 "손 기록"을 다시 누르세요.`));
+    $('error').scrollIntoView();
+    return;
+  }
   $('error').hidden = true;
-  recording = createRecording(openFile());
+  recording = createRecording(openFile(), motions);
   hologram.stop();
   $('did').textContent = '';
   openGuide();
@@ -484,8 +490,8 @@ function showRecording() {
   $('proceed').hidden = v.phase !== 'ready';
   const [big, small] = {
     ready: isTalk
-      ? ['상품을 들고 평소처럼 설명할 준비를 하세요', '2분 동안 설명합니다. 앞에서 한 세 모션은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.']
-      : [`${name}으로 쓸 움직임을 하나 정하세요`, `한 번이 3초 안에 끝나는 움직임으로 정하고 두세 번 연습하세요. "지금!"이 나올 때마다 한 번씩, ${RECORD_PLAN.tries}번 모두 같은 움직임을 같은 크기와 빠르기로 합니다. 앞뒤로 멈추지 않아도 됩니다. 준비되면 "준비됐어요"를 누르세요.`],
+      ? ['상품을 들고 평소처럼 설명할 준비를 하세요', `${RECORD_PLAN.talkMs / 60000}분 동안 설명합니다. 등록한 세 모션은 하지 않습니다. 준비되면 "준비됐어요"를 누르세요.`]
+      : [`상품을 들고 ${name}을 할 준비를 하세요`, `"지금!"이 나올 때마다 이 기능에 등록한 모션을 한 번씩, 모두 ${RECORD_PLAN.tries}번 합니다. 앞뒤로 멈추지 않아도 됩니다. 준비되면 "준비됐어요"를 누르세요.`],
     rest: isTalk ? ['곧 시작합니다', '상품을 들고 평소처럼 설명하세요.'] : ['다음 신호를 기다리세요', count],
     go: ['지금!', count],
     talk: ['상품을 들고 평소처럼 설명하세요', `남은 시간 ${Math.floor(left / 60)}분 ${left % 60}초`],

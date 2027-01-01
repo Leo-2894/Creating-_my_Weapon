@@ -9,7 +9,7 @@ const PORT = 8890;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SHOWN = [join(ROOT, 'gesture') + sep, join(ROOT, 'models', 'gesture') + sep]; // 이 두 폴더만 보여 준다. private/는 읽어 갈 수 없다
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' };
-const BODY_MAX = 1_000_000; // 한 번에 받는 글의 크기. 1초 분량은 약 20KB다
+const BODY_MAX = 1_000_000; // 한 번에 받는 글의 크기. 1초 분량은 약 20KB, 등록한 모션은 수십 KB다
 
 class Refused extends Error {
   constructor(status) { super(`${status}`); this.status = status; }

@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as motionNow from './motion.mjs';
 import * as registerNow from './register.mjs';
+import { readRecording } from './record.mjs';
 
 // 고치기 전에 정한 나눔(LC-133, 2026-12-31). 이 기록에 규칙을 돌려 보기 전에 커밋했고, 그 뒤로 바꾸지 않는다.
 // - 고칠 때 쓰는 것(dev): 모션마다 1~5번째, 설명의 앞 60초. 이유를 찾고 기준값을 고르는 데 쓴다.
@@ -38,10 +39,10 @@ const IDS = motionNow.ACTIONS.map(({ id }) => id);
 const FOLDER = new URL('../private/gesture/', import.meta.url);
 
 function open(file) {
-  const rows = readFileSync(new URL(file, FOLDER), 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
+  const { motions, rows } = readRecording(readFileSync(new URL(file, FOLDER), 'utf8'));
   const goes = Object.fromEntries(IDS.map((id) => [id, []])); // 기능마다 "지금!"이 나온 시각
   rows.forEach(({ t, guide }, i) => { if (guide.phase === 'go' && rows[i - 1].guide.phase !== 'go') goes[guide.motion].push(t); });
-  return { rows, goes, talk: rows.filter(({ guide }) => guide.phase === 'talk'), finished: rows.at(-1).guide.phase === 'done' };
+  return { file, motions, rows, goes, talk: rows.filter(({ guide }) => guide.phase === 'talk'), finished: rows.at(-1)?.guide.phase === 'done' };
 }
 
 // 이어진 번호 tries의 화면들: 첫 "지금!"의 2초 전부터 마지막 것의 다음 안내 전까지. at: "지금!"이 나온 시각들
@@ -205,4 +206,11 @@ else {
     if (again) check(`${name}: "다음 상품"만 다시 기록해 확인`, rules, again, fresh, ['next'], others);
   }
   if (!again) console.log('"다음 상품"을 다시 확인할 기록이 아직 없다.');
+}
+
+// 등록된 모션이 함께 든 기록(LC-140)을 그 모션으로 다시 돌려, 알아본 기능이 기록할 때와 화면마다 같은지 본다. 규칙을 고치면 달라진다.
+for (const { file, motions: saved, rows, finished } of later.filter((data) => data.motions)) {
+  const step = motionNow.createRecognizer(saved);
+  const wrong = rows.filter(({ t, hands, fired }) => step(t, hands).fired !== fired).length;
+  console.log(`${file}(${finished ? '끝까지 함' : '끝까지 하지 않음'}): 화면 ${rows.length}개 가운데 기록할 때와 다르게 알아본 것 ${wrong}개`);
 }

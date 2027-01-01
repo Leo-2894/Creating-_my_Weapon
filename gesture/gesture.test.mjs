@@ -12,7 +12,7 @@ import { PLAN, createExam, reportText } from './exam.mjs';
 import { TRAIL_MS, createTrails } from './overlay.mjs';
 import { FLICK, createFlicks } from './flick.mjs';
 import { toScreen, whoMoved } from './hologram.mjs';
-import { RECORD_PLAN, createRecording } from './record.mjs';
+import { RECORD_PLAN, createRecording, readRecording } from './record.mjs';
 import { createPage } from './serve.mjs';
 
 // ---- 지어낸 손 ----
@@ -872,54 +872,59 @@ test('손끝을 한 화면만 잘못 보거나 쉬는 시간 안에 또 튕기�
   assert.ok(often >= 1 && often <= Math.ceil((60 * FRAME) / FLICK.restMs), `${often}번`);
 });
 
-// ---- 손 기록 (R-1) ----
+// ---- 손 기록 (R-1, T-1) ----
 
 const RAISED = [hand([0, 0]), hand([1, 0], { shape: FIST })];
 
 // 안내대로 끝까지(또는 until까지) 하는 사람을 흉내 낸다. 화면마다 본 안내를 모은다.
-async function recordAll(file, until = () => false) {
-  const recording = createRecording(file);
+// look: 화면의 시각과 그때의 안내로 보이는 손을 정한다
+async function recordAll(file, until = () => false, look = (t) => (t % 400 ? RAISED : [])) {
+  const recording = createRecording(file, MOTIONS);
   const seen = [];
   for (let t = 1000; t < 1_000_000; t += FRAME) {
     const v = recording.view();
     if (v.phase === 'done' || v.error || until(v)) break;
     if (v.phase === 'ready') recording.ready();
-    recording.step(t, t % 400 ? RAISED : [], 12.3456);
+    recording.step(t, look(t, v), 12.3456);
     seen.push(recording.view());
     if (t % 4000 === 0) await new Promise(setImmediate); // 저장이 그때그때 되게 한다
   }
   return { recording, seen, result: await recording.close() };
 }
 const memory = () => {
-  const file = { text: '', start: async () => '자리', append: async (text) => { file.text += text; } };
+  const file = { text: '', start: async (text) => { file.text = text; return '자리'; }, append: async (text) => { file.text += text; } };
   return file;
 };
-const rowsOf = (text) => text.trimEnd().split('\n').map((line) => JSON.parse(line));
+const rowsOf = (text) => readRecording(text).rows;
 
-test('손 기록은 한 모션을 10번 다 한 뒤 다음 모션으로 가고, 끝으로 2분 설명한다. 모두 5분쯤이다', async () => {
+test('손 기록은 한 모션을 10번 다 한 뒤 다음 모션으로 가고, 끝으로 5분 설명한다. 모두 8~9분이다', async () => {
   const file = memory();
   const { seen, result } = await recordAll(file);
   const asked = seen.filter((v, i) => v.phase === 'go' && seen[i - 1].phase !== 'go').map((v) => [v.motion, v.try]);
   assert.deepEqual(asked, ACTIONS.flatMap(({ id }) => Array.from({ length: 10 }, (_, n) => [id, n + 1])));
   assert.equal(seen.filter((v, i) => v.phase === 'ready' && seen[i - 1]?.phase !== 'ready').length, 3); // 처음 준비는 첫 화면 전에 끝난다
   const talk = seen.filter((v) => v.phase === 'talk').length * FRAME;
-  assert.ok(Math.abs(talk - 120000) <= FRAME, `설명 ${talk}`);
+  assert.ok(Math.abs(talk - 300000) <= FRAME, `설명 ${talk}`);
   assert.deepEqual([result.path, result.finished, result.error], ['자리', true, null]);
-  assert.ok(result.savedMs > 270000 && result.savedMs < 310000, `모두 ${result.savedMs}`);
+  assert.ok(result.savedMs > 450000 && result.savedMs < 500000, `모두 ${result.savedMs}`);
 });
 
-test('손 기록에는 시각, 손 좌표, 손을 찾은 시간, 안내한 것만 들어 있다', async () => {
+test('손 기록에는 등록된 모션과, 화면마다 시각, 손 좌표, 손을 찾은 시간, 안내한 것, 알아본 기능만 들어 있다', async () => {
   const file = memory();
   const { seen } = await recordAll(file);
+  const head = JSON.parse(file.text.split('\n')[0]);
+  assert.deepEqual(head, { version: 1, motions: MOTIONS });
+  for (const sample of Object.values(head.motions).flat()) assert.deepEqual(Object.keys(sample), ['ms', 'poses']);
   const rows = rowsOf(file.text);
   assert.equal(rows.length, seen.length); // 빠진 화면이 없다
   const phases = new Set(['ready', 'rest', 'go', 'talk', 'done']);
   rows.forEach((row, i) => {
-    assert.deepEqual(Object.keys(row), ['t', 'hands', 'findMs', 'guide']);
+    assert.deepEqual(Object.keys(row), ['t', 'hands', 'findMs', 'guide', 'fired']);
     assert.equal(row.t, 1000 + i * FRAME);
     assert.equal(row.findMs, 12.3);
     assert.ok(row.hands.every((points) => points.length === 21 && points.every((p) => p.length === 2 && p.every(Number.isFinite))));
     assert.deepEqual(Object.keys(row.guide), ['phase', 'motion', 'try']);
+    assert.equal(row.fired, null);
     assert.ok(phases.has(row.guide.phase));
     assert.ok(row.guide.motion === null ? row.guide.try === null : ACTIONS.some(({ id }) => id === row.guide.motion) && row.guide.try >= 1 && row.guide.try <= RECORD_PLAN.tries);
   });
@@ -927,6 +932,39 @@ test('손 기록에는 시각, 손 좌표, 손을 찾은 시간, 안내한 것�
   // 규칙이 받은 좌표와 같아야 2단계에서 다시 넣어 볼 수 있다.
   const seenHands = rows.find((row) => row.hands.length).hands;
   seenHands.flat(2).forEach((x, i) => assert.ok(Math.abs(x - RAISED.flat(2)[i]) <= 0.00001));
+});
+
+test('기록에 든 모션과 손 좌표를 규칙에 다시 넣으면 기록할 때와 같은 화면에서 같은 기능을 알아본다', async () => {
+  let seed = 12; // 줄이지 않은 좌표를 규칙에 넣으면 이 손에서는 다르게 나온다
+  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const moves = { next: motion('right'), chat: motion('circle'), end: motion('up') };
+  const names = Object.keys(moves);
+  let began = 0;
+  let talking = moves.next;
+  let before = null;
+  // 안내가 나오면 그 모션을, 설명하는 동안에는 아무 모션이나 이어서 한다. 관절이 떨리고 가끔 손을 놓친다.
+  const look = (t, { phase, motion: target }) => {
+    if (phase !== before || (phase === 'talk' && t - began >= talking.length * FRAME)) {
+      began = t;
+      talking = moves[names[Math.floor(random() * 3)]];
+    }
+    before = phase;
+    const at = { go: moves[target], talk: talking }[phase]?.[(t - began) / FRAME] ?? [0, 0];
+    return random() < 0.1 ? [] : [hand(at).map((p) => p.map((x) => x + (random() - 0.5) * 0.01)), hand([3, 0], { shape: FIST })];
+  };
+  const file = memory();
+  await recordAll(file, undefined, look);
+  const { motions, rows } = readRecording(file.text);
+  const step = createRecognizer(motions);
+  assert.deepEqual(rows.map(({ t, hands }) => step(t, hands).fired), rows.map(({ fired }) => fired));
+  const count = (phase) => rows.filter(({ fired, guide }) => fired && guide.phase === phase).length;
+  assert.ok(count('go') >= 24 && count('talk') >= 50, `모션 ${count('go')}, 설명 ${count('talk')}`); // 견줄 것이 넉넉하다
+});
+
+test('등록된 모션이 없는 옛 기록도 읽는다', () => {
+  const row = { t: 1, hands: [], findMs: 1, guide: { phase: 'done', motion: null, try: null } };
+  assert.deepEqual(readRecording(`${JSON.stringify(row)}\n`), { motions: null, rows: [row] });
+  assert.deepEqual(readRecording(`${pack(MOTIONS)}\n`), { motions: MOTIONS, rows: [] }); // 시작하자마자 그만둠
 });
 
 test('도중에 그만두면 그때까지의 기록이 남고, 끝까지 한 것으로 치지 않는다', async () => {
