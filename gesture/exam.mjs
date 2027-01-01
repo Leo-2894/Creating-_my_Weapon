@@ -1,19 +1,14 @@
-// "시험 시작"의 순서와 세는 법. 카메라와 화면을 모른다: 시각, 보인 손 모양, 판단 규칙의 결과만 받는다.
-import { CONFIG, createHold } from './rules.mjs';
-
-export const SHAPES = {
-  Closed_Fist: '주먹', Open_Palm: '편 손바닥', Pointing_Up: '검지 위로', Thumb_Down: '엄지 아래로',
-  Thumb_Up: '엄지 위로', Victory: '브이', ILoveYou: '엄지·검지·새끼 펴기',
-};
-// 상품을 든 손으로 시험할 모양(LC-70). 이 순서로 번갈아 안내한다.
-export const COMMANDS = ['Pointing_Up', 'Thumb_Up', 'Thumb_Down', 'ILoveYou'];
+// "시험 시작"의 순서와 세는 법. 카메라와 화면을 모른다: 시각과 모션을 알아본 결과만 받는다.
+import { ACTIONS, CONFIG, labelOf } from './motion.mjs';
 
 export const PLAN = Object.freeze({
-  tries: 10, // 모양별 횟수
-  restMs: 2000, // 안내 사이에 손을 푸는 시간
-  restMaxMs: 5000, // 상품을 쥔 손이 계속 명령으로 보여도 여기까지만 기다리고 다음 안내로 간다
-  windowMs: 5000, // 안내가 나온 뒤 이 안에 알아보면 성공
+  tries: 10, // 모션별 횟수
+  okMin: 8, // 모션마다 이만큼 성공해야 한다
+  restMs: 2000, // 안내 사이에 손을 멈추는 시간
+  restMaxMs: 5000, // 상품을 쥔 손이 계속 움직여도 여기까지만 기다리고 다음 안내로 간다
+  windowMs: 6000, // 안내가 나온 뒤 이 안에 알아보면 성공
   talkMs: 300000, // 평소처럼 설명하는 시간
+  grouped: false, // true면 번갈아 하지 않고 한 모션을 다 한 뒤 다음 모션으로 가고, 그 사이에 준비를 기다린다
 });
 
 const median = (values) => {
@@ -24,23 +19,23 @@ const median = (values) => {
 const sum = (list, key) => list.reduce((n, x) => n + (x[key] ?? 0), 0);
 
 export function createExam(plan = PLAN) {
-  const trials = Array.from({ length: plan.tries * COMMANDS.length }, (_, n) => ({ target: COMMANDS[n % COMMANDS.length] }));
-  const talk = { ms: 0, shapes: Object.fromEntries(Object.keys(SHAPES).map((n) => [n, 0])) };
-  const alone = Object.keys(SHAPES).map((n) => createHold([n])); // 모양마다 그것만 명령인 규칙
+  const trials = Array.from({ length: plan.tries * ACTIONS.length }, (_, n) => ({
+    target: ACTIONS[plan.grouped ? Math.floor(n / plan.tries) : n % ACTIONS.length].id,
+  }));
+  const talk = { ms: 0, counts: Object.fromEntries(ACTIONS.map(({ id }) => [id, 0])) };
 
   let phase = 'ready'; // ready → (rest → go)×횟수 → ready → rest → talk → done
-  let i = 0; // 손짓을 다 하면 trials.length이고, 그때부터 설명 구간이다
+  let i = 0; // 모션을 다 하면 trials.length이고, 그때부터 설명 구간이다
   let elapsed = 0; // 이 단계에서 실제로 본 시간
   let last = null;
-  let firstSeen = null;
 
-  const go = (next) => { phase = next; elapsed = 0; firstSeen = null; };
+  const go = (next) => { phase = next; elapsed = 0; };
   const trial = () => trials[i];
 
   function finishTrial(result) {
-    Object.assign(trial(), { tried: true, ...result });
+    const { target } = Object.assign(trial(), { tried: true, ...result });
     i += 1;
-    go(trial() ? 'rest' : 'ready');
+    go(!trial() || (plan.grouped && trial().target !== target) ? 'ready' : 'rest');
   }
 
   return {
@@ -57,34 +52,28 @@ export function createExam(plan = PLAN) {
       };
     },
 
-    step(t, hands, { fired, shape, latched }) {
+    step(t, { fired, startedAt, state }) {
       // 화면이 멈춰 보지 못한 시간은 시험한 시간으로 세지 않는다.
-      const dt = last === null ? 0 : Math.min(t - last, CONFIG.maxGapMs);
+      const dt = last === null ? 0 : Math.min(t - last, CONFIG.lostMs);
       last = t;
       if (phase === 'ready' || phase === 'done') return;
       elapsed += dt;
 
       if (phase === 'rest') {
         if (fired && trial()) trial().early = (trial().early ?? 0) + 1;
-        const relaxed = !latched && !shape;
-        if (elapsed >= plan.restMaxMs || (elapsed >= plan.restMs && relaxed)) go(trial() ? 'go' : 'talk');
+        if (elapsed >= plan.restMaxMs || (elapsed >= plan.restMs && state !== 'moving')) go(trial() ? 'go' : 'talk');
         return;
       }
 
       if (phase === 'go') {
-        const { target } = trial();
-        if (hands.some((h) => h.name === target && h.score >= CONFIG.minScore)) firstSeen ??= t;
-        if (fired === target) return finishTrial({ ms: t - firstSeen });
+        if (fired === trial().target) return finishTrial({ ms: t - startedAt });
         if (fired) trial().wrong = (trial().wrong ?? 0) + 1;
         if (elapsed >= plan.windowMs) finishTrial({});
         return;
       }
 
       talk.ms = Math.min(elapsed, plan.talkMs);
-      for (const hold of alone) {
-        const own = hold(t, hands).fired;
-        if (own) talk.shapes[own] += 1;
-      }
+      if (fired) talk.counts[fired] += 1;
       if (elapsed >= plan.talkMs) go('done');
     },
 
@@ -93,10 +82,10 @@ export function createExam(plan = PLAN) {
       return {
         finished: phase === 'done',
         plan,
-        rows: COMMANDS.map((target) => {
-          const mine = trials.filter((x) => x.tried && x.target === target);
+        rows: ACTIONS.map(({ id }) => {
+          const mine = trials.filter((x) => x.tried && x.target === id);
           return {
-            target,
+            target: id,
             tries: mine.length,
             ok: times(mine).length,
             wrong: sum(mine, 'wrong'),
@@ -111,21 +100,22 @@ export function createExam(plan = PLAN) {
   };
 }
 
-const sec = (ms, digits = 2) => (ms === null ? '-' : `${(ms / 1000).toFixed(digits)}초`);
+const sec = (ms) => (ms === null ? '-' : `${(ms / 1000).toFixed(2)}초`);
 
-// 화면의 표와 복사할 글이 같은 내용을 쓴다.
+// 화면의 표와 복사할 글이 같은 내용을 쓴다. 횟수, 시간, 기준값만 담고 손 좌표는 담지 않는다.
 export function reportTables(r) {
   return [
-    { title: `조건 (${r.finished ? '끝까지 함' : '끝까지 하지 않음'})`, head: ['유지 시간', '점수 기준', '손을 푼 것으로 보는 시간'],
-      rows: [[sec(CONFIG.holdMs, 1), String(CONFIG.minScore), sec(CONFIG.releaseMs, 1)]] },
-    { title: '상품을 든 손으로 한 손짓', head: ['손 모양', '잰 횟수', '성공', '네 모양 중 다른 모양으로 알아봄', '안내 전에 알아봄', '걸린 시간(가운데 값)'],
+    { title: `조건 (${r.finished ? '끝까지 함' : '끝까지 하지 않음'})`,
+      head: ['모션의 길이', '같은 모션으로 보는 차이', '움직인 폭', '걸린 시간'],
+      rows: [[`${CONFIG.minMs / 1000}~${CONFIG.maxMs / 1000}초`, `${CONFIG.sameMax} 이하`, `${CONFIG.sizeMax}배 안`, `${CONFIG.tempoMax}배 안`]] },
+    { title: '상품을 든 채 한 모션', head: ['모션', '잰 횟수', '성공', '기준', '다른 모션으로 알아봄', '안내 전에 알아봄', '모션을 시작해 알아볼 때까지(가운데 값)'],
       rows: [
-        ...r.rows.map((x) => [SHAPES[x.target], `${x.tries}/${r.plan.tries}`, `${x.ok}번`, `${x.wrong}번`, `${x.early}번`, sec(x.medianMs)]),
-        ['전체', `${sum(r.rows, 'tries')}/${r.plan.tries * r.rows.length}`, `${sum(r.rows, 'ok')}번`, `${sum(r.rows, 'wrong')}번`, `${sum(r.rows, 'early')}번`, sec(r.medianMs)],
+        ...r.rows.map((x) => [labelOf(x.target), `${x.tries}/${r.plan.tries}`, `${x.ok}번`, `${r.plan.okMin}번 이상`, `${x.wrong}번`, `${x.early}번`, sec(x.medianMs)]),
+        ['전체', `${sum(r.rows, 'tries')}/${r.plan.tries * r.rows.length}`, `${sum(r.rows, 'ok')}번`, '-', `${sum(r.rows, 'wrong')}번`, `${sum(r.rows, 'early')}번`, sec(r.medianMs)],
       ] },
-    { title: `평소처럼 설명할 때 그 모양 하나만 명령으로 썼다면 잘못 실행됐을 수 (설명한 시간 ${Math.floor(r.talk.ms / 1000)}초/${r.plan.talkMs / 1000}초)`,
-      head: ['손 모양', '모델 이름', '수'],
-      rows: Object.entries(SHAPES).map(([name, label]) => [label, name, `${r.talk.shapes[name]}번`]) },
+    { title: `평소처럼 설명할 때 잘못 알아본 수 (설명한 시간 ${Math.floor(r.talk.ms / 1000)}초/${r.plan.talkMs / 1000}초)`,
+      head: ['모션', '수', '기준'],
+      rows: ACTIONS.map(({ id, label, talkMax }) => [label, `${r.talk.counts[id]}번`, talkMax ? `${talkMax}번 이하` : '0번']) },
   ];
 }
 

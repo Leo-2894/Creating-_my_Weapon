@@ -6,82 +6,130 @@
 <meta http-equiv="Content-Security-Policy"
   content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>손동작 모양 시험</title>
+<title>모션 등록 시험</title>
 <link rel="icon" href="data:,">
 <style>
-  :root { color-scheme: light; --line: #c9ced6; --accent: #0b5cad; }
+  /* 색은 모두 여기서 정한다. 무대에 그리는 빛(orb.mjs)도 --main, --bright, --deep을 쓴다. 값은 빨강 초록 파랑이다. */
+  :root { color-scheme: dark; --main: 70 205 255; --bright: 215 247 255; --deep: 64 104 255; --back: 3 7 14; --face: 8 24 38; --text: 198 224 238; --red: 255 84 60; --red-back: 43 11 6; --red-text: 255 210 201; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; padding: 20px; font: 16px/1.5 system-ui, "Malgun Gothic", sans-serif; color: #1b1f24; background: #f4f6f8; }
+  body { margin: 0; padding: 20px; font: 16px/1.5 system-ui, "Malgun Gothic", sans-serif; color: rgb(var(--text)); background: rgb(var(--back)); overflow-x: clip; }
   main { max-width: 1160px; margin: 0 auto; display: grid; gap: 16px; }
-  h1 { font-size: 22px; margin: 0; }
-  h2 { font-size: 17px; margin: 0 0 8px; }
+  h1 { font-size: 22px; margin: 0; color: rgb(var(--bright)); }
+  h2 { font-size: 17px; margin: 0 0 8px; color: rgb(var(--bright)); }
   p { margin: 0; }
-  section { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-  button { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; }
-  button.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+  section { background: rgb(var(--main) / .05); border: 1px solid rgb(var(--main) / .4); border-radius: 4px; padding: 16px; }
+  button { font: inherit; padding: 8px 14px; border: 1px solid rgb(var(--main)); border-radius: 4px; background: rgb(var(--face)); color: rgb(var(--bright)); cursor: pointer; }
+  button.main { background: rgb(var(--main)); color: rgb(var(--back)); font-weight: 700; }
   button:disabled { opacity: .5; cursor: default; }
-  button:focus-visible { outline: 3px solid #f0a500; outline-offset: 2px; }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  input { accent-color: rgb(var(--main)); }
   .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .cols { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
-  .fake { color: #5a6472; font-size: 14px; }
-  #error { border: 2px solid #b3261e; color: #8c1d18; background: #fdecea; white-space: pre-line; }
-  #guide { font-size: 34px; font-weight: 700; text-align: center; background: #10243b; color: #fff; }
-  #guide small { display: block; font-size: 16px; font-weight: 400; }
-  video { width: 100%; aspect-ratio: 4 / 3; background: #1b1f24; border-radius: 8px; transform: scaleX(-1); display: block; }
-  progress { width: 100%; height: 22px; accent-color: var(--accent); }
-  #did { font-size: 19px; font-weight: 700; min-height: 1.5em; }
-  #product { font-size: 26px; font-weight: 700; }
-  #chat ul { margin: 0; padding-left: 20px; }
+  .fake { color: rgb(var(--text) / .8); font-size: 14px; }
+  #error, #notice { border: 2px solid rgb(var(--red)); color: rgb(var(--red-text)); background: rgb(var(--red-back)); white-space: pre-line; }
+  #guide { font-size: 34px; font-weight: 700; text-align: center; background: rgb(var(--face)); color: #fff; border-color: rgb(var(--main)); padding: 10px 16px; line-height: 1.3; }
+  #guide small { display: block; font-size: 18px; font-weight: 400; min-height: 1.5em; }
+  #marks { margin-right: 14px; }
+  #marks i { display: inline-block; width: 22px; height: 22px; margin-right: 6px; border: 3px dashed rgb(var(--main) / .55); border-radius: 50%; vertical-align: 1px; }
+  #marks i.on { border: 4px solid rgb(var(--bright)); box-shadow: 0 0 12px rgb(var(--main)), inset 0 0 8px rgb(var(--main)); }
+  #guide .buttons { justify-content: center; font-size: 16px; font-weight: 400; }
+
+  /* 무대: 뒤에서부터 영상, 구체와 손의 빛, 상품 판과 채팅 판, 기능 이름 */
+  #stage { position: relative; width: min(100%, 58vh * 1.6); aspect-ratio: 8 / 5; margin: 0 auto; container-type: inline-size; }
+  #view { position: absolute; inset: 0; margin: auto; height: 100%; aspect-ratio: 4 / 3; }
+  /* 손의 빛을 그리는 자리(hologram.mjs의 toScreen)는 이 크기, 맞추는 법, 좌우 뒤집기를 따른다. */
+  #video { width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); opacity: .45; }
+  #hologram { position: absolute; inset: 0 -14%; width: 128%; height: 100%; pointer-events: none; }
+  .panel { position: absolute; z-index: 2; top: 24%; width: 25%; padding: 1.4cqi; font-size: clamp(12px, 1.55cqi, 17px); background: rgb(var(--face) / .82); border-color: rgb(var(--main)); box-shadow: 0 0 18px rgb(var(--main) / .25), 5px 5px 0 -1px rgb(var(--back)), 5px 5px 0 0 rgb(var(--main) / .3); }
+  .panel h2 { font-size: 1em; }
+  .panel.left { left: 1%; transform: perspective(900px) rotateY(16deg); }
+  .panel.right { right: 1%; transform: perspective(900px) rotateY(-16deg); }
+  .panel .name { font-size: 1.25em; font-weight: 700; color: rgb(var(--bright)); }
+  .panel ul { margin: 0; padding-left: 1.2em; }
+  .ghost { pointer-events: none; }
+  #effect { position: absolute; z-index: 3; top: 4%; left: 0; right: 0; text-align: center; font-size: clamp(26px, 5.4cqi, 56px); font-weight: 800; line-height: 1.2; color: #fff; text-shadow: 0 0 6px #000, 0 0 22px rgb(var(--main)); pointer-events: none; }
+  @media (max-width: 700px) {
+    .panel { position: static; width: auto; margin-top: 8px; }
+    #stage { width: 100%; aspect-ratio: auto; }
+    #view { position: relative; height: auto; }
+  }
+
+  #did { font-size: 19px; font-weight: 700; min-height: 1.5em; color: rgb(var(--bright)); }
   table { border-collapse: collapse; margin: 4px 0 16px; }
-  th, td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
+  td button { margin: 2px 6px 2px 0; }
+  th, td { border: 1px solid rgb(var(--main) / .4); padding: 4px 10px; text-align: left; }
+  dialog { border: 2px solid rgb(var(--red)); border-radius: 4px; padding: 24px; background: rgb(var(--red-back)); color: rgb(var(--red-text)); box-shadow: 0 0 40px rgb(var(--red) / .5); }
+  dialog::backdrop { background: rgb(0 0 0 / .35); }
+  dialog h2 { font-size: 24px; color: #fff; }
+  dialog button { border-color: rgb(var(--red)); background: rgb(var(--back)); color: #fff; }
+  dialog button.main { background: rgb(var(--red)); color: rgb(var(--back)); }
 </style>
 </head>
 <body>
 <main>
-  <h1>손동작 모양 다시 고르기: 웹캠 시험</h1>
-  <p>시험할 모양은 <b id="shapes"></b>입니다. 손동작으로는 상품과 채팅이 바뀌지 않습니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다.</p>
-
+  <h1>모션 등록: 웹캠 시험</h1>
+  <section id="notice" role="alert" hidden></section>
   <section id="error" role="alert" hidden></section>
-  <section id="guide" hidden><span id="guideBig" aria-live="assertive"></span><small id="guideSmall"></small></section>
+  <section id="guide" hidden>
+    <span id="marks" aria-hidden="true" hidden><i></i><i></i><i></i></span><span id="guideBig" aria-live="assertive"></span><small id="guideSmall" aria-live="polite"></small>
+    <div class="buttons">
+      <button id="proceed" class="main" hidden></button>
+      <button id="save" class="main" hidden>쓰기</button>
+      <button id="again" hidden>다시 등록</button>
+      <button id="quit" hidden>등록 그만두기</button>
+    </div>
+  </section>
+
+  <div id="stage">
+    <div id="view">
+      <video id="video" muted playsinline aria-label="내 카메라 영상"></video>
+    </div>
+    <canvas id="hologram" aria-hidden="true"></canvas>
+    <section id="productPanel" class="panel left">
+      <h2>소개 상품 <span class="fake">(지어낸 값)</span></h2>
+      <p id="product" class="name"></p>
+      <p id="detail"></p>
+    </section>
+    <section id="chat" class="panel right">
+      <h2>채팅 <span class="fake">(지어낸 값)</span></h2>
+      <ul>
+        <li>시청자1: 색상은 몇 가지예요?</li>
+        <li>시청자2: 배송은 언제 오나요?</li>
+        <li>시청자3: 방금 들어왔어요!</li>
+      </ul>
+    </section>
+    <p id="effect" aria-hidden="true" hidden></p>
+  </div>
 
   <div class="cols">
     <section>
       <h2>카메라</h2>
-      <video id="video" muted playsinline aria-label="내 카메라 영상"></video>
       <p id="seen">카메라가 꺼져 있습니다.</p>
-      <progress id="hold" max="1" value="0" aria-label="손 모양 유지"></progress>
-      <p id="did" role="status"></p>
       <div class="buttons">
         <button id="camera" class="main">카메라 켜기</button>
+        <button id="record" disabled>손 기록</button>
         <button id="exam" disabled>시험 시작</button>
-        <button id="ready" class="main" hidden>준비됐어요</button>
       </div>
+      <p class="fake">"손 기록"은 카메라를 켜면 누를 수 있습니다. 안내대로 모두 하면 5분쯤 걸립니다.</p>
+      <p class="fake">"시험 시작"은 카메라를 켜고 모션을 모두 등록하면 누를 수 있습니다.</p>
+      <h2 style="margin-top:16px">방송 <span class="fake">(지어낸 값)</span></h2>
+      <p id="live">방송 중</p>
     </section>
 
-    <div class="cols">
-      <section>
-        <h2>소개 상품 <span class="fake">(지어낸 값)</span></h2>
-        <p id="product"></p>
-        <p id="detail"></p>
-        <div class="buttons">
-          <button id="prev">이전 상품</button>
-          <button id="next">다음 상품</button>
-        </div>
-      </section>
-      <section>
-        <h2>채팅 <span class="fake">(지어낸 값)</span></h2>
-        <div id="chat">
-          <ul>
-            <li>시청자1: 색상은 몇 가지예요?</li>
-            <li>시청자2: 배송은 언제 오나요?</li>
-            <li>시청자3: 방금 들어왔어요!</li>
-          </ul>
-        </div>
-        <div class="buttons"><button id="fold" aria-expanded="true" aria-controls="chat">채팅 접기</button></div>
-      </section>
-    </div>
+    <section>
+      <h2>기능과 모션</h2>
+      <p id="did" role="status"></p>
+      <label><input type="checkbox" id="motionOn" checked autocomplete="off"> 모션으로 기능 실행하기</label>
+      <div><label><input type="checkbox" id="effectsOn" checked autocomplete="off"> 손 효과 보기 <span class="fake">(손을 움직이거나 튕길 때. 꺼도 기능의 실행 효과는 나옵니다)</span></label></div>
+      <table>
+        <thead><tr><th>기능</th><th>모션</th><th>할 일</th></tr></thead>
+        <tbody id="actions"></tbody>
+      </table>
+    </section>
   </div>
+
+  <p>카메라 앞에서 움직이는 모션을 직접 등록해 기능에 연결합니다. <span id="config"></span> 영상은 이 PC 안에서만 보고 저장하지 않습니다. 등록한 모션은 손 좌표 숫자로 이 브라우저에만 저장합니다. "손 기록"을 누른 동안에는 손 좌표 숫자를 이 PC의 파일로 저장합니다.</p>
 
   <section id="result" hidden>
     <h2>결과 표</h2>
@@ -89,6 +137,14 @@
     <div class="buttons"><button id="copy" class="main">결과를 글로 복사</button> <span id="copied" role="status"></span></div>
   </section>
 </main>
+<dialog id="confirm" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">방송을 끝낼까요?</h2>
+  <p>지어낸 방송이라 실제로 끝나는 방송은 없습니다.</p>
+  <div class="buttons">
+    <button id="endNo" autofocus>계속 방송하기</button>
+    <button id="endYes" class="main">방송 끝내기</button>
+  </div>
+</dialog>
 <script type="module" src="page.mjs"></script>
 </body>
 </html>
