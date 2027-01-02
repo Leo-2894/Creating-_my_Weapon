@@ -1,4 +1,4 @@
-// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길, 실행 효과의 자리, 손가락 튕기기, 손 기록의 테스트. 실행: node --test gesture/gesture.test.mjs
+// 모션을 알아보는 규칙, 등록, 저장, 시험 세는 법, 지나온 길, 실행 효과의 자리, 손가락 튕기기, 손 기록, 오래 켜기의 셈의 테스트. 실행: node --test gesture/gesture.test.mjs
 // 손 좌표는 모두 지어낸 것이다. 통과해도 실제 손을 잘 알아본다는 증거는 아니다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,6 +14,7 @@ import { FLICK, createFlicks } from './flick.mjs';
 import { toScreen, whoMoved } from './hologram.mjs';
 import { RECORD_PLAN, createRecording } from './record.mjs';
 import { createPage } from './serve.mjs';
+import { rateOf, spansOf, spread } from './longrun.mjs';
 
 // ---- 지어낸 손 ----
 
@@ -997,4 +998,26 @@ test('서버는 정한 폴더의 새 파일에만 이어 쓰고, 다른 사이�
     assert.ok([400, 404].includes((await ask('GET', hidden)).status), hidden);
   }
   assert.equal((await ask('GET', '/gesture/', '', { Host: 'example.com' })).status, 403);
+});
+
+// ---- 오래 켜기 측정의 셈 ----
+
+test('1초당 손 찾는 횟수는 잇달아 손을 찾은 화면 사이의 간격으로만 센다', () => {
+  const steady = Array.from({ length: 12 }, () => [40, 1]);
+  assert.equal(rateOf(steady), 25);
+  // 손이 없던 화면의 앞뒤와, 재지 않은 간격(null)은 빠진다
+  assert.equal(rateOf([...steady, [90, 0], [90, 1], [null, 2], ...steady]), 25);
+  assert.equal(rateOf(steady.slice(0, 5)), null);
+});
+
+test('짝의 비율은 평균과 95% 오차 범위로 낸다', () => {
+  const s = spread(Array.from({ length: 200 }, (_, i) => (i % 2 ? 97 : 99)));
+  assert.deepEqual([s.n, s.mean], [200, 98]);
+  assert.ok(Math.abs(s.low - 97.86) < 0.01 && Math.abs(s.high - 98.14) < 0.01, `${s.low}~${s.high}`);
+});
+
+test('오래 켜기의 처음은 5~15분, 끝은 마지막 10분이다', () => {
+  const ends = ({ early, late }) => [early[0], early.at(-1), late[0], late.at(-1)];
+  assert.deepEqual(ends(spansOf(120)), [6, 15, 111, 120]);
+  assert.deepEqual(ends(spansOf(5)), [4, 4, 5, 5]); // 짧게 돌려 도구만 볼 때
 });

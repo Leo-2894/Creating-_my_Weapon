@@ -176,6 +176,31 @@ node gesture/replay.mjs $env:TEMP\gesture-old\gesture
 git worktree remove $env:TEMP\gesture-old
 ```
 
+## 오래 켜 두고 재기 (LC-143)
+
+페이지를 2시간 켜 두면 느려지거나 메모리가 느는지 잰다. 진짜 손 찾기 모델에 지어낸 손 그림을 가짜 카메라로 넣고, 따로 만든 임시 프로필의 화면 없는 Edge에서 돌린다. 사용자의 카메라, 브라우저, 손 기록은 쓰지 않고 페이지의 파일도 고치지 않는다.
+
+```powershell
+node gesture/longrun.mjs long
+```
+
+2시간 30분쯤 걸린다. 모션 셋을 등록한 뒤 평소 움직임, 세 모션, 손이 없는 때를 되풀이하고, 30분마다 한 번씩 등록한다. 1분마다 1초당 손 찾는 횟수, 메모리, 0.2초 넘게 벌어진 수, 손을 찾은 뒤 그 손을 다 그릴 때까지의 시간을 적는다. 끝나면 새로 연 페이지와 40짝을 번갈아 재고, 세 기능과 등록이 되는지 본다. 도구만 확인하려면 `long 6 4`처럼 분과 짝의 수를 적는다.
+
+- 번갈아 잴 때는 한쪽만 4초씩 깨운다. 이 비율이 낮으면 오래 켠 탓이다. 1분마다의 값만 느려지고 이 비율이 그대로면 PC가 바빴던 것이다.
+- PC가 잠들었거나 1분 반 넘게 멈추면 그 측정은 버리고 끝낸다. 재는 동안 다른 무거운 일을 하지 않는다.
+- 그리는 시간은 그리는 스레드가 일을 마친 때까지다. 모니터에 실제로 나오기까지의 시간은 들어 있지 않다.
+
+실행 효과가 쉬지 않고 이어질 때를 꾸미기 전과 견주려면 옛 파일과 모델을 저장소 밖에 둔다. 200짝이고 45분쯤 걸린다.
+
+```powershell
+git worktree add --detach $env:TEMP\gesture-old a35de23
+Copy-Item -Recurse models $env:TEMP\gesture-old\models
+node gesture/longrun.mjs effects $env:TEMP\gesture-old
+git worktree remove --force $env:TEMP\gesture-old
+```
+
+잰 값은 `private/longrun/`에 남고 git이 무시한다.
+
 ## 저장하는 것
 
 이 브라우저의 `localStorage`에는 `gesture-motions`와, "손 효과 보기"를 껐을 때의 `gesture-effects`만 저장한다. `gesture-motions`에는 기능 이름, 모션의 길이(ms), 손바닥 크기로 나눈 손 관절 좌표가 들어 있다. "지우기"를 누르면 그 기능의 것이 지워진다. 시험 결과와 영상 위의 손 표시(지나온 길 포함)는 저장하지 않는다. "손 기록"을 누른 동안에만 [손 좌표를 파일로](#손-기록하기-약-5분-lc-133) 남긴다. 영상, 사진, 소리는 어디에도 저장하지 않는다.
