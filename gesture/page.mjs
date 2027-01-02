@@ -216,6 +216,16 @@ let stream = null;
 let recognize = null; // 등록한 모션을 알아보는 규칙. null이면 다음 화면에서 새로 만든다
 const track = createTracker(); // 효과를 시작할 손을 찾는 데만 쓴다
 let frame = 0;
+let seenFrames = 0; // 손을 찾기 시작할 때까지 온 영상 화면의 수
+const framesSoFar = () => $('video').getVideoPlaybackQuality().totalVideoFrames;
+
+// 판이 움직이는 동안 브라우저는 새 영상 화면을 모니터의 다음 갱신 때에야 알려 준다. 손을 찾는 사이에 이미 왔으면 기다리지 않고 바로 찾는다.
+// 창이 가려져 있으면 전처럼 쉰다.
+function lookSoon() {
+  if (!stream || document.hidden || framesSoFar() <= seenFrames) return;
+  $('video').cancelVideoFrameCallback(frame);
+  look();
+}
 
 async function startCamera() {
   $('error').hidden = true;
@@ -260,6 +270,8 @@ const STATES = { none: '손이 보이지 않습니다.', moving: '손이 움직�
 function look() {
   const video = $('video');
   frame = video.requestVideoFrameCallback(look);
+  seenFrames = framesSoFar();
+  window.scheduler?.postTask(lookSoon, { priority: 'background' }); // 밀린 화면 그리기와 버튼을 먼저 한다
   const started = performance.now();
   const wide = video.videoWidth / video.videoHeight;
   let hands;

@@ -145,6 +145,9 @@ const IN_PAGE = `(() => {
   HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
     return ask.call(this, (...a) => { if (run.resting) run.held = () => callback(...a); else callback(...a); });
   };
+  // 쉬는 동안에는 새 화면이 왔다고 알리지 않는다.
+  const quality = HTMLVideoElement.prototype.getVideoPlaybackQuality;
+  HTMLVideoElement.prototype.getVideoPlaybackQuality = function () { return run.resting ? { totalVideoFrames: 0 } : quality.call(this); };
   const post = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (data, ...rest) {
     return post.call(this, data.hands ? { ...data, at: performance.timeOrigin + performance.now() } : data, ...rest);
